@@ -287,7 +287,9 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `GET /api/draft` | 公开 | — | 未开始选人（无 `draft_state` 行）返回空态 `{status:'idle', pick_no:null, teams:[], pool:[], can_pick:false}`；已开始返回 `server_now_ms, grace_ms, version, status, pick_no, round_no, current_captain_id, turn_started_at_ms, turn_void_at_ms, teams[{seed_no, captain, picks[]}], pool[{player_id, nickname, sp, positions, picked, picked_by, hints[]}], can_pick, my_team_seed`；`hints` 按当前轮到的话事人计算：选此人会触发的选人称号 code 列表（`nuofu`/`mianzi`/`tuojiadaikou`/`baobanhunyin`，给选人页卡片提示） |
 | `POST /api/draft/pick` | 当前轮次话事人 / 该队有效代管 | `{pick_no, player_id, version}` | 新状态；403 非当前话事人；409 `stale_version`/`voided`/`state_conflict`；400 已选走；到达时 `now_ms <= turn_void_at_ms` 即算按时（§5.2） |
 | `GET /api/bracket` | 公开 | — | 4 队成员与 SP、`league_url`、3 套配对方案期望、选中方案、半决赛/决赛与结果 |
-| `GET /api/standings` | 公开 | `?board=captain\|pokemon&period=all\|N` | 行：名次、昵称、总分、`titles:[{code,name,count,delta}]` |
+| `GET /api/standings` | 公开 | `?board=captain\|pokemon&period=all\|N` | 行：名次、昵称、总分、`titles:[{code,name,count,delta}]`、`honors:[]`（当前荣誉标识） |
+| `GET /api/reports/{match_id}` | 公开 | — | 单局战报：期次、场次、胜方、称号及得分明细、双榜名次变化、下一场已确定对阵、`status`（暂定/正式）；未录入 404 |
+| `GET /api/honors` | 公开 | `?period=all\|N` | 流动荣誉（话事之王 / 最强宝可梦 / 卫冕冠军 / 当期 MVP / 复仇者，含并列）+ 赛季名人堂（未结束为空）；与 `/api/standings` 同源计算 |
 | `GET /api/grudges` | 公开 | — | `grudges[]`（成立恩怨 + 交手状态/次数/最近期次）、`bonds[]`；**无单向** |
 | `POST /api/fish/chat` | 公开（模型限报名者） | `{message}`（沿用） | `{reply}`；上下文/规则更新 |
 | `GET /api/health` | 公开 | — | `{ok}`（沿用） |
@@ -335,7 +337,8 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `/period` | 本期出勤 | 状态条；4 话事人点击状态；「发车 / 关车门 / 重新开门 / 清车 / 开始选人」按钮带计数（发车/关车门/重新开门/开始选人 x/4、清车 x/2；仅话事人可点）；车上 16 人与排队名单；我的「上车/下车」 |
 | `/draft` | 选人页 | 倒计时 + 16 手进度；候选卡（SP/位置/已选/关系提示：选此人会触发哪个称号）；4 队成员；只读围观 |
 | `/bracket` | 分组与对阵 | 4 队名单与 SP 明细；3 套方案期望值对比与选中方案；半决赛/决赛结果；运营态可录入 |
-| `/standings` | 排行榜 | 话事人榜 / 宝可梦榜切换、按期筛选、称号明细 |
+| `/standings` | 排行榜 | 话事人榜 / 宝可梦榜切换、按期筛选、称号明细、荣誉标识 |
+| `/report/:match_id` | 单局战报 | 暂定/正式战报、名次变化、下一场对阵；运营可点「生成图片」 |
 | `/grudges` | 恩怨板 | 恩怨局（未交手/已交手）与羁绊 |
 | `/ops` | 运营台 | 口令登录；阶段/投票/结果/结算/代管/替补/审计 |
 
@@ -500,6 +503,14 @@ round 2 关闭：按票数取前 slots；若第 slots 名与第 slots+1 名并�
 
 - 投票写入事务：**先锁 `captain_vote_rounds` 对应行**（PG `FOR UPDATE` / SQLite `BEGIN IMMEDIATE`）并复核 `status='open'`，再锁 `players` 行；`PUT /api/vote` 为整张覆盖：先把本人在该轮旧票写入 `captain_vote_events`（append-only：season_id、round_no、voter_id、action='set'/'clear'、candidate_ids JSON、created_at），再 `DELETE` 本轮本人全部票后 `INSERT` 新票（同一事务）；校验候选均在有效候选集（主轮 = 报名者且未退出/未匿名化 − `season_exclusions`；加投 = 并列集）、互异、数量上限，投给无效候选 400。关闭轮次（`vote/close`、`runoff/close`）同样先锁 `captain_vote_rounds` 行并复检 `status='open'` 再统计落库——与投票互斥，关轮后到达的票一律 409。
 
+### 5.7 荣誉与传播（单局战报 / 暂定双榜 / 荣誉，FR-13，详见 `docs/honors.md`）
+
+- **不新增表**：荣誉、单局战报、名次变化都从 `points_ledger` / `period_matches` / `draft_picks` / `roster_changes` 现算（读时派生）。
+- **暂定榜** = 正式流水（最近一次已确认期）+ 本期尚未入账的对局事件：复用正式计分函数（同一套 19 称号规则），按「半决赛 A → 半决赛 B → 决赛」固定顺序累计；每局前后各取一次累计榜求差；`到阵` 在个人本期首场有效出场时触发，`夺冠` 在决赛产生胜者后触发；替补按各场 `members(team, m)` 计分；待赛/`void` 场次跳过。**只读，不写 `points_ledger`。**
+- 结果/名单更正或重赛后：重算受影响场次及后续排名、撤下失效战报；正式确认走 FR-7.3（整期校验 + 幂等写入），切到正式榜时撤掉暂定增量，以同一版本发布荣誉与海报。
+- 荣誉：流动荣誉（话事之王 / 最强宝可梦 / 卫冕冠军 / 当期 MVP / 复仇者）与赛季名人堂按 `honors.md` 口径；并列共享名次、后续跳位（1、1、3）；空榜空缺；允许负分登顶；次数类至少发生一次才颁发；第一期开始为空；提前结束则名人堂展示已确认各期并标注提前结束、赛季大奖空缺。
+- 图片：前端用页面同一份数据渲染（微信内长按保存竖图；长名单分页并标赛季/期次/页码/生成时间/暂定或正式状态；生成失败可重试）；图片与页面统一应用删除/匿名化结果。
+
 ## 6. 安全与公平
 | 项 | 方案 |
 |---|---|
@@ -525,14 +536,14 @@ round 2 关闭：按票数取前 slots；若第 slots 名与第 slots+1 名并�
 ## 7. 分期实施计划（建议）
 | 阶段 | 内容 | 预估 |
 |---|---|---|
-| **P0（S1 开赛必需）** | schema 增量 + `title_defs` seed；报名改造与 `/me`；公示与运营台登录/阶段控制；投票（4 票/实时/加投/抽签）；出勤五动作 + 快照；选人状态机 + 选人页（倒计时/超时处理；无工资帽）；**代管授权/撤销（接口+运营台）与替补/缺人/放鸽子登记**（选人鉴权与结算成员集合依赖）；**分数异议视觉审核**（截图 → 大肥鱼初审 → 待确认/驳回/转人工，运营确认后更正；被异议者可申诉）；BT 配对 + 对阵页；比赛结果录入 + 结算（19 称号/两榜/恩怨板/排行榜，含**按期筛选**）；大肥鱼规则更新；删除旧举荐/试选代码 | 约 15–20 人日（含联调、微信走查与测试；原估 8–10 偏乐观） |
-| **P1** | 审计日志查看页；恩怨板交手详情；移动端打磨与无障碍；轮询 ETag 优化 | 约 3 人日 |
+| **P0（S1 开赛必需）** | schema 增量 + `title_defs` seed；报名改造与 `/me`；公示与运营台登录/阶段控制；投票（4 票/实时/加投/抽签）；出勤五动作 + 快照；选人状态机 + 选人页（倒计时/超时处理；无工资帽）；**代管授权/撤销（接口+运营台）与替补/缺人/放鸽子登记**（选人鉴权与结算成员集合依赖）；**分数异议视觉审核**（截图 → 大肥鱼初审 → 待确认/驳回/转人工，运营确认后更正；被异议者可申诉）；BT 配对 + 对阵页；比赛结果录入 + 结算（19 称号/两榜/恩怨板/排行榜，含**按期筛选**）；大肥鱼规则更新；删除旧举荐/试选代码；**单局战报 + 暂定双榜 + 流动荣誉（FR-13 / `honors.md`）** | 约 15–20 人日（含联调、微信走查与测试；原估 8–10 偏乐观） |
+| **P1** | 审计日志查看页；恩怨板交手详情；移动端打磨与无障碍；轮询 ETag 优化；赛季名人堂、个人战绩卡、当期海报图片（FR-13.3/13.5） | 约 3 人日 |
 | **P2** | 结算冲正/重算（审计化）；多赛季归档与导出；大肥鱼接入实时状态问答；观赛模式/分享卡片 | 约 2 人日 |
 
 ## 8. 测试计划
 - **单元测试（`tests/test_scoring.py`）**：SP half-up（4850→49、4849→48、5000→50、0）；蛇形顺序与种子；超时让位（`skip_on_timeout`：与后面最近不同话事人 swap；末手自动归；每人仍 4 手）；`成对` 判定（同一话事人同一期选中一对宿敌/羁绊即触发，不论是否相邻；3 人两两成对各计一次；超时未选不计）；混填/单向/羁绊解析；BT 期望（同半决赛=1、不同半区=概率积、同队=0、完全并列、精确分数）；19 称号逐条事件映射与归属（含没赢过？：4 位宝可梦 SP 之和 vs 四队平均 + 5；恰好等于平均 + 5 不触发；0 分也入流水；世纪特么大和解：末手仅剩 1 张为自己的宿敌 → 0 分、不记懦夫；有其他可选时选宿敌仍记懦夫）；投票并列/加投/抽签。
 - **选人状态机（`tests/test_draft.py`，注入 `app.clock`、`app.rng`）**：正常 16 手；60s 内点卡；宽限内（`void_at − 1ms`）仍可点；超时让位（4 号第 4 手超时 → 第 4 手改 3 号、4 号挪到第 6 手；末手超时自动归；连环让位；每人仍 4 手、16 人全选走）；重复/并发点卡只生效一次；非当前话事人 403；版本过期 409 `stale_version`；`GET /api/draft` 未到 `void_at` 时只读不写库（断言 `draft_state.updated_at` 不变）；`ended_early` 后所有写接口 409。
-- **集成测试（`tests/test_season.py` / `test_ops.py`，沿用 `TestClient` + 临时 SQLite + 可选 `TEST_POSTGRES_URL` 随机 schema）**：报名校验/修改/锁定；登录（正确/错密码/限速/改密后旧密码失效）；公示更正/惰性锁定；分数异议（mock 视觉模型：一致→驳回、不符→pending_confirm、运营确认后才改 MMR、低置信/昵称不符→转人工、被异议者申诉→appealed、非公示期 409、超限 429、非法图片 400）；投票全流程（<4 人 409、0 票并列加投、候选 exclude）；发车/上车/排队/关车门/重新开门/清车/开始选人（4/4、2/4，epoch 递增）；配对公示与决赛自动回填；比赛结果录入；结算幂等与前置校验（pending 409；重复 settle 200 返回快照；已 settled 后改结果/改名单 409）；once_mixed 归榜（读取时按是否话事人）；代管校验（非最早被选宝可梦 403）；排行榜/恩怨板接口不泄露私密字段与单向关系；运营鉴权（未登录 401/403）。
+- **集成测试（`tests/test_season.py` / `test_ops.py`，沿用 `TestClient` + 临时 SQLite + 可选 `TEST_POSTGRES_URL` 随机 schema）**：报名校验/修改/锁定；登录（正确/错密码/限速/改密后旧密码失效）；公示更正/惰性锁定；分数异议（mock 视觉模型：一致→驳回、不符→pending_confirm、运营确认后才改 MMR、低置信/昵称不符→转人工、被异议者申诉→appealed、非公示期 409、超限 429、非法图片 400）；投票全流程（<4 人 409、0 票并列加投、候选 exclude）；发车/上车/排队/关车门/重新开门/清车/开始选人（4/4、2/4，epoch 递增）；配对公示与决赛自动回填；比赛结果录入；结算幂等与前置校验（pending 409；重复 settle 200 返回快照；已 settled 后改结果/改名单 409）；once_mixed 归榜（读取时按是否话事人）；代管校验（非最早被选宝可梦 403）；排行榜/恩怨板接口不泄露私密字段与单向关系；运营鉴权（未登录 401/403）；荣誉与传播（FR-13）：仅录入半决赛 A 可出暂定战报且正式流水无新增、连赢两局增量 +4/+8（合计 +12，重复确认仍 +12）、并列共享与跳位、匿名化后图片数据无好友代码/单向关系、伯乐跨期去重。
 - **并发测试**：沿用 `ThreadPoolExecutor` 模式——同时 4 人发车、同时点第 4 个关车门、两人同时点同一手、同一选民并发改票、重复确认结算。
 - **前端**：`npm test --prefix frontend` 保留（删除 draft-solver 测试后新增纯函数测试，如倒计时展示计算）；浏览器手工清单：微信内置浏览器（iOS/Android）走查 TC-25 全流程、后台切回、弱网重试、深色模式。
 - **旧代码清理清单（P0）**：`app/routers/pages.py` 删除 `/api/recommend`、`/api/candidates`、旧 signup 内嵌的 `BEGIN IMMEDIATE`/`LOCK TABLE`；删除/停用 `app/services/grudges.py`（含 `extract_grudges_safely`）与旧 `recommendations/candidates/votes/grudges` 读写；`frontend/src/` 删除 `recommend.html`、`candidates.html`、`draft-solver.js`、`draft.test.js`，清理 `index.html`/`signup.html` 中指向 `/recommend`、`/candidates` 的链接；`tests/test_flows.py` 旧用例改写为新流程；补齐需求 TC-26（reopen vs start-draft 并发）、TC-33（按期筛选含 once_mixed）、TC-34、TC-35、TC-36 的自动化用例。

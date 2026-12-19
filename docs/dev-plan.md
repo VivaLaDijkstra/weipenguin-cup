@@ -1,5 +1,7 @@
 # 微企鹅杯 S1 · 开发方案
 > 对应需求：`docs/requirements.md`（v1.0 初稿）。基线：`weipenguin-cup-ref`（FastAPI + SQLAlchemy + SQLite/Neon PostgreSQL + Vite 原生 JS 单页 + Vercel）。本文给出数据模型、API、前端、算法、安全、分期与测试方案；标注「建议」的为工程决定，规则未写死处见需求文档 §14。
+>
+> 注：旧 v0.2 原型代码（报名/举荐/拍卖流程）已从本仓库删除，仓库只保留文档与模拟脚本；下文出现「改造 / 复用 / 删除」等字样的旧文件（`pages.py`、`recommend.html`、`draft-solver.js` 等）是早期设计记录——新站按本方案从零新建，基线代码在 `weipenguin-cup-ref`。
 
 ## 1. 技术栈与架构
 | 层 | 沿用 / 新增 |
@@ -344,7 +346,6 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `/ops` | 运营台 | 口令登录；阶段/投票/结果/结算/代管/替补/审计 |
 
 - `vercel.json` rewrites 为每个新路由（及 `/period/:path*`、`/draft/:path*` 等前缀）加 `destination: /index.html`；导航 `index.html` 更新为：大厅 / 投票 / 本期 / 选人 / 对阵 / 排行榜 / 恩怨板。
-- 删除 `/recommend`、`/candidates`（`/candidates` 用 `vercel.json` 的 `redirects` 段 302 到 `/vote`，`rewrites` 无法表达跳转）；删除试选 `draft.js`/`draft-solver.js` 及其测试。
 
 ### 4.2 实时刷新与时钟
 - 轮询封装：`poll(fetchState, intervalMs)`；选人页：**当前话事人 1s、其他 2s**；出勤/投票页 2s、其余 5s；`document.hidden` 时暂停，`visibilitychange` 恢复；页面切换/卸载清理定时器；请求串行（上一次返回后再排下一次，避免堆积）。
@@ -547,7 +548,7 @@ round 2 关闭：按票数取前 slots；若第 slots 名与第 slots+1 名并�
 - **集成测试（`tests/test_season.py` / `test_ops.py`，沿用 `TestClient` + 临时 SQLite + 可选 `TEST_POSTGRES_URL` 随机 schema）**：报名校验/修改/锁定；登录（正确/错密码/限速/改密后旧密码失效）；公示更正/惰性锁定；分数异议（mock 视觉模型：一致→驳回、不符→pending_confirm、运营确认后才改 MMR、低置信/昵称不符→转人工、被异议者申诉→appealed、非公示期 409、超限 429、非法图片 400）；投票全流程（<4 人 409、0 票并列加投、候选 exclude）；发车/上车/排队/关车门/重新开门/清车/开始选人（4/4、2/4，epoch 递增）；配对公示与决赛自动回填；比赛结果录入；结算幂等与前置校验（pending 409；重复 settle 200 返回快照；已 settled 后改结果/改名单 409）；once_mixed 归榜（读取时按是否话事人）；代管校验（非最早被选宝可梦 403）；排行榜/恩怨板接口不泄露私密字段与单向关系；运营鉴权（未登录 401/403）；荣誉与传播（FR-13）：仅录入半决赛 A 可出暂定战报且正式流水无新增、连赢两局增量 +4/+8（合计 +12，重复确认仍 +12）、并列共享与跳位、匿名化后图片数据无好友代码/单向关系、伯乐跨期去重。
 - **并发测试**：沿用 `ThreadPoolExecutor` 模式——同时 4 人发车、同时点第 4 个关车门、两人同时点同一手、同一选民并发改票、重复确认结算。
 - **前端**：`npm test --prefix frontend` 保留（删除 draft-solver 测试后新增纯函数测试，如倒计时展示计算）；浏览器手工清单：微信内置浏览器（iOS/Android）走查 TC-25 全流程、后台切回、弱网重试、深色模式。
-- **旧代码清理清单（P0）**：`app/routers/pages.py` 删除 `/api/recommend`、`/api/candidates`、旧 signup 内嵌的 `BEGIN IMMEDIATE`/`LOCK TABLE`；删除/停用 `app/services/grudges.py`（含 `extract_grudges_safely`）与旧 `recommendations/candidates/votes/grudges` 读写；`frontend/src/` 删除 `recommend.html`、`candidates.html`、`draft-solver.js`、`draft.test.js`，清理 `index.html`/`signup.html` 中指向 `/recommend`、`/candidates` 的链接；`tests/test_flows.py` 旧用例改写为新流程；补齐需求 TC-26（reopen vs start-draft 并发）、TC-33（按期筛选含 once_mixed）、TC-34、TC-35、TC-36 的自动化用例。
+- **旧代码**：v0.2 原型已删除；新站按本方案从零新建。
 - **需求 TC 覆盖**：TC-01..07 报名/公示/投票 → `test_season.py`；TC-08..11 出勤动作 → `test_ops.py`；TC-12..18 选人 → `test_draft.py` + `test_scoring.py`；TC-19..25 配对/结算/榜单/移动端 → `test_scoring.py` + `test_season.py` + 手工清单；TC-26..36 并发/代管/替补/结算封口/公示锁/运营不代点/旧字段/大肥鱼隐私 → `test_ops.py` + `test_season.py` + `test_flows.py`。
 - **命令**：`python -m unittest discover -s tests -v`；`TEST_POSTGRES_URL=... python -m unittest discover -s tests -v`（PG 行锁路径）；`npm test --prefix frontend`。
 

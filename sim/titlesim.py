@@ -846,6 +846,8 @@ def print_summary(res):
 
 
 FINAL_OVER = dict(伏诛=-7, 错付=-5, 击掌=5, 拥泣=-5, 拖家带口=1, 包办婚姻=1)
+# 2026-12-18 回调：包办婚姻 +1 → +3（定稿）
+FINAL3_OVER = dict(FINAL_OVER, 包办婚姻=3)
 
 SCHEMES = {
     "A_baseline": (dict(), dict()),
@@ -853,6 +855,7 @@ SCHEMES = {
     "C_sym7_mixed5": (dict(伏诛=-7, 错付=-5), dict()),
     "D_sym7_mixed5_bond5_cap2": (dict(伏诛=-7, 错付=-5, 击掌=5, 拥泣=-5, 拖家带口=2, 包办婚姻=2), dict()),
     "FINAL": (dict(FINAL_OVER), dict()),
+    "FINAL3": (dict(FINAL3_OVER), dict()),   # 定稿参数：包办婚姻 +3
     "E_tight_bond4": (dict(FINAL_OVER, 击掌=4, 拥泣=-4), dict()),
     "F_grudge6": (dict(FINAL_OVER, 手刃=6, 伏诛=-6), dict()),
     "H_att2": (dict(FINAL_OVER, 到阵=2), dict()),

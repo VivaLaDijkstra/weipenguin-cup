@@ -171,7 +171,7 @@ def main():
     cfgA = ts.BASE_CFG
     cfgB = ts.merge_cfg(伏诛=-7)
     cfgD = ts.merge_cfg(伏诛=-7, 错付=-5, 击掌=5, 拥泣=-5, 拖家带口=2, 包办婚姻=2)
-    cfgF = ts.merge_cfg(**ts.FINAL_OVER)
+    cfgF = ts.merge_cfg(**ts.FINAL3_OVER)
     cfgs = {"A_baseline": cfgA, "B_sym7": cfgB, "D_cap2": cfgD, "FINAL": cfgF}
 
     out = {}

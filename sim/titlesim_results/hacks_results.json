@@ -145,10 +145,10 @@
      5
     ],
     "forced": true,
-    "colluders_mean": 17.63,
-    "controls_mean": 17.77,
-    "gain": -0.14,
-    "meetings_per_season": 2.49
+    "colluders_mean": 17.66,
+    "controls_mean": 17.71,
+    "gain": -0.05,
+    "meetings_per_season": 2.42
    },
    "pokemon_no_force": {
     "pair": [
@@ -156,10 +156,10 @@
      5
     ],
     "forced": false,
-    "colluders_mean": 17.46,
-    "controls_mean": 17.8,
-    "gain": -0.34,
-    "meetings_per_season": 0.14
+    "colluders_mean": 17.57,
+    "controls_mean": 17.75,
+    "gain": -0.18,
+    "meetings_per_season": 0.13
    },
    "captain": {
     "pair": [
@@ -167,10 +167,10 @@
      1
     ],
     "forced": true,
-    "colluders_mean": 22.02,
-    "controls_mean": 23.59,
-    "gain": -1.57,
-    "meetings_per_season": 2.52
+    "colluders_mean": 29.48,
+    "controls_mean": 30.85,
+    "gain": -1.38,
+    "meetings_per_season": 2.48
    },
    "captain_no_force": {
     "pair": [
@@ -178,10 +178,10 @@
      1
     ],
     "forced": false,
-    "colluders_mean": 21.85,
-    "controls_mean": 23.76,
-    "gain": -1.91,
-    "meetings_per_season": 0.13
+    "colluders_mean": 29.61,
+    "controls_mean": 30.74,
+    "gain": -1.14,
+    "meetings_per_season": 0.11
    }
   }
  },
@@ -225,12 +225,12 @@
    "friends_gain": -1.58
   },
   "FINAL": {
-   "captain0_mean": 24.64,
-   "other_captains_mean": 23.48,
-   "captain_gain": 1.17,
-   "friends_mean": 16.41,
-   "other_pokemon_mean": 17.99,
-   "friends_gain": -1.58
+   "captain0_mean": 32.18,
+   "other_captains_mean": 30.68,
+   "captain_gain": 1.5,
+   "friends_mean": 16.35,
+   "other_pokemon_mean": 17.98,
+   "friends_gain": -1.63
   }
  },
  "h4": {
@@ -250,9 +250,9 @@
    "gain": -0.98
   },
   "FINAL": {
-   "clique_mean": 17.03,
-   "controls_mean": 18.0,
-   "gain": -0.97
+   "clique_mean": 17.25,
+   "controls_mean": 17.93,
+   "gain": -0.68
   }
  },
  "h5": {
@@ -285,12 +285,12 @@
   },
   "FINAL": {
    "attendance_only_4_periods": 4,
-   "percentile_of_attendance_only": 0.2673,
+   "percentile_of_attendance_only": 0.2644,
    "one_period_champion": 12,
-   "percentile_one_period_champion": 0.4033,
+   "percentile_one_period_champion": 0.3988,
    "one_period_runner_up": 4,
-   "percentile_one_period_runner_up": 0.2673,
-   "mean": 17.72
+   "percentile_one_period_runner_up": 0.2644,
+   "mean": 17.76
   }
  }
 }

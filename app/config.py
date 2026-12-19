@@ -59,7 +59,7 @@ DB_PATH: Path = _resolve(_db_env) if _db_env else (PROJECT_ROOT / "db" / "weipen
 
 # ---------------------------------------------------------------- 报名 / 赛事规模
 
-INVITE_CODE: str = os.environ.get("INVITE_CODE", "weipenguin").strip()
+INVITE_CODE: str = os.environ.get("INVITE_CODE", "").strip()   # 留空 = 不启用邀请码
 MAX_PLAYERS: int = int(cfg("registration", "max_players", default=48))
 TEAM_SIZE: int = int(cfg("registration", "team_size", default=5))
 MAX_TEAMS: int = int(cfg("registration", "max_teams", default=8))

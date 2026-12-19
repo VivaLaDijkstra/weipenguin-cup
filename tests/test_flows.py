@@ -185,7 +185,7 @@ class TournamentFlow(unittest.TestCase):
 
     def test_local_questions_do_not_call_model(self):
         with patch("app.services.fish.httpx.post") as post:
-            for question, word in [("怎么投票？", "一票"), ("试选", "虚拟"), ("比赛时间", "比赛日")]:
+            for question, word in [("怎么投票？", "4 位"), ("选人", "蛇形"), ("比赛时间", "4 期")]:
                 reply = self.client.post("/api/fish/chat", json={"message": question}).json()["reply"]
                 self.assertIn(word, reply)
             post.assert_not_called()
@@ -254,7 +254,7 @@ class TournamentFlow(unittest.TestCase):
             self.assertTrue({"messages", "max_tokens", "thinking"}.isdisjoint(payload))
             system, user = payload["input"]
             self.assertEqual(system["role"], "system")
-            for fact in ("已报名 1 人", "19:30", "每人一票", "试选"):
+            for fact in ("已报名 1 人", "4 位", "蛇形", "4 期"):
                 self.assertIn(fact, system["content"])
             self.assertEqual(user, {"role": "user", "content": message["message"]})
         with db.engine().connect() as conn:
@@ -298,7 +298,7 @@ class TournamentFlow(unittest.TestCase):
             self.assertLogs("app.services.fish", level="WARNING"),
         ):
             reply = self.client.post("/api/fish/chat", json={"message": "怎么投票？"}).json()["reply"]
-            self.assertIn("每人一票", reply)
+            self.assertIn("4 位", reply)
             post.assert_not_called()
         with db.engine().connect() as conn:
             self.assertEqual(conn.scalar(text("SELECT COUNT(*) FROM fish_usage")), 0)

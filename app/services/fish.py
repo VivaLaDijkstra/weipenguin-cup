@@ -12,62 +12,70 @@ from app import config, db
 
 logger = logging.getLogger(__name__)
 FALLBACK_REPLY = (
-    "这件事我还没有确切消息。你可以问我报名名额、投票规则、试选玩法或比赛时间，"
-    "其他问题请在群里找会长确认。"
+    "这件事我还没有确切消息。你可以问我报名、投票选话事人、发车/选人、称号或赛程，"
+    "其他问题请在群里找 BinBin 确认。"
 )
-DRAFT_RULES = "四队试选用虚拟名单演练。每轮换个方向选人，系统会留足四队成队的预算。这份提案还没生效。"
-VOTING_RULES = "报名后可以举荐群友，也可以自荐。候选人要亲自写下喊话才会上墙。每人一票，确认后不能改。"
+DRAFT_RULES = (
+    "选人：话事人按 SP（天梯分 ÷ 100 四舍五入）从低到高排 1–4 号，蛇形 4 轮"
+    "（1-2-3-4 / 4-3-2-1 / 1-2-3-4 / 4-3-2-1）；轮到的人在选人页点卡片选人，每手 60 秒倒计时，"
+    "超时让位（与后面最近的别的话事人交换顺位）；没有工资帽，池子里谁都能选。"
+)
+VOTING_RULES = (
+    "报名者投票选 4 位话事人：每人最多投 4 位、可改票，票数和排名实时公开；"
+    "第 4 名并列时并列者加投一轮，仍并列抽签。话事人整季固定。"
+)
+TITLE_RULES = (
+    "积分全部通过称号发放：到阵 +1、破阵 +3、夺冠 +5、击掌 +5 / 拥泣 −5、手刃 +7 / 伏诛 −7、"
+    "老六 +5 / 错付 −5；选人称号有懦夫 −3、都给我个面子 −3、拖家带口 +1、包办婚姻 +3、"
+    "没赢过？0、世纪特么大和解 0。"
+)
+FORMAT_RULES = (
+    "一期 4 队：4 位话事人 + 16 位宝可梦 = 20 人，4 队单败 BO1（半决赛 ×2 → 决赛 BO1），一期一个冠军；"
+    "一个赛季先打 4 期。"
+)
 
 
 def _schedule_summary() -> str:
-    days = config.cfg("schedule", "match_days", default=6)
-    start = config.cfg("schedule", "start_time", default="19:30")
-    return f"计划打 {days} 个比赛日，每晚 {start} 开始。具体日期和对阵以群公告为准。"
+    return "每期 4 队单败 BO1（半决赛 ×2 → 决赛），一个赛季打 4 期；开打时间发车成功后群里约，不写死。"
 
 
 def tournament_answer(message: str) -> str:
     """Answer common questions from the local rules when no model is connected."""
-    if any(word in message for word in ("试选", "蛇形", "预算")):
+    if any(word in message for word in ("选人", "蛇形", "超时", "让位", "工资帽", "SP")):
         return DRAFT_RULES
-    if any(word in message for word in ("话事人", "提名", "举荐", "投票", "自荐")):
+    if any(word in message for word in ("话事人", "投票")):
         return VOTING_RULES
-    if any(word in message for word in ("赛程", "时间", "几天", "几时", "几点", "哪天", "开赛")):
-        return f"目前是{config.stage_label()}。{_schedule_summary()}"
+    if any(word in message for word in ("称号", "积分", "手刃", "伏诛", "击掌")):
+        return TITLE_RULES
+    if any(word in message for word in ("赛程", "时间", "几天", "几时", "几点", "哪天", "开赛", "比赛日")):
+        return _schedule_summary()
     if any(word in message for word in ("报名", "名额", "多少人", "几人", "满了", "邀请", "剩余", "几位")):
         with db.engine().connect() as conn:
             count = conn.scalar(text("SELECT COUNT(*) FROM players WHERE status IN ('registered','active')"))
-        limit = config.MAX_PLAYERS
-        if 0 < limit <= count:
-            return f"已有 {count} 人报名，本届名额已满。请关注群公告，看是否有人退出。"
-        left = f"，还有 {max(0, limit - count)} 个名额" if limit > 0 else ""
-        return f"已有 {count} 人报名{left}。从群邀请链接进入，填好昵称和身份就可以提交。"
+        return f"已有 {count} 人报名，报名不设上限。从链接进入，填昵称、天梯分、Steam 好友代码和登录密码就可以提交。"
     if any(word in message for word in ("赛制", "规则", "组队", "几队", "几个人")):
-        return f"每队 {config.TEAM_SIZE} 人，计划组 {config.MIN_TEAMS} 至 {config.MAX_TEAMS} 队。大家投票选出话事人，再由话事人拍卖组队。"
+        return FORMAT_RULES
     return FALLBACK_REPLY
 
 
 def _system_prompt(count: int, player_nick: str, display_name: str) -> str:
     t = config.CONFIG["tournament"]
-    r = config.CONFIG["registration"]
-    g = config.CONFIG["format_guard"]
-    stage_label = config.stage_label()
-    signup_line = f"报名人数：已报名 {count} 人，上限 {r.get('max_players')} 人。"
-
     return (
-        f"你是「{display_name}」，微企鹅杯组委会，负责赛事规则的日常执行与答疑。\n"
+        f"你是「{display_name}」，微企鹅杯的 AI 助手，负责赛事规则的答疑。\n"
         "语气：一本正经，偶尔冷幽默；不卖萌、不谄媚、不喊口号。\n"
         "篇幅：回答简短，整体不超过 120 字；能一句话说清就不说两句。\n"
-        f"赛事：{t.get('name')}（{t.get('season')}），{t.get('kind')}，{t.get('venue')}；"
-        f"正赛 {g.get('min_teams')}~{g.get('max_teams')} 队、每队 {r.get('team_size')} 人。\n"
-        f"当前阶段：{stage_label}。{signup_line}\n"
+        "署名：主办 伟大的会长；承办 策划 BinBin · 技术开发 星球杯；大肥鱼是 AI 助手。\n"
+        f"赛事：{t.get('name')}，4 位话事人 + 16 位宝可梦 = 20 人一期，每期 4 队单败 BO1，先打 4 期。\n"
+        f"报名人数：已报名 {count} 人（报名不设上限，邀请码默认不设）。\n"
         f"投票：{VOTING_RULES}\n"
+        f"选人：{DRAFT_RULES}\n"
+        f"称号：{TITLE_RULES}\n"
         f"赛程：{_schedule_summary()}\n"
-        f"试选：{DRAFT_RULES}\n"
         "你只知道赛事规则、赛程安排和报名情况这三类事。\n"
-        "不确定的直接说不确定，并建议对方看首页公告或找伟大的会长，不要猜。\n"
+        "不确定的直接说不确定，并建议对方看首页公告或群里找 BinBin，不要猜。\n"
         "绝对不许编造比分、赛果、选手数据或战报细节；没有结构化事实就不叙述比赛过程。\n"
         "你不改规则、不改比分；规则只引用，不另立新规。\n"
-        "组委会只有两个人：会长和大肥鱼；不要提到任何其他人或组织。\n"
+        "不要提任何第三方公司或组织。\n"
         f"提问者是「{player_nick}」。"
     )
 

@@ -113,8 +113,6 @@ def signup(
     nick = " ".join(nickname.split())
     if not nick or len(nick) > 32:
         raise HTTPException(400, "请填写 1 至 32 字的昵称。")
-    if os.getenv("VERCEL") and not os.getenv("INVITE_CODE", "").strip():
-        raise HTTPException(503, "报名邀请码尚未配置，请联系组委会。")
     invite = invite_code.strip() or unquote(request.cookies.get("invite", ""))
     if config.INVITE_CODE and invite != config.INVITE_CODE:
         raise HTTPException(400, "邀请码不对，回去群里看一眼公告。")
@@ -153,7 +151,7 @@ def signup(
         },
     )
     if player_id is None:
-        raise HTTPException(409, "这个昵称已经有人占了，换一个或联系大肥鱼。")
+        raise HTTPException(409, "这个昵称已经有人占了，换一个或联系 BinBin。")
     if is_candidate and speech.strip():
         record_recommendation(conn, player_id, player_id, clean(speech, 200))
     extract_grudges_safely(conn, player_id, want_to_beat)

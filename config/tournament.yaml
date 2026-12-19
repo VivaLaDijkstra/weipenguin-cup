@@ -1,12 +1,12 @@
-# 微企鹅杯 · 赛事配置 v0.2
+# 微企鹅杯 · 赛事配置（v0.2 旧版原型；S1 现行规则见 docs/ ）
 # 原则：N 队可变，所有赛制/预算/权重都在这里，改配置不改代码。
 
 tournament:
   name: "微企鹅杯"
   tagline: "比小企鹅还小一点"
-  organizer: "万能的大肥鱼"
+  organizer: "策划 BinBin · 技术开发 星球杯"
   season: "2026-秋"
-  venue: "线上，腾讯内网 Dota2 房间"
+  venue: "线上，群内 Dota2 房间"
   kind: "暖场赛"          # 定位：非正式杯赛，避免与小企鹅杯比规格
 
 # ---------------- 报名 ----------------
@@ -21,7 +21,7 @@ registration:
     - positions
     - want_to_beat         # 已确认：公开
     - intro
-  invite_code_required: true   # 一次性邀请码，一人一账号
+  invite_code_required: false  # 邀请码默认不设（设置 INVITE_CODE 环境变量才启用）
 
 # ---------------- 岗位 ----------------
 roles:
@@ -176,18 +176,17 @@ league:
 # ---------------- 署名与责任链 ----------------
 attribution:
   host: "伟大的会长"                # 主办
-  organizer: "万能的大肥鱼"          # 承办执行
+  organizer: "策划 BinBin · 技术开发 星球杯"          # 承办执行
   tone: "貌似正经，实则整活；全篇不出现'整活''玩梗'等字眼"
-  name_rule: "组委会只有两个人：会长和大肥鱼；对外文案不出现任何第三方名字"
+  name_rule: "主办 伟大的会长；承办 策划 BinBin · 技术开发 星球杯；大肥鱼是 AI 助手；对外文案不出现任何第三方公司名"
   liability_chain:
-    - "本次赛事由伟大的会长主办，万能的大肥鱼承办"
-    - "规则由会长确立，大肥鱼负责日常执行与裁定"
-    - "大肥鱼的一切裁定，会长保留二十四小时推翻权"
-    - "大肥鱼无法仲裁、或裁定被推翻后仍有争议之事项，最终解释权归伟大的会长所有"
+    - "本次赛事由伟大的会长主办，策划 BinBin、技术开发 星球杯承办"
+    - "规则以策划书为准；没写到的，开赛前群里商量定，开赛后不改"
+    - "有疑问群里找 BinBin；大肥鱼是 AI 助手，只答疑不改规则"
 
 # ---------------- 部署 ----------------
 deploy:
-  dev_host: "ali-gpu"           # 开发机
+  dev_host: "localhost"         # 开发机
   db: "sqlite"
   front_end: "移动端优先，微信内置浏览器直接打开"
-  production: "同事自有服务器，Git 拉取部署"
+  production: "Vercel + Neon（见 docs/dev-plan.md）"

@@ -1,0 +1,569 @@
+# 微企鹅杯 S1 · 开发方案
+> 对应需求：`docs/requirements.md`（v1.0 初稿）。基线：`weipenguin-cup-ref`（FastAPI + SQLAlchemy + SQLite/Neon PostgreSQL + Vite 原生 JS 单页 + Vercel）。本文给出数据模型、API、前端、算法、安全、分期与测试方案；标注「建议」的为工程决定，规则未写死处见需求文档 §14。
+
+## 1. 技术栈与架构
+| 层 | 沿用 / 新增 |
+|---|---|
+| 后端 | FastAPI（Python 3.12）、SQLAlchemy 2 `Connection` + 原生 SQL（`text()`）、`python-multipart`、PyYAML、httpx（大肥鱼） |
+| 数据库 | 本地 SQLite（`db/weipenguin.db`）/ 线上 Neon PostgreSQL（Pooled，`NullPool`）；两份 schema 并行维护：`db/schema.sql`、`db/schema.postgres.sql` |
+| 前端 | Vite 7 + 原生 JS 单页；`main.js` 内 `pages` 路由表 + `*.html?raw` 模板 + 原生 DOM 渲染；无框架 |
+| 部署 | Vercel：静态 CDN + FastAPI Function（`/api/*`，`maxDuration: 60`）；`vercel.json` rewrites 把 SPA 路由指向 `/index.html` |
+| 新增依赖 | 无。随机用 `secrets`（生产强制；`app/rng.py`/`app/clock.py` 的注入只在测试环境允许，生产启动检测到注入即报错），精确有理数用 `fractions.Fraction`，时间用 `time.time_ns()`（可注入时钟） |
+| 实时 | 轮询（选人：当前话事人 1s、其他 2s；出勤/投票 2s；其余 5s）。不用 WebSocket/SSE（Vercel serverless 无长连接/定时器） |
+
+**架构原则**：① 服务端权威（倒计时/配对/结算）；② 状态只靠显式操作推进（无后台定时器，超时在下次请求按 `void_at` 惰性推进）；③ 写操作幂等 + 唯一约束；④ 一切判定可回放（事件表 + 审计 + 结算快照）；⑤ 公开接口白名单字段，私密字段永不下发。
+
+### 1.1 目录结构（在 ref 基础上增量）
+```
+app/
+  main.py                 入口：注册 routers、health、前端静态目录（不变）
+  config.py               yaml + env；新增 OPS_PASSWORD、periods_total 等；STAGE/SHOW_VOTES 废弃
+  db.py                   连接 / init_db（schema 文件更新）；SQLite 写事务 BEGIN IMMEDIATE 接入见 §6
+  session.py              player_session（复用）；新增 ops_session 签发/校验
+  clock.py                【新】now_ms() 可注入，测试 patch
+  rng.py                  【新】抽签/随机数统一入口（secrets 实现，可注入，测试固定种子）
+  routers/
+    pages.py              改造：/api/home、/api/signup、/api/me；移除 /api/recommend、/api/candidates
+    fish.py               不变（规则知识更新在 services/fish.py）
+    season.py             【新】/api/season、/api/scoreboard、/api/vote
+    period.py             【新】/api/period、/api/period/{board,leave,depart,close,reopen,clear,start-draft}
+    draft.py              【新】/api/draft、/api/draft/pick
+    bracket.py            【新】/api/bracket、/api/standings、/api/grudges
+    ops.py                【新】/api/ops/*（登录、阶段、投票、结算、代管、替补、审计）
+  services/
+    fish.py               更新规则知识/兜底话术/上下文
+    relations.py          【新】报名关系校验、截止全表解析（取代 grudges.py 文本抽取）
+    scoring.py            【新】SP、蛇形、BT 配对、19 称号结算（纯函数 + 落库）
+    draft.py              【新】选人状态机（advance / start_turn / pick，事务封装）
+    season.py             【新】阶段推进、投票计票、并列检测、抽签
+    audit.py              【新】审计写入
+    vision.py             【新】分数异议截图识别（OpenAI 兼容 multimodal 调用；默认 `deepseek-flash`；超时/失败返回 None → 转人工）
+frontend/src/
+  main.js                 路由表扩展（前缀匹配 /period/:id 等）、轮询与服务器时钟工具
+  vote.html / vote.js     【新】投票页（替代 candidates.html）
+  period.html / period.js 【新】本期出勤页
+  draft.html / draft.js   【新】正式选人页（覆盖旧试选 demo）
+  bracket.html / bracket.js / standings.html / standings.js / grudges.html / grudges.js / ops.html / ops.js / me.html / me.js 【新】
+  recommend.html / candidates.html / draft-solver.js / draft.test.js  删除
+config/tournament.yaml   新增 season/periods/draft/scoring 段；auction/formats/roles 旧段停用
+db/schema.sql / schema.postgres.sql   增量更新（见 §2）
+db/migrations/2026-12-s1.sql           【新】PG 迁移脚本（SQLite 用 scripts/migrate_s1.py）
+tests/                    test_flows.py 改造 + test_season.py / test_draft.py / test_scoring.py / test_ops.py
+```
+
+## 2. 数据模型
+### 2.1 表清单
+| 表 | 动作 | 说明 |
+|---|---|---|
+| `players` | 改 | `ADD mmr INTEGER`、`steam_friend_code TEXT`、`updated_at`、`password_hash TEXT`、`anonymized_at TIMESTAMPTZ`、`signup_ip_hash TEXT`；旧列（`rank_tier`/`want_to_beat`/`is_*`）保留不读；`nickname UNIQUE` 沿用 |
+| `player_sessions` / `fish_usage` / `agent_logs` | 不变 | 沿用 |
+| `player_relations` | 新 | 报名填写的原始关系（单向/双向都存，含被填者未报名时先按昵称暂存见 §2.3） |
+| `season_relations` | 新 | 报名截止全表解析后的**成立**关系（bond / grudge，含混填），只此表对外公开 |
+| `seasons` | 新 | 赛季阶段单行（S1）：`signup/score_public/score_locked/captain_vote/captain_runoff/captains_set/ongoing/finished/ended_early` |
+| `captain_vote_rounds` / `captain_votes` | 新 | 主轮/加投轮；每人每轮 ≤4 票（主轮）或 1 票（加投），唯一约束防重 |
+| `season_captains` | 新 | 4 位话事人：`seed_no 1..4`、当选方式、退出状态 |
+| `periods` | 新 | 期（1..4）：`idle/boarding/closed/drafting/drafted/settled` + 各 epoch 计数 |
+| `period_actions` | 新 | 发车/关车门/重新开门/清车/开始选人点击流水（`UNIQUE(period, action, epoch, captain)`） |
+| `boardings` / `boarding_events` | 新 | 当前上下车状态（有序）+ 历史事件 |
+| `period_roster` | 新 | 关车门 20 人快照（4 话事人 + 16 宝可梦，含 MMR/SP）；上车页/选人页/结算唯一数据源 |
+| `period_teams` | 新 | 每期 4 队：种子、队伍总 SP |
+| `draft_state` | 新 | 选人状态单行：`pick_order`、当前手、`turn_started_at_ms`、`turn_void_at_ms`、`version` |
+| `draft_picks` | 新 | 16 手流水：选中/超时、SP、起止时刻 |
+| `period_pairings` | 新 | 3 套方案期望（精确分数 `a/b`）、选中方案、随机结果 |
+| `period_matches` | 新 | 半决赛×2 + 决赛×1：队伍、胜者、状态（`pending/done/forfeit/void`）、比分、dota_match_id |
+| `title_defs` | 新 | 19 个称号字典（分值/归属/频率），由迁移脚本 seed（§2.3） |
+| `points_ledger` | 新 | 积分流水：`event_key UNIQUE` 幂等；`board` 区分话事人/宝可梦 |
+| `settlements` | 新 | 每期/一次性结算记录与快照（`computed/confirmed`） |
+| `encounters` | 新 | 恩怨交手记录（每局每对一行，`UNIQUE(match_id, relation_id)`） |
+| `period_proxies` | 新 | 代管授权（运营授予/撤销） |
+| `roster_changes` | 新 | 替补 / 少打 1 人登记 |
+| `score_disputes` | 新 | 分数异议：提交人/目标/截图（BLOB）/模型提取结果/状态/复核人/申诉 |
+| `audit_logs` | 新 | 运营与关键动作审计 |
+| `ops_sessions` | 新 | 运营登录会话（token_hash、过期） |
+| 旧表 `recommendations/candidates/votes/grudges/teams/team_members/bids/matches/staff_*/refusals/flags/predictions/rulings/awards` | 停用 | **保留表结构不删**（兼容现有 `schema.postgres.sql`），新代码不读不写 |
+
+> 不复用旧 `teams/team_members/matches`：它们带旧约束（`team_members.player_id UNIQUE` 全局唯一、`matches.team_a REFERENCES teams(id)`、stage CHECK 无 `semi/final` 的 4 队口径），改造成本高于新建 `period_*` 表。
+
+### 2.2 核心 SQL 草案（PostgreSQL；SQLite 镜像用 `INTEGER PRIMARY KEY AUTOINCREMENT` + `TEXT` 时间）
+```sql
+-- 增量（SQLite 镜像：INTEGER PRIMARY KEY AUTOINCREMENT；时间 TEXT；*_ms 同为 BIGINT）
+ALTER TABLE players ADD COLUMN IF NOT EXISTS mmr INTEGER;
+ALTER TABLE players ADD COLUMN IF NOT EXISTS steam_friend_code TEXT;
+ALTER TABLE players ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
+ALTER TABLE players ADD COLUMN IF NOT EXISTS password_hash TEXT;
+ALTER TABLE players ADD COLUMN IF NOT EXISTS anonymized_at TIMESTAMPTZ;
+ALTER TABLE players ADD COLUMN IF NOT EXISTS signup_ip_hash TEXT;
+
+CREATE TABLE IF NOT EXISTS seasons (
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'signup' CHECK (status IN ('signup','score_public','score_locked',
+    'captain_vote','captain_runoff','captains_set','ongoing','finished','ended_early')),
+  periods_total INTEGER NOT NULL DEFAULT 4,
+  registration_closed_at TIMESTAMPTZ, score_lock_at TIMESTAMPTZ,
+  ended_at TIMESTAMPTZ, ended_reason TEXT, league_url TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS player_relations (
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  from_player INTEGER NOT NULL REFERENCES players(id),
+  to_player INTEGER REFERENCES players(id), to_nickname TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('ally','rival')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (from_player, to_nickname), CHECK (to_player IS NULL OR to_player <> from_player)
+);
+
+CREATE TABLE IF NOT EXISTS season_relations (
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  season_id INTEGER NOT NULL REFERENCES seasons(id),
+  player_a INTEGER NOT NULL REFERENCES players(id), player_b INTEGER NOT NULL REFERENCES players(id),
+  kind TEXT NOT NULL CHECK (kind IN ('bond','grudge')),
+  origin TEXT NOT NULL CHECK (origin IN ('mutual_ally','mutual_rival','mixed')),
+  a_fill TEXT NOT NULL CHECK (a_fill IN ('ally','rival')),
+  b_fill TEXT NOT NULL CHECK (b_fill IN ('ally','rival')),
+  resolved_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (season_id, player_a, player_b), CHECK (player_a < player_b)
+);
+
+CREATE TABLE IF NOT EXISTS captain_vote_rounds (
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  season_id INTEGER NOT NULL REFERENCES seasons(id),
+  round_no INTEGER NOT NULL CHECK (round_no IN (1,2)),
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+  candidate_ids TEXT, slots INTEGER, result TEXT,
+  opened_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at TIMESTAMPTZ,
+  UNIQUE (season_id, round_no)
+);
+
+CREATE TABLE IF NOT EXISTS captain_votes (
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  season_id INTEGER NOT NULL REFERENCES seasons(id), round_no INTEGER NOT NULL,
+  voter_id INTEGER NOT NULL REFERENCES players(id), candidate_id INTEGER NOT NULL REFERENCES players(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (season_id, round_no, voter_id, candidate_id)
+);
+
+CREATE TABLE IF NOT EXISTS season_captains (
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  season_id INTEGER NOT NULL REFERENCES seasons(id), player_id INTEGER NOT NULL REFERENCES players(id),
+  seed_no INTEGER NOT NULL CHECK (seed_no BETWEEN 1 AND 4),
+  elected_via TEXT NOT NULL CHECK (elected_via IN ('main','runoff','lot')),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','withdrawn')),
+  elected_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, withdrawn_at TIMESTAMPTZ,
+  UNIQUE (season_id, player_id), UNIQUE (season_id, seed_no)
+);
+
+CREATE TABLE IF NOT EXISTS periods (
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  season_id INTEGER NOT NULL REFERENCES seasons(id), period_no INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle','boarding','closed','drafting','drafted','settled')),
+  depart_epoch INTEGER NOT NULL DEFAULT 0, close_epoch INTEGER NOT NULL DEFAULT 0,
+  reopen_epoch INTEGER NOT NULL DEFAULT 0, clear_epoch INTEGER NOT NULL DEFAULT 0,
+  draft_epoch INTEGER NOT NULL DEFAULT 0, boarding_seq INTEGER NOT NULL DEFAULT 0,
+  departed_at TIMESTAMPTZ, closed_at TIMESTAMPTZ, draft_started_at TIMESTAMPTZ,
+  drafted_at TIMESTAMPTZ, settled_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (season_id, period_no)
+);
+
+CREATE TABLE IF NOT EXISTS period_actions (
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  period_id INTEGER NOT NULL REFERENCES periods(id), epoch INTEGER NOT NULL DEFAULT 0,
+  action TEXT NOT NULL CHECK (action IN ('depart','close','reopen','clear','start_draft')),
+  captain_id INTEGER NOT NULL REFERENCES players(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (period_id, action, epoch, captain_id)
+);
+
+CREATE TABLE IF NOT EXISTS period_roster (
+  period_id INTEGER NOT NULL REFERENCES periods(id), player_id INTEGER NOT NULL REFERENCES players(id),
+  role TEXT NOT NULL CHECK (role IN ('captain','pokemon')), slot_no INTEGER NOT NULL,
+  mmr INTEGER NOT NULL, sp INTEGER NOT NULL,
+  PRIMARY KEY (period_id, player_id), UNIQUE (period_id, role, slot_no)
+);
+
+CREATE TABLE IF NOT EXISTS period_teams (
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  period_id INTEGER NOT NULL REFERENCES periods(id), seed_no INTEGER NOT NULL CHECK (seed_no BETWEEN 1 AND 4),
+  captain_id INTEGER NOT NULL REFERENCES players(id), team_sp INTEGER,
+  UNIQUE (period_id, seed_no), UNIQUE (period_id, captain_id)
+);
+
+CREATE TABLE IF NOT EXISTS draft_state (
+  period_id INTEGER PRIMARY KEY REFERENCES periods(id),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','done')),
+  pick_order TEXT NOT NULL,
+  current_pick_no INTEGER NOT NULL DEFAULT 1,
+  turn_started_at_ms BIGINT, turn_void_at_ms BIGINT,
+  version INTEGER NOT NULL DEFAULT 0, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS draft_picks (
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  period_id INTEGER NOT NULL REFERENCES periods(id), pick_no INTEGER NOT NULL CHECK (pick_no BETWEEN 1 AND 16),
+  round_no INTEGER NOT NULL, team_id INTEGER NOT NULL REFERENCES period_teams(id),
+  captain_id INTEGER NOT NULL REFERENCES players(id), actor_id INTEGER REFERENCES players(id),  -- 超时行为 NULL
+  player_id INTEGER REFERENCES players(id), outcome TEXT NOT NULL CHECK (outcome IN ('picked','void_timeout')),
+  sp INTEGER,
+  started_at_ms BIGINT NOT NULL, ended_at_ms BIGINT NOT NULL,
+  UNIQUE (period_id, pick_no)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_draft_player ON draft_picks(period_id, player_id) WHERE player_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS points_ledger (
+  id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  season_id INTEGER NOT NULL REFERENCES seasons(id), period_id INTEGER REFERENCES periods(id),
+  player_id INTEGER NOT NULL REFERENCES players(id), title_code TEXT NOT NULL REFERENCES title_defs(code),
+  delta INTEGER NOT NULL, board TEXT CHECK (board IN ('captain','pokemon')),  -- once_mixed 行写 NULL，读取时按是否话事人归榜
+  counterpart_id INTEGER REFERENCES players(id), match_id INTEGER REFERENCES period_matches(id),
+  pick_no INTEGER, event_key TEXT NOT NULL UNIQUE, note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+> 建表顺序（PG 外键）：`title_defs`、`period_matches` 必须在 `points_ledger` 之前创建；`schema.*.sql` 与迁移脚本按此顺序排，不按本文行文顺序。
+
+其余表（字段要点，完整 DDL 按同一约定补齐）：
+
+| 表 | 字段要点 |
+|---|---|
+| `boardings` / `boarding_events` | 当前状态 `(period_id, player_id)` PK、`status on/off`、`seq BIGINT`；事件表 id、action board/leave、seq、created_at |
+| `period_pairings` | id、period_id、`scheme_no 1..3`、`pairs` JSON、`expected 'a/b'`、`chosen`、`random_lot`、`computed_at`；`UNIQUE(period_id, scheme_no)` |
+| `period_matches` | id、period_id、`stage semi/final`、slot、team_a/team_b→period_teams、`status pending/done/forfeit/void`、winner_team、score_a/b、dota_match_id、note、recorded_by/at、played_at；`UNIQUE(period_id, stage, slot)` |
+| `title_defs` | code PK、name、points、`scope both/captain/pokemon`、`timing per_game/per_period/once`、sort_no、description（启动 seed 19 条） |
+| `settlements` / `encounters` | 结算：id、season_id、period_id、`kind period/once_mixed`、`status computed/confirmed`、snapshot JSON、confirmed_at/by、**部分唯一索引**：`UNIQUE(season_id, period_id, kind) WHERE period_id IS NOT NULL` 与 `UNIQUE(season_id, kind) WHERE period_id IS NULL`（普通 UNIQUE 在 PG 下对 NULL 不生效）；交手：id、season_id、period_id、match_id、relation_id、winner_id、loser_id、`UNIQUE(match_id, relation_id)` |
+| `period_proxies` / `roster_changes` | 代管：period_id、team_id、proxy_player_id、granted_by、granted_at、revoked_at；**部分唯一索引** `UNIQUE(team_id) WHERE revoked_at IS NULL`（一队同时只有一个有效代管）；缺人/替补/放鸽子：period_id、team_id、`kind substitute/less_one/no_show`、out_player_id、in_player_id、note、decided_by、created_at |
+| `audit_logs` / `ops_sessions` | 审计：actor_type ops/player/system、actor_id、action、target_type、target_id、payload JSON、created_at；运营会话：token_hash PK、expires_at BIGINT |
+
+其余小表：`score_disputes(id, season_id, target_player_id, submitted_by, image_mime, image_bytes BLOB, note, status IN ('pending_confirm','auto_rejected','pending_manual','appealed','resolved_correct','resolved_reject'), model, extracted JSON, confidence REAL, appeal_note, appealed_at, created_at, resolved_by, resolved_at)`（截图仅存 DB、不留公开 URL；`UNIQUE(season_id, target_player_id, submitted_by, id)` 不限重复，重复由限速与「同一目标同日只受理第一条」控制）；`season_exclusions(season_id, player_id, reason, created_at, UNIQUE(season_id, player_id))`（运营移出候选人；计票与「有效报名者 ≥4」查询均排除之，不改 `players.status`）；`roster_changes` 部分唯一索引 `UNIQUE(period_id, in_player_id) WHERE in_player_id IS NOT NULL`（一人本期只能替补一队）；`captain_vote_events(id, season_id, round_no, voter_id, action set/clear, candidate_ids JSON, created_at)`（append-only 改票审计）；`boarding_events(period_id, player_id, action, seq, created_at)`、`period_proxies(period_id, team_id, proxy_player_id, granted_by, revoked_at)`、`roster_changes(period_id, team_id, kind substitute/less_one/no_show, out_player_id, in_player_id, note, decided_by, created_at)`、`ops_sessions(token_hash, expires_at)`、`ops_login_attempts(id, ip_hash, failed_at TIMESTAMPTZ)` + `INDEX(ip_hash, failed_at)`（DB 侧限速，Vercel 无共享内存；旧行在每次登录时顺带 `DELETE ... WHERE failed_at < now - 1 day`）。
+
+### 2.3 关键数据约定
+- **时间**：业务时间用 `TIMESTAMPTZ`（SQLite `TEXT`）；**选人倒计时统一用 `BIGINT` epoch 毫秒**（`*_ms`），跨库一致、无时区问题。SQLite 文本格式统一为 UTC ISO8601：`YYYY-MM-DDTHH:MM:SS.ffffff+00:00`，全部写入经 `app/clock.db_now()` 产出（Python 侧），`db/schema.sql` 列默认值改为 `strftime('%Y-%m-%dT%H:%M:%f+00:00','now')`（**不得**混合基线旧默认值 `datetime('now','localtime')`；旧表新写入一律显式传值），保证 SQL 字符串比较（`created_at <= played_at`、限速窗口、清理）顺序正确。
+- **关系暂存**：报名时填的昵称若对方尚未报名，`to_player` 为 NULL、保留 `to_nickname`；截止前每次修改资料只重新解析 `to_player` 指针（不写 `season_relations`、不结算老六/错付）；`season_relations` **只在报名截止（`close-registration`）事务内写一次**；仍未匹配的保持未解析（不成立、不公开）。**老六/错付的 ±5 不在报名截止入账**：等混填双方本赛季**都出场过**（各至少有一期有 ≥1 场 `done`/`forfeit` 对局，`void` 不计；口径同「到阵」）之后的第一次期结算时一次性写入 `points_ledger`（`event_key=once:{season}:laoliu|cuofu:{player}:{counterpart}`）；赛季结束仍未满足 → 不结算。
+- **SP**：`period_roster` 冻结 MMR 与 SP。**无工资帽**（无预算/豁免位/兜底/扣帽）。
+- **快照**：关车门写 `period_roster`；重新开门删除该期 `period_roster` 并回 `boarding`；选人页/结算只读 `period_roster`。
+- **幂等键**：`points_ledger.event_key` 形如 `p{period}:{title}:{player}:{match_id|pick_no|pair_key}`、`once:{season}:{title}:{player}:{counterpart}`；`draft_picks(period_id, pick_no)`、`period_actions(period_id, action, epoch, captain_id)`、`encounters(match_id, relation_id)` 均唯一。
+- **称号字典 seed**：`title_defs` 19 条写入 `db/schema.postgres.sql` 末尾（`INSERT ... ON CONFLICT DO NOTHING`，新库 `init_db` 即带 seed，满足 `points_ledger.title_code → title_defs(code)` 外键）、`db/migrations/2026-12-s1.sql`（已有 PG 库）与 `db/schema.sql` 末尾的 seed 段（SQLite `INSERT OR IGNORE`）——**不**在 `init_db()` 代码里跑（Vercel 冷启动不可控）；另提供幂等 `POST /api/ops/seed-titles` 用于补救/更新分值（仅开赛前）。
+- **话事人种子**：`seed_no 1..4` 在 `captains_set` 时确定——按 MMR 升序、同分用 `app/rng.py` 抽签，写入 `season_captains.seed_no`；`start_draft` 只读该列，`draft_state` 不存 `seed_lots`。
+- **epoch 语义**：`depart_epoch/close_epoch/reopen_epoch/clear_epoch/draft_epoch` **只增不减**，初值 0。规则：某动作的投票记在 `epoch = 该动作自己的 *_epoch` 列；**任一动作达到阈值并成功推进状态的同一事务里，把五个 `*_epoch` 全部 +1**（所有动作的旧票一并作废，任何阶段切换后都从 0 重新计票）。`period_actions` 只增不删：
+
+  | 动作 | 允许状态 | 阈值 | 计票 epoch 列 | 达成后 | 达成后 epoch |
+  |---|---|---|---|---|---|
+  | `depart` | `idle` | 4/4 | `depart_epoch` | `status='boarding'`，`departed_at` | 五列全部 +1 |
+  | `close` | `boarding`（车上宝可梦 ≥16） | 4/4 | `close_epoch` | `status='closed'`，写 `period_roster` 快照 | 五列全部 +1 |
+  | `reopen` | `closed` | 4/4 | `reopen_epoch` | `status='boarding'`，删 `period_roster` 快照 | 五列全部 +1 |
+  | `clear` | `boarding` / `closed` | 2/4 | `clear_epoch` | `status='idle'`，清空 `boardings`/快照，`departed_at=NULL`（`boarding_seq` 不清零） | 五列全部 +1 |
+  | `start_draft` | `closed` | 4/4 | `draft_epoch` | `status='drafting'`，`start_draft()` | 五列全部 +1（此后不再有期动作） |
+- **上车序号**：`boardings.seq` 取自 `periods.boarding_seq` 单调递增（取号在锁 `periods` 行的写事务内 `boarding_seq += 1` 后取新值），**清车/重新开门都不清零**（旧行已删，新 `seq` 仍更大），按 `seq` 升序取前 16 位为本期宝可梦；重新开门后 `seq` 不变，顺序即此前的「最新上车顺序」。
+- **24h 惰性锁定**：`score_public` 期间任何读请求发现 `now >= score_lock_at` 即落库转 `score_locked` 并拒绝更正（`score-correct` 返回 409）；运营也可提前 `POST /api/ops/season/lock-score`。
+- **选人宽限**：`turn_void_at_ms = turn_started_at_ms + 60_000 + grace_ms`（`config`：`draft.grace_ms = 1500`）；`pick` 在 `now_ms <= turn_void_at_ms` 内到达都算按时，`advance()` 以 `turn_void_at_ms` 判超时并执行让位（需求 FR-5.6）。
+- **放鸽子**：`roster_changes.kind='no_show'`（运营人工标记，仅提示/记录）；**不改变成员集合、不扣分、不影响任何称号结算**（与需求 FR-7.6 一致；是否请奶茶由群内人工执行）。
+- **一次性混填的归属**：`points_ledger.board` 对 `once_mixed` 写 NULL，读取时按「`player_id` 是否在 `season_captains`」归榜；其余行写入时确定。
+
+## 3. API 设计
+约定：`/api/*` 全部 `Cache-Control: private, no-store`（沿用）；错误 `{"detail": "中文提示", "code": "..."}`；状态码 `400` 校验、`401` 未登录/未报名、`403` 无权限、`409` 状态冲突/重复。`409` 的 `code` 区分 `state_conflict` / `stale_version` / `voided` / `already_settled`，前端据此提示刷新或重试。所有写接口幂等（重复调用返回当前状态或 409 但不重复生效）。
+
+### 3.1 玩家侧
+| 方法 路径 | 权限 | 请求要点 | 响应要点 |
+|---|---|---|---|
+| `GET /api/home` | 公开 | — | 赛季阶段、`league_url`（Steam 联赛链接，若有）、期摘要、报名人数、我的角色（player/captain/proxy）、待办入口 |
+| `POST /api/invite` | 公开 | `invite`（沿用） | `{ok}` + cookie |
+| `POST /api/logout` | 报名者 | — | 删除本人 `player_sessions` 行并清 cookie |
+| `POST /api/login` | 公开 | `{nickname, password}` | 签发 `player_session`（报名后换设备/过期时登录）；校验昵称 + **密码**（`hashlib.scrypt` 哈希 + 每人随机盐，`hmac.compare_digest` 比对；**邀请码不作为登录凭证**）；按「昵称」与 IP 双维度计失败并限速（同 IP 15 分钟 10 次失败 → 429）；失败 401；运营台可重置密码 |
+| `POST /api/signup` | 公开（未报名） | `nickname, password, mmr, steam_friend_code, positions[], allies[≤2], rivals[≤2], intro, invite_code` | `{ok}` + `player_session` cookie；`password` 6–32 位，入库前 `hashlib.scrypt`（每人随机盐）存 `players.password_hash`（标准库，无新依赖）；邀请码只作报名门槛；重复/超限/截止后 409；记录 `signup_ip_hash`（同一 IP 每小时成功报名 >N 不阻断，但写审计并在运营台标「待复核」供截止前批量清理） |
+| `GET /api/me` | 报名者 | — | 本人全部字段（含 `steam_friend_code`、关系、是否可改） |
+| `PUT /api/me` | 报名者（截止前） | 同上（可改关系/位置/MMR/steam/介绍/密码；改密码传 `password`） | `{ok}`；截止后 409；关系昵称不即时回显是否匹配（统一提示「报名截止时匹配」），避免借修改资料探测已报名名单 |
+| `GET /api/season` | 公开 | — | 阶段、`league_url`、时间线、公示截止时间、是否已锁定、我的角色 |
+| `GET /api/scoreboard` | 公开（仅 `score_public` 及之后） | — | `[{player_id, nickname, mmr, sp, positions, intro}]`（**无 steam/微信**）；`signup` 阶段返回 `{published:false, signup_count}`，**不暴露任何人 MMR** |
+| `POST /api/score-disputes` | 报名者（`score_public` 期内） | multipart：`target_player_id, image (jpg/png ≤2MB), note?` | `{status, extracted:{nickname, mmr, confidence}}`；一致→`auto_rejected`；昵称匹配且分数不符→`pending_confirm`（**不改 MMR**，等运营确认）；低置信/昵称对不上→`pending_manual`；409 非公示期、400 校验、429 超限 |
+| `GET /api/score-disputes/mine` | 报名者 | — | 我提的异议与结果 |
+| `POST /api/score-disputes/{id}/appeal` | 被异议者本人（`score_public` 期内） | multipart：`image? (jpg/png ≤2MB), note?` | 仅 `target_player_id` 本人、每条异议 1 次；`status→appealed` 转人工复核；409 非公示期/非本人/已申诉 |
+| `GET /api/vote` | 公开 | — | 轮次、状态、`candidates`（**`signup` 阶段固定返回 `[]`，不暴露报名名单**；`score_public` 起才返回 `nickname, sp, positions, intro, votes, rank, elected`）、`my_votes`、`can_vote`、`tied` |
+| `PUT /api/vote` | 报名者 | `{candidate_ids: [...]}` 整张选票覆盖（需求 FR-3.9 已定：投票期内可改票/撤票，旧票写 `captain_vote_events` 审计）；主轮 0–4 个互异报名者；加投轮 0–1 个并列者 | `{ok, votes}`；非投票期 409；重复投同一位 400 |
+| `GET /api/period` | 公开 | — | 当前期状态、4 话事人、车上 16 + 排队、动作计数 `{depart, close, reopen, clear, start_draft}`：**当前可执行动作读当前 epoch 的 `period_actions` 去重计数；刚完成的动作读 `epoch−1`（显示为已完成 x/4，含每位话事人是否已点）**，同时返回 `last_action`、`my_actions`；epoch 每次推进后五列全 +1，故 `epoch−1` 即刚结束那一轮；快照（若 closed） |
+| `POST /api/period/board` / `leave` | 报名者（非话事人） | — | 新状态；未发车/已关门 409；**事务内先锁 `periods` 行**再复核 `status='boarding'`、按 `boarding_seq` 取号 |
+| `POST /api/period/depart` / `close` / `reopen` / `clear` / `start-draft` | 话事人 | — | 新状态；4/4（clear 2/4）达成即推进；条件不足 409。**事务内先锁 `periods` 行**（PG `FOR UPDATE` / SQLite `BEGIN IMMEDIATE`），再写 `period_actions` 并计票，保证并发点击只推进一次；`start-draft` 前置 `status='closed'`，执行 `start_draft()`（§5.2） |
+| `GET /api/draft` | 公开 | — | 未开始选人（无 `draft_state` 行）返回空态 `{status:'idle', pick_no:null, teams:[], pool:[], can_pick:false}`；已开始返回 `server_now_ms, grace_ms, version, status, pick_no, round_no, current_captain_id, turn_started_at_ms, turn_void_at_ms, teams[{seed_no, captain, picks[]}], pool[{player_id, nickname, sp, positions, picked, picked_by, hints[]}], can_pick, my_team_seed`；`hints` 按当前轮到的话事人计算：选此人会触发的选人称号 code 列表（`nuofu`/`mianzi`/`tuojiadaikou`/`baobanhunyin`，给选人页卡片提示） |
+| `POST /api/draft/pick` | 当前轮次话事人 / 该队有效代管 | `{pick_no, player_id, version}` | 新状态；403 非当前话事人；409 `stale_version`/`voided`/`state_conflict`；400 已选走；到达时 `now_ms <= turn_void_at_ms` 即算按时（§5.2） |
+| `GET /api/bracket` | 公开 | — | 4 队成员与 SP、`league_url`、3 套配对方案期望、选中方案、半决赛/决赛与结果 |
+| `GET /api/standings` | 公开 | `?board=captain\|pokemon&period=all\|N` | 行：名次、昵称、总分、`titles:[{code,name,count,delta}]` |
+| `GET /api/grudges` | 公开 | — | `grudges[]`（成立恩怨 + 交手状态/次数/最近期次）、`bonds[]`；**无单向** |
+| `POST /api/fish/chat` | 公开（模型限报名者） | `{message}`（沿用） | `{reply}`；上下文/规则更新 |
+| `GET /api/health` | 公开 | — | `{ok}`（沿用） |
+
+### 3.2 运营侧（`/api/ops/*`，需 `ops_session`）
+| 方法 路径 | 请求要点 | 说明 |
+|---|---|---|
+| `POST /api/ops/login` / `logout` / `logout-all` | `{password}` | `logout-all`：清空全部 `ops_sessions`（换口令后使用，写审计）； 比对 `OPS_PASSWORD`（`hmac.compare_digest`；启动时要求长度 ≥16，否则拒绝登录并报配置错误），签发 `ops_session`（HttpOnly，SameSite=Lax，Secure，`Path=/api/ops`）；**DB 限速**：同一来源 15 分钟内失败 ≥5 次 → 429（`ops_login_attempts`） |
+| `POST /api/ops/season/league-url` | `{league_url}` | 更新 Steam 联赛链接（任意阶段，写审计）；仅接受 `http://`/`https://` 且长度 ≤500，否则 400 |
+| `POST /api/ops/season/init` | `{name, periods_total, league_url?}` | 创建 S1 赛季单行（`status='signup'`）；已有赛季则 409；也可由迁移 seed；`league_url`（Steam 联赛页链接，策划书承诺「贴到网站上」）由运营在 `/ops` 填写，首页/对阵页展示 |
+| `GET /api/ops/state` | — | 赛季状态、当前期、待办、审计摘要（含报名者私密字段，仅运营） |
+| `POST /api/ops/season/close-registration` | — | `signup → score_public`，写 `registration_closed_at/score_lock_at=+24h` |
+| `POST /api/ops/season/score-correct` | `{player_id, mmr, reason, evidence}` | 仅 `score_public` 期内且 `now < score_lock_at`；写审计（旧值/新值）；已锁定 409 |
+| `GET /api/ops/score-disputes` | `?status=pending_confirm\|pending_manual\|appealed\|all` | 异议列表（含缩略图、模型提取结果、申诉） |
+| `POST /api/ops/score-disputes/{id}/resolve` | `{decision: correct\|reject, mmr?, reason}` | 人工复核（`pending_confirm`/`pending_manual`/`appealed` 均可）：更正或驳回；写审计；`correct` 同事务改 MMR/重算 SP（`pending_confirm` 的 `correct` 即确认自动初审） |
+| `POST /api/ops/season/lock-score` | — | 提前锁定公示分数（`score_public → score_locked`） |
+| `POST /api/ops/season/candidates/{player_id}/exclude` | `{reason}` | 把候选人移出选票（退选/拒绝当选）；仅投票开始前（`signup`/`score_public`/`score_locked`），且排除后有效报名者须 ≥4，否则 409（不足 4 人时运营 `season/end` 提前结束）；写审计 |
+| `POST /api/ops/players/{player_id}/delete` | `{reason, mode: delete\|anonymize}` | 「删除候选」仅投票开始前且删后有效报名者 ≥4；**硬删仅限 `signup` 阶段**（尚未解析关系、无任何依赖行；`signup` 关闭后 `season_relations` 等已写入）→ `delete`：删除该玩家的 `player_relations`/`captain_votes`/`player_sessions`/`fish_usage`/`agent_logs`/`season_exclusions`，并把他人 `player_relations.to_player = this.id` 置 NULL（保留 `to_nickname`）；若仍有旧表/其它表外键引用则退回 `anonymize`；**被硬删/匿名化的昵称不得再被报名复用**（`/api/signup` 校验昵称不在历史已删昵称集合，集合来自 `audit_logs`/历史 `to_nickname`）；`score_public` 及之后或任何有依赖行（`season_relations`/`encounters`/`period_proxies`/`roster_changes`/`season_exclusions`/`season_captains`/`period_roster`/`draft_picks`/`points_ledger`）一律 `anonymize`：**`status='withdrawn'` + 新列 `players.anonymized_at=NOW()`**（不改旧 CHECK 枚举）、昵称改 `已删除-{id}`、清空 `steam_friend_code`/`wechat_nick`/intro/`player_relations`/**`password_hash`/`signup_ip_hash`**（`season_relations`/`encounters` 保留，历史积分与恩怨板记录不悬空），同事务删除其 `player_sessions`、`fish_usage` 与 `boardings`（原 cookie 立即失效、密码不可登录）；`close` 写 `period_roster` 时只取非 withdrawn 的报名者（`/api/period` 的车上/排队同理过滤）；**若该玩家是 `season_captains.status='active'` 的话事人 → 409（须先走 `withdraw` → `ended_early`）**；保留 id 与积分流水；写脱敏审计 |
+| `POST /api/ops/season/vote/open` / `vote/close` | — | 开主轮（**先执行 24h 惰性锁定判定**，前置 `status='score_locked'` 且有效候选 ≥4，否则 409）/ 关主轮：统计；无边界并列 → 写 `season_captains` 并置赛季 `captains_set`；有并列 → **同一事务建加投轮并置 `captain_runoff`、round2 直接 `open`**（不设单独 `runoff/open`） |
+| `POST /api/ops/season/runoff/close` | — | 关加投轮（统计；仍并列 → 抽签并写入 `season_captains`；种子 `seed_no` 同事务按 MMR 升序+同分抽签写入；赛季置 `captains_set`） |
+| `POST /api/ops/season/captains/{player_id}/withdraw` | `{reason}` | 同一事务置 `season_captains.status='withdrawn'`、`withdrawn_at=NOW()`，赛季 `ended_early`（冻结当前期与 `draft_state`） |
+| `POST /api/ops/season/end` | `{reason}` | 提前结束 |
+| `POST /api/ops/periods/open` | — | 开下一期（`period_no+1`，`idle`）；前置：赛季 `captains_set`/`ongoing`、无未 `settled` 的期、`period_no < periods_total`、非 `ended_early`/`finished`，否则 409；最后一期结算后赛季自动置 `finished` |
+| `POST /api/ops/periods/{id}/proxy` / `proxy/revoke` | `{team_id, player_id}` | 授予/撤销代管（撤销用 POST，避免带 body 的 DELETE）；代管人须为该队**最早被选中的宝可梦**（该队首个 `picked` 的球员）；**例外**：该队尚无任何 `picked` 宝可梦（选人开始时即缺席，需求 FR-4.8/§14#20）→ 运营可指定**非话事人、且本期尚未被任何队选中的已报名者**，记审计 `proxy_no_pick`；该授权**持续有效至运营撤销或改授**（该队后续有 `picked` 后不自动失效，避免下一手 403 轮空）；`revoked_at IS NULL`、属当前期；一队同时只有一个有效代管 |
+| `POST /api/ops/periods/{id}/roster-change` | `{team_id, kind: substitute\|less_one, out_player_id, in_player_id, note}` | 缺人/替补登记；仅 `drafted` 之后、`settled` 之前可改，已 settled 409；**事务内锁 `periods` 行并复核状态**；服务端校验：`out_player_id` ∈ 该队 `members(team)`；`substitute` 的 `in_player_id` 须为报名者、非话事人、本期未在别队、且 ∉ 该队当前 `members`（含 `less_one` 出局者）；`less_one` 不接受 `in_player_id`；`in_player_id != out_player_id` 且 `in_player_id` 不在该队当前 `members`；不满足 400；若被登记 `less_one` 或被 `substitute` 换下的人正是该队代管 → 同一事务自动撤销其 `period_proxies`（写审计） |
+| `POST /api/ops/periods/{id}/no-show` | `{team_id, player_id, note}` | 放鸽子人工标记（入参 `player_id` 写入 `roster_changes.out_player_id`，`kind='no_show'`），不参与结算；锁 `periods` 行 |
+| `POST /api/ops/players/{player_id}/reset-password` | `{new_password}` | 重置该玩家密码（写哈希、清其 session、写审计） |
+| `POST /api/ops/seed-titles` | — | 幂等写入/更新 `title_defs` 19 条（分值为定稿值）；**仅首个期次 `periods` 建立之前（赛季未进入 `ongoing`）可调用**，之后 409 |
+| `POST /api/ops/matches/{id}/result` | `{winner_team, status, score_a, score_b, dota_match_id, note, played_at?}` | 锁 `periods` 行并复核状态；`status IN ('done','forfeit')` 时 `winner_team` 必须 ∈ {该场 `team_a`, `team_b`} 否则 400；`played_at` 入参为 **epoch 毫秒或带时区 ISO8601**（如 `2026-12-18T21:50:00+08:00`），服务端统一转 UTC 并按 `db_now()` 格式落库，非法格式或**超出 `[本期 drafted_at − 7d, now + 5min]` 范围（如误传 10 位秒级 epoch 会落成 1970）→ 400**；用于替补/少打生效时点判定：**首次录入**（或原 `played_at IS NULL` 的重录）且本期已有任何 `roster_changes` 时必填（实际开打时间），否则缺省=now；**修改已有结果且原 `played_at` 非空时不传则保留原值**（不会前移）；`status IN ('pending','void')` 时同一事务把 `played_at` 置 NULL（改回 done/forfeit 时按重录规则重取）； 录入/修改比赛结果（结算确认前可改，写审计） |
+| `POST /api/ops/periods/{id}/settle` | `{confirm: true}` | 单事务「计算 + 确认 + 置 `settled`」（幂等：已 `settled` 直接返回快照）；未带 `confirm:true` 返回预演摘要（3 场结果+两队决赛队+成员数）不落库；前置：`periods.status='drafted'` 且 3 场 `period_matches` 的 `status IN ('done','forfeit')`（`pending`/`void` 均拒绝），否则 409 `state_conflict` |
+| `GET /api/ops/audit` | `?limit=` | 审计日志 |
+
+## 4. 前端页面与路由
+### 4.1 路由
+现有 `main.js` 用 `pages[path]` 精确匹配；扩展为「精确 + 前缀」匹配：
+
+| 路由 | 页面 | 说明 |
+|---|---|---|
+| `/` | 赛事大厅 | 阶段进度、入口卡片（投票 / 本期出勤 / 选人 / 对阵 / 排行榜 / 恩怨板 / 我的报名） |
+| `/signup` | 报名 | 新表单：参赛昵称、**登录密码**（6–32 位，带显示切换）、MMR（数字）、Steam 好友代码、位置多选、战友×2、宿敌×2（昵称输入；datalist 已报名者**仅在 `score_public` 及之后**提供，报名期不暴露名单）、自我介绍 |
+| `/login` | 登录 | 昵称 + 密码 → 签发 session（过期/换设备时用；改密入口在 `/me`） |
+| `/me` | 我的报名 | 查看/修改（截止前）；展示私密 Steam 好友代码 |
+| `/scoreboard` | 分数公示与异议 | 报名者列表（昵称/MMR/SP/位置/介绍）+「有异议」上传截图；我的异议状态 |
+| `/vote` | 投票选话事人 | 候选人卡片实时票数/排名；勾选 0–4 位确认；加投轮单选；已当选标记 |
+| `/period` | 本期出勤 | 状态条；4 话事人点击状态；「发车 / 关车门 / 重新开门 / 清车 / 开始选人」按钮带计数（发车/关车门/重新开门/开始选人 x/4、清车 x/2；仅话事人可点）；车上 16 人与排队名单；我的「上车/下车」 |
+| `/draft` | 选人页 | 倒计时 + 16 手进度；候选卡（SP/位置/已选/关系提示：选此人会触发哪个称号）；4 队成员；只读围观 |
+| `/bracket` | 分组与对阵 | 4 队名单与 SP 明细；3 套方案期望值对比与选中方案；半决赛/决赛结果；运营态可录入 |
+| `/standings` | 排行榜 | 话事人榜 / 宝可梦榜切换、按期筛选、称号明细 |
+| `/grudges` | 恩怨板 | 恩怨局（未交手/已交手）与羁绊 |
+| `/ops` | 运营台 | 口令登录；阶段/投票/结果/结算/代管/替补/审计 |
+
+- `vercel.json` rewrites 为每个新路由（及 `/period/:path*`、`/draft/:path*` 等前缀）加 `destination: /index.html`；导航 `index.html` 更新为：大厅 / 投票 / 本期 / 选人 / 对阵 / 排行榜 / 恩怨板。
+- 删除 `/recommend`、`/candidates`（`/candidates` 用 `vercel.json` 的 `redirects` 段 302 到 `/vote`，`rewrites` 无法表达跳转）；删除试选 `draft.js`/`draft-solver.js` 及其测试。
+
+### 4.2 实时刷新与时钟
+- 轮询封装：`poll(fetchState, intervalMs)`；选人页：**当前话事人 1s、其他 2s**；出勤/投票页 2s、其余 5s；`document.hidden` 时暂停，`visibilitychange` 恢复；页面切换/卸载清理定时器；请求串行（上一次返回后再排下一次，避免堆积）。
+- **服务器时钟**：每个状态响应带 `server_now_ms`；前端记 `offset = server_now_ms - Date.now()`（用响应往返中点校正更佳）；倒计时只用 `Date.now() + offset` 计算，**不信任本机时钟**。
+- 选人页倒计时：`t < 60s` 绿色倒计时；`60s` 到 `turn_void_at_ms` 之间为宽限段（卡片仍可点，服务端仍受理）；到达 `turn_void_at_ms` 后显示「超时，顺位已让出」等下一次状态刷新。点卡后按钮进入 pending 禁用，等待服务端返回再解锁（防双击）。
+
+### 4.3 交互要点
+- 发车/关车门/重新开门/清车/开始选人：按钮仅在本人是话事人且当前状态允许时可点；点击后弹确认框（清车/关车门/点卡二次确认）；服务端返回新状态后重绘，不乐观更新。
+- 投票：主轮勾选最多 4 位（超出禁用），提交为整张选票；加投轮单选；显示「我投的」标记与实时名次。
+- 选人页所有人可看；当前话事人高亮「轮到你」；非当前用户卡片不可点（无点击事件）。
+- 移动端：卡片网格自适应，触控目标 ≥44px；沿用现有深色模式与 `decorate()` 图标。
+- 固定声明（验收项，需求 §10，与 `proposal.md` 口径一致）：首页/页脚「群友自己玩的，纯图个乐 · 不收费 · 不发奖」；报名页「只填好友代码，不用给密码或验证码」；放鸽子处「图个乐，自愿」；测试断言页面含这些文案。
+
+## 5. 算法细节
+### 5.1 SP 与蛇形顺序
+```python
+def sp(mmr: int) -> int: return (mmr + 50) // 100          # half-up；禁止用 Python round()（银行家舍入）
+```
+- **无工资帽**（2026-12-19 拍板）：没有每队预算、豁免位、兜底、扣帽；每手从池里任选。
+
+- 种子：4 位话事人在 `captains_set` 时按 `(mmr, lot)` 升序排 1–4 号；MMR 相同者用 `app/rng.py`（`secrets` 实现）抽签，写入 `season_captains.seed_no`；`start_draft` 只读该列。
+- `pick_order = [1,2,3,4, 4,3,2,1, 1,2,3,4, 4,3,2,1]`；第 `pick_no` 手（1 起）的队伍 = `pick_order[pick_no-1]`；轮次 = `(pick_no-1)//4 + 1`。
+
+### 5.2 选人状态机（服务端权威）
+**无工资帽**：没有预算判定、没有豁免位、没有兜底、没有扣帽；每手任何人都可选池中未选宝可梦。**超时 = 让位**：把当前这一手与后面最近的、属于别的话事人的一手交换顺位（见下 `skip_on_timeout`）。
+```
+start_draft():  创建 4 个 period_teams；写 draft_state(pick_no=1, version=0)；start_turn(1, now)
+start_turn(k, started_at_ms):
+    if k > 16: status='done'；period→drafted；计算 team_sp；compute_pairing()；建 period_matches；return
+    void_at = started_at_ms + 60_000 + grace_ms                   # grace_ms=1500
+advance(now_ms):                                              # 惰性推进
+    advanced = False
+    while status=='running' and now_ms > turn_void_at_ms:            # pick 在 == 时仍算按时
+        t = turn_void_at_ms                                   # 以截止时刻（非 now）为下一手起点
+        skip_on_timeout(t)                                    # 超时让位（下）
+        start_turn(current_pick_no + 1, t)
+        advanced = True
+    if advanced: version += 1                                  # 未推进则 version 不变（60s 内正常点卡不 409）
+
+skip_on_timeout(t):
+    # 把当前手 k 与后面最近的「不同话事人」的手 j 交换（pick_order[k-1] <-> pick_order[j-1]）
+    k = current_pick_no; owner = pick_order[k-1]
+    j = next(i for i in k+1..16 if pick_order[i-1] != owner), 若无则 None
+    if j is not None:
+        swap(pick_order[k-1], pick_order[j-1]); 写 draft_picks(outcome='timeout_swap', pick_no=k, occurred_at=t) + audit
+    else:                                                     # 后面没有别的话事人的手 → 池里仅剩 1 张
+        auto_assign(owner, 池中最后一张, t); 写 draft_picks(outcome='picked_auto', pick_no=k)
+    # 不改变「每人 4 手」；可连环让位；pick_order 是可变数组，已持久化
+pick(actor, pick_no, player_id, version, now_ms):
+    事务内加锁（PG: SELECT ... FOR UPDATE draft_state；SQLite: BEGIN IMMEDIATE）
+    校验赛季非 ended_early/finished、期非 settled，否则 409 state_conflict
+    advance(now_ms)
+    校验：status=='running'（否则 409 voided/state_conflict）；
+          pick_no < current_pick_no → 409 voided（迟到请求指向已过手/超时）；
+          pick_no > current_pick_no → 409 state_conflict；
+          pick_no == current_pick_no 且 version 一致（否则 409 stale_version）；
+          actor == 当前话事人 或 该队有效代管（= 该队最早被选中的宝可梦，或 `proxy_no_pick` 授权——两者均在 `revoked_at IS NULL` 期间始终有效）；**actor != player_id**（话事人与代管均不可自选）；player 在未选池；
+    写 draft_picks(outcome='picked', ...)
+    start_turn(current_pick_no + 1, now_ms)；version += 1；commit
+```
+
+- **GET 只读快路径**：`GET /api/draft` 命中时**只做只读查询**：仅当 `status=='running'` 且 `now_ms > turn_void_at_ms` 才转入写事务调 `advance()`（事务内重新加锁并复核）；否则不开事务、不写库。写接口（`pick`）一律在事务内 `advance()`。`advance()` 单次最多推进 16 手；并在 `periods.status='settled'` 或赛季 `ended_early/finished` 时直接停下（冻结，不再改任何表）。
+- 若该队话事人缺席且运营未授权代管：无人可点卡，到点按超时让位处理（下一位先选）。
+- **关键点**：① 一手之内池子不会变（只有当前话事人能选），`void_at` 在 `start_turn` 时确定，无需后台计时器；② 连续超时时下一手起点取上一手的 `void_at`（不是请求到达时刻），保证结果与轮询频率无关；③ 选人请求到达 `now_ms > turn_void_at_ms` 时，`advance()` 已先处理并推进，随后返回 409 `voided`；`now_ms == turn_void_at_ms` 仍算按时；④ 让位只改 `pick_order`（数组 swap），`draft_state.version` 递增，前端下次轮询即见新顺序。
+
+### 5.3 BT 配对
+```python
+from fractions import Fraction
+schemes = [((1,2),(3,4)), ((1,3),(2,4)), ((1,4),(2,3))]       # seed_no
+s = {t.seed_no: t.team_sp for t in teams}                      # 话事人 + 全部宝可梦
+seed_of_team = {t.id: t.seed_no for t in teams}
+def team_seed(player):                                         # 统一转成 seed_no 键
+    tid = team_of(player, period)                              # team_id 或 None（本队无该人）
+    return seed_of_team.get(tid)
+def p_win(i, j):                                               # i,j 均为 seed_no
+    den = s[i] + s[j]
+    return Fraction(s[i], den) if den > 0 else Fraction(1, 2)   # 全 0 SP 退化
+for scheme in schemes:
+    pairs = {frozenset(p) for p in scheme}
+    opp = {t: other for a, b in scheme for t, other in ((a, b), (b, a))}
+    e = Fraction(0)
+    for rel in season_relations(kind='grudge'):
+        u, v = team_seed(rel.player_a), team_seed(rel.player_b)
+        if u is None or v is None or u == v: continue          # 本期未上场/同队：不可能相遇
+        if frozenset((u, v)) in pairs: e += 1                  # 同场半决赛直接对阵
+        else: e += p_win(u, opp[u]) * p_win(v, opp[v])         # 不同半区：各自赢半决赛的概率积
+    expected[scheme] = e
+best = max(expected.values()); tied = [k for k, v in expected.items() if v == best]
+chosen = secrets.choice(tied) if len(tied) > 1 else tied[0]   # 完全并列随机
+```
+
+- 用 `Fraction` 精确比较（避免浮点误差把「完全并列」判成不等）；落库统一 `f"{f.numerator}/{f.denominator}"`（`str(Fraction)` 对整数会变成 `"0"`/`"1"`，不用它），`pairs` 存为 list（`frozenset` 不能 JSON 序列化）；前端显示 3 位小数。
+- `team_sp` 在选人完成时写入 `period_teams`；替补/缺人不改 `team_sp`（建议，见需求 §14）。
+- 配对写入 `period_pairings`（3 行 + chosen）并生成 `period_matches`：`semi` slot 1/2 各一场（两对），`final` slot 1 待半决赛胜者填入。
+- **决赛自动回填**：录入半决赛结果为 `done/forfeit` 时，同一事务把胜者写入 `final.team_a`（semi slot 1）/ `final.team_b`（semi slot 2）；`void` 只作重赛占位，不回填。录入接口前置校验：`semi` 可为 pending/done/forfeit/void（void 仅作重赛占位，改回 pending/void 的同一事务清空已回填的 `final.team_a/b`；改回 done/forfeit 时重新回填）；**改半决赛结果时若 `final` 非 `pending` → 409 `state_conflict`**（须先把决赛改回 `pending` 再改半决赛）；`final` 两队必须已回填且非 void；`settled` 后 409 `already_settled`。
+
+### 5.4 关系解析与混填（关系报名截止定；老六/错付双方均出场后入账）
+```
+for each from_player f, relation (f → g, kind_k) with g 已解析:
+    rev = relation(g → f) if exists
+    if not rev: continue                                      # 单向：仅存档
+    if kind_k == rev.kind == 'ally':  season_relations(bond,  origin='mutual_ally')
+    elif kind_k == rev.kind == 'rival': season_relations(grudge, origin='mutual_rival')
+    else:                                                      # 混填 → 按宿敌算
+        season_relations(grudge, origin='mixed', a_fill, b_fill)
+        （老六 +5 / 错付 −5 此处**不**入账：等双方本赛季都出场过后，在期结算时写 points_ledger，见 §5.5）
+```
+
+- 每对只处理一次（`player_a < player_b`）；报名截止只写 `season_relations`（不写 `points_ledger`）；老六/错付在**混填双方本赛季都出场过**后的第一次期结算（`settle`）时写入 `points_ledger`（`board` 写 NULL，读取时按是否话事人归榜）并记 `settlements(kind='once_mixed')`；幂等靠 `event_key`。
+- 解析在 `close-registration` 的事务内执行一次；解析后所有下游逻辑只认 `player_id`（`to_nickname` 仅存档）。
+
+### 5.5 称号结算映射（19 个）
+结算输入：本期 `period_roster`、`period_teams`、`draft_picks`、`season_relations`、`period_matches`（`status='done'` 计入；`void` 不计；`forfeit` 按录入胜者计，需求 FR-8.2 已定）、`period_proxies`/`roster_changes`。
+
+**成员集合（所有称号统一口径）**：队伍归属 = `period_teams.captain_id`（话事人）或 `draft_picks(outcome='picked', team_id=team)`（宝可梦）；对某场 `m`：`members(team, m) = 该队成员 − (roster_changes 中 kind IN ('less_one','substitute') 且 created_at <= m.played_at 的 out_player) + (roster_changes substitute 同时间条件的 in_player)`（已打完场次 `played_at` 必非空；`pending` 场次不计分）（被替补换下的人同样移出；**已打完的场次不追溯**：登记晚于 `played_at` 的不影响该场，按该场当时成员集合计分）。破阵/夺冠/击掌/拥泣/手刃/伏诛/头马/自动马按场次用 `members(team, m)`；到阵 = 本期至少一场 `done`/`forfeit` 的 `members(team, m)` 含本人；`less_one` 或 `substitute` 的 out_player 自登记时间起（含尚未开打的场次）不拿任何称号积分，**登记前已打完的场次按其时集合保留得分**。
+
+| 称号 | 事件来源 | 对象 | 次数/键 |
+|---|---|---|---|
+| 到阵 +1 | 本期有 ≥1 场 `done`/`forfeit` 对局，且本人属于某场参赛队的 `members(team, m)`（`void` 不计、`no_show` 不改集合） | 队员 | 每期 1 次 `p{n}:daozhen:{player}` |
+| 破阵 +3 | 每场 `done`/`forfeit` 的胜方队伍 `members(team, m)` | 队员 | 每场 `p{n}:pozhen:{player}:{match}` |
+| 夺冠 +5 | 决赛胜方队伍 `members(team, final)` | 队员 | 每期 `p{n}:duoguan:{player}` |
+| 击掌 +5 / 拥泣 −5 | 每场：`bond` 两人同属一队且均在 `members(team, m)`；该队胜 → 双方击掌；负 → 双方拥泣 | 双方 | 每场 `p{n}:jizhang\|yongqi:{player}:{match}` |
+| 手刃 +7 / 伏诛 −7 | 每场：`grudge` 两人分属对阵两队且均在 `members(各自队, m)`；胜方队员手刃、负方队员伏诛 | 双方各一 | 每场 `p{n}:shouren\|fuzhu:{player}:{match}:{counterpart}` |
+| 懦夫 −3 | 选人：话事人 c 选中自己的 `grudge` 对象 p，**且该手池里还有别的可选（不是池里只剩最后一张）**；**选人完成时（`start_turn(k>16)`）即时写 `points_ledger`**（不等 settle，幂等 event_key） | c | 每次 `p{n}:nuofu:{c}:{pick_no}` |
+| 拖家带口 +1 | 选人：话事人 c 选中自己的 `bond` 对象 p；选人完成时即时写流水 | c | 每次 `p{n}:tuojiadaikou:{c}:{pick_no}` |
+| 都给我个面子 −3 | 选人：同一话事人 c 本期选中的宝可梦中有两名成 `grudge` 对（不要求相邻）；选人完成时即时写流水 | c | 每对 `p{n}:mianzi:{c}:{pick_no}`（pick_no=后选中的那一手） |
+| 包办婚姻 +3 | 同上但为 `bond` 对；选人完成时即时写流水 | c | 每对 `p{n}:baobanhunyin:{c}:{pick_no}` |
+| 没赢过？ 0 | 选人：话事人 c 本期 4 位 `picked` 宝可梦 SP 之和 > 四队平均 + 5 SP（等价 `4×本队和 > 四队总和 + 20`）；**选人完成时（`start_turn(17)`）即时写 `points_ledger`（points=0）** | c | 每期 `p{n}:meiyingguo:{c}` |
+| 世纪特么大和解 0 | 选人：本期最后一手（`pick_no` 最大的一手，池里只剩 1 张）选中的 p 满足 `grudge(c, p)`（含超时 `auto_assign`）→ 该手不写懦夫，改写本称号；**选人完成时（`start_turn(17)`）即时写 `points_ledger`（points=0）** | c | 每期 `p{n}:dajiehe:{c}` |
+| 一马当先 +3 / 马失前蹄 −3 | 头马（按 `pick_no` 取第一个 **∈ 该场 `members(team, m)`** 的 `picked` 宝可梦；头马被 `less_one` 时顺延到下一个，全无则不计）所在队每场：胜/负；本期 16 手全超时未选时不触发 | 头马 | 每场 `p{n}:yimadangxian\|mashiqianti:{player}:{match}` |
+| 黑马 +3 / 下次一定 −3 | 自动马（按 `pick_no` 取最后一个 **∈ 该场 `members(team, m)`** 的 `picked` 宝可梦；被 `less_one` 时向前顺延，全无则不计）所在队每场：胜/负 | 自动马 | 每场 `p{n}:heima\|xiaciyiding:{player}:{match}` |
+| 老六 +5 / 错付 −5 | 混填（报名截止定对）且**双方本赛季都出场过**（在该期 `settle` 时写） | 填宿敌方 / 填战友方 | 一次性 `once:{season}:laoliu\|cuofu:{player}:{counterpart}` |
+
+- 「成对」判定：同一话事人本期 `draft_picks(outcome='picked')` 中，任取两名宝可梦（不含话事人本人）若关系成立（`grudge`→都给我个面子 / `bond`→包办婚姻）→ 在两人中后选中的那一手记一次；不要求 `pick_no` 相邻；3 人两两成对各记一次。
+- 归属：`board = 'captain'` 若 `player_id ∈ season_captains`，否则 `'pokemon'`；`scope` 过滤（`captain` 专属称号只给话事人，`pokemon` 专属只给宝可梦）。
+- 选人称号（懦夫/都给我个面子/拖家带口/包办婚姻/没赢过？/世纪特么大和解）在 `start_turn(17)`（选人完成）时即写入 `points_ledger`（`event_key` 幂等），不等 settle——即使该期 `ended_early` 未结算也已入账；`settle` 重放同样用 `ON CONFLICT DO NOTHING`。
+- 结算流程（单事务，锁 `periods` 行）：`advance` 至 `done` → 前置校验（3 场均已 `done/forfeit`）→ 生成全部事件 → `INSERT points_ledger ... ON CONFLICT (event_key) DO NOTHING` → 写 `encounters`（每对恩怨每场，且该场两人**分属对阵两队**并均在 `members(各自队, m)`；同队不写）→ 写 `settlements(period)` + `snapshot`（事件列表 JSON）→ `periods.status='settled'`。重复调用：`status='settled'` 直接返回快照（幂等）；结算后改结果/改名单一律 409 `already_settled`。
+- 排行榜：`SELECT ... FROM points_ledger WHERE season_id=? [AND (period_id=? OR period_id IS NULL)]`（按某期筛选时固定并入 `period_id IS NULL` 的一次性混填流水，保证「按期筛选不丢」；全季视图取全部），**在 Python 里按 `player_id` 聚合**（`json_agg` 为 PG 专有，SQLite 不支持）；行归属榜：`board` 非空取 `board`，`board IS NULL`（once_mixed）按 `player_id ∈ season_captains` 归 `captain/pokemon`；宝可梦榜 = `draft_picks(outcome='picked')` 的 `player_id` ∪ `roster_changes(kind='substitute' 的 in_player_id)`（未被选走的报名者即使留在 `period_roster` 也不入榜）；同分同名次、按昵称稳定排序。
+- `team_of(player, period, m=None)`：若 player 是 `roster_changes` 中 `kind IN ('less_one','substitute')` 的 out_player 且（`m` 为空或 `m.played_at` 晚于/等于登记时间）→ 返回 None（不参与该场及之后场次的称号与配对；登记前已打完的场次仍返回原队）；先查 `roster_changes(kind='substitute', in_player_id=player)` → team_id；再查 `period_teams.captain_id`；再查 `draft_picks(outcome='picked', player_id=player)` 的 team_id。
+- 恩怨板：`season_relations(kind='grudge')` + `encounters` 聚合（交手次数、最近期次、胜者）；「已 N 期」= 当前已结算期数 − 已交手期数（未交手时）。
+
+### 5.6 投票计票与并列
+```
+counts = GROUP BY candidate_id（round 1 仅统计已报名、未在 season_exclusions 且未退出者；有效候选数 = 同口径）
+ordered = sort by (-votes, player_id)
+if len(ordered) < 4: 409 state_conflict（报名人数不足 4，无法选出 4 位话事人；运营处理）
+top = ordered[:4]
+boundary = votes[ordered[3]]；strictly_above = [c for c in ordered if votes[c] > boundary]
+slots = 4 - len(strictly_above)
+if len(ordered) > 4 and votes[ordered[4]] == boundary:      # 含 0 票并列（全体 0 票也算）
+    tied = 所有票数 == boundary 的候选；建 round 2（candidate_ids=tied, slots）
+else:                                                       # 无并列 → 直接当选
+    写 season_captains（elected_via='main'）；返回
+round 2 关闭：按票数取前 slots；若第 slots 名与第 slots+1 名并列 → 并列者中 app/rng.py 抽签补齐（一次性写入，重复关闭返回原结果）
+写 season_captains（elected_via：主轮当选='main'；加投轮按票数直接当选='runoff'；加投轮仍并列抽签补位='lot'），按 MMR 升序 + 同分抽签定 seed_no
+```
+
+- 投票写入事务：**先锁 `captain_vote_rounds` 对应行**（PG `FOR UPDATE` / SQLite `BEGIN IMMEDIATE`）并复核 `status='open'`，再锁 `players` 行；`PUT /api/vote` 为整张覆盖：先把本人在该轮旧票写入 `captain_vote_events`（append-only：season_id、round_no、voter_id、action='set'/'clear'、candidate_ids JSON、created_at），再 `DELETE` 本轮本人全部票后 `INSERT` 新票（同一事务）；校验候选均在有效候选集（主轮 = 报名者且未退出/未匿名化 − `season_exclusions`；加投 = 并列集）、互异、数量上限，投给无效候选 400。关闭轮次（`vote/close`、`runoff/close`）同样先锁 `captain_vote_rounds` 行并复检 `status='open'` 再统计落库——与投票互斥，关轮后到达的票一律 409。
+
+## 6. 安全与公平
+| 项 | 方案 |
+|---|---|
+| 玩家会话 | 沿用 `player_session`（43 字符 token，sha256 存 `player_sessions`，HttpOnly + SameSite=Lax + Vercel 上 Secure）；**滑动续期**：仅当剩余 TTL < 3 天才把 `expires_at` 延至 now+7d 并重发 cookie——**普通轮询 GET 绝不写库**（未触发续期的 GET 保持只读快路径）；写接口顺带续期（同样只在 TTL < 3 天时写）；不另设「上次续期」列；另建 `POST /api/login`（`{nickname, password}`：密码报名时设置，库中存 scrypt 哈希，邀请码不作登录凭证）签发；有效期 = 最后续期 +7d（连续每 ≥ 3 天登录一次即可覆盖整个赛季）；间隔超过约 3 天未访问可能过期，用昵称 + 密码 `POST /api/login` 重新登录 |
+| 运营会话 | `POST /api/ops/login` 比对 `OPS_PASSWORD`（`hmac.compare_digest`；`OPS_PASSWORD` 长度 <16 启动即报错），签发独立 `ops_session` cookie（`Path=/api/ops`，`ops_sessions` 表存哈希，12h 过期）；**先比对口令再计限速**：口令正确（`hmac.compare_digest`）即放行并清空该 IP 失败行，不受任何失败阈值影响；**仅口令错误**时计数，同 IP 15 分钟 5 次失败 → 429（防暴力猜解，且不影响合法运营登录）｜全局失败仅写审计告警不阻断；旧行定期清理、换口令后「全部登出」；`logout` 删除对应 `ops_sessions` 行；换口令后用运营台「全部登出」清空 `ops_sessions`（写审计） |
+| 报名/玩家列变更 | `players` 新增 `anonymized_at TIMESTAMPTZ`（匿名化标记；不新增 `status` 枚举值，避免撞旧 CHECK）；新库 `CREATE TABLE players` 含该列，旧库迁移 `ALTER TABLE players ADD COLUMN anonymized_at`；匿名化用户按 `status='withdrawn'` 处理，不参与投票/上车 |
+| 写接口全局守卫 | 所有写接口（signup/me/vote/period 五动作/board/leave/pick/proxy/roster-change/no-show/result/settle/seed-titles/exclude/delete）入口统一调用 `guard_writable(season)`：赛季 `ended_early`/`finished` → 409 `state_conflict`；目标期 `settled` → 409 `already_settled`；**例外：`settle` 对已 `settled` 的期返回 200 + 快照（幂等）；`/api/ops/players/{id}/delete` 的 `mode=anonymize`（活动结束 30 天内仍可匿名化）、`/api/ops/logout-all`、`/api/ops/season/*`、登录/登出、`/api/me` 只读**；`ended_early` 与 `withdraw` 同事务冻结当前期与 `draft_state`。测试逐个接口断言 |
+| 事务与锁 | SQLite：沿用基线写法——只在**写事务**路径 `exec_driver_sql("BEGIN IMMEDIATE")`（不设 `isolation_level=None` + begin 事件，否则只读 SELECT 也会发 `BEGIN IMMEDIATE` 变全局写锁；删除旧 signup 里内嵌的 `BEGIN IMMEDIATE`/`LOCK TABLE`）；PG：显式 `BEGIN` + `SELECT ... FOR UPDATE`（`periods` / `draft_state` / `captain_vote_rounds` / `players` 行）。`advance()` 写路径只在 `now > turn_void_at_ms` 时进入 |
+| 报名/冒名 | 沿用 env `INVITE_CODE`（运营可轮换）；`scoreboard` 在 `signup` 阶段不暴露 MMR；运营可 `POST /api/ops/players/{id}/delete` 删除冒名/错误报名（级联关系与选票）；共享邀请码无法防刷，靠截止前公示名单 + 运营删除兜底（写入风险表） |
+| 候选资格 | `POST /api/ops/season/candidates/{id}/exclude` 可将候选人移出选票（退选/拒绝当选），仅投票开始前 |
+| 投票唯一与上限 | `UNIQUE(season_id, round_no, voter_id, candidate_id)`；事务内锁 voter 行后统计本人票数（主轮 ≤4、加投 =1）；仅报名者可投；加投候选校验属于并列集 |
+| 选人鉴权 | 服务端校验：`status=='running'`、`pick_no`/`version` 匹配、`actor` = 当前手话事人（本人操作始终优先、有效）或该队**有效代管**（`period_proxies.revoked_at IS NULL`、`period_id`=本期、且代管人 = 该队 `draft_picks` 首个 `picked` 的球员；例外：该队尚无 `picked` 时运营可指定非话事人且本期未被任何队选中的已报名者，审计标 `proxy_no_pick`，该授权持续有效至撤销/改授）；**actor != player_id**（不可自选）；非当前话事人 403；运营可随时撤销代管；代管人被登记 `less_one` 或被 `substitute` 换下时自动撤销代管（写审计） |
+| 倒计时/超时 | 全部用服务端 `clock.now_ms()`；客户端时间只用于展示；请求以服务器收到时刻判定；`void_at` 确定性推进防「不刷新就不超时」 |
+| 重放/并发 | `draft_picks(period_id, pick_no)` 唯一 + 行锁 + `version` 乐观校验；`period_actions` 唯一约束防重复点击；`points_ledger.event_key` 唯一防重复结算；`encounters` 唯一；写操作全部幂等 |
+| 抽签公平 | 用 `secrets`；结果（种子/并列/配对）写入对应表与审计，可复核 |
+| 隐私 | 序列化白名单：`steam_friend_code` 仅 `/api/me`（本人）与 `/api/ops/*`；公开接口只输出昵称/MMR/SP/位置/介绍/当选/分队/成绩/成立关系；单向关系永不出现 |
+| 限速 | 落库 `rate_limit_events(id, bucket TEXT, key_hash TEXT, at TIMESTAMPTZ)` + `INDEX(bucket, key_hash, at)`（Vercel 无共享内存；每次写入顺带清理 `at < now - 1 day`）；**仅对写接口限速（GET 轮询一律豁免）**；按可信来源 IP（平台 `x-forwarded-for` 最后一个由边缘追加的值，或 `x-real-ip`；**不取首项**）计数，阈值按 30–50 人共享公司出口留余量：`/api/invite` 30 次/分、`/api/signup` 30 次/时且**只计失败**、**已登录的写接口按 `player_id` 计数**（不按 IP，避免公司共享出口误伤）：`/api/draft/pick` 5 次/2 秒、`/api/period/*` 写动作 5 次/2 秒、`PUT /api/vote` 5 次/2 秒、`PUT /api/me` 10 次/分；未登录接口按 IP：`/api/login` 60 次/分、`/api/fish/chat` 30 次/分；IP 仅留高上限兜底 300 次/10 秒；超限 429（各 bucket 独立计数，测试覆盖 429）；运营登录失败另计 `ops_login_attempts` |
+| 分数异议截图 | 仅 `score_public` 期内、仅报名者；每人每日 ≤3 条、同一目标同日只受理第一条、不能异议自己；multipart 限 2MB，按魔数校验 jpg/png（非图片 400）；截图存 DB BLOB、不公开 URL，仅提交者与 `/api/ops/*` 可见，公示期结束后 7 天删除；模型输出按 JSON schema 校验（只取 nickname/mmr/confidence）；置信度阈值 `vision.confidence_threshold`（默认 0.8），低于阈值或昵称不匹配 → `pending_manual`；模型不可用 → 转人工（不阻断异议） |
+| 输入校验 | 昵称 1–32 字唯一；MMR 整数范围；Steam 好友代码纯数字 5–20 位；位置 ⊆ {1..5}；关系 ≤2/类、不重复、不自指；介绍 ≤120 字；所有文本按现有 `clean()` 压缩空白 |
+| XSS/CSRF | 沿用 `textContent` 渲染（大肥鱼回复也用 `textContent`）；无 CORS 放开；SameSite=Lax + 同源 JSON/form POST；所有写接口校验 `Origin`（存在时必须同源）或 `Sec-Fetch-Site: same-origin`；响应加 `X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`；`vercel.json` 的 `headers` 覆盖 `/(.*)`：`Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'`（把 `index.html` 的内联脚本抽成同源 `.js` 文件；`icons.js` 的内联 `style=` 保留 `style-src 'unsafe-inline'`，脚本不放行 `unsafe-inline`） |
+| 审计 | `audit_logs` 记录运营写操作、关系修改、代管/替补、抽签；`period_actions`/`draft_picks`/`captain_votes`/`points_ledger` 本身即流水；`payload` 脱敏——不写 `steam_friend_code`、不写明文口令/token |
+
+## 7. 分期实施计划（建议）
+| 阶段 | 内容 | 预估 |
+|---|---|---|
+| **P0（S1 开赛必需）** | schema 增量 + `title_defs` seed；报名改造与 `/me`；公示与运营台登录/阶段控制；投票（4 票/实时/加投/抽签）；出勤五动作 + 快照；选人状态机 + 选人页（倒计时/超时处理；无工资帽）；**代管授权/撤销（接口+运营台）与替补/缺人/放鸽子登记**（选人鉴权与结算成员集合依赖）；**分数异议视觉审核**（截图 → 大肥鱼初审 → 待确认/驳回/转人工，运营确认后更正；被异议者可申诉）；BT 配对 + 对阵页；比赛结果录入 + 结算（19 称号/两榜/恩怨板/排行榜，含**按期筛选**）；大肥鱼规则更新；删除旧举荐/试选代码 | 约 15–20 人日（含联调、微信走查与测试；原估 8–10 偏乐观） |
+| **P1** | 审计日志查看页；恩怨板交手详情；移动端打磨与无障碍；轮询 ETag 优化 | 约 3 人日 |
+| **P2** | 结算冲正/重算（审计化）；多赛季归档与导出；大肥鱼接入实时状态问答；观赛模式/分享卡片 | 约 2 人日 |
+
+## 8. 测试计划
+- **单元测试（`tests/test_scoring.py`）**：SP half-up（4850→49、4849→48、5000→50、0）；蛇形顺序与种子；超时让位（`skip_on_timeout`：与后面最近不同话事人 swap；末手自动归；每人仍 4 手）；`成对` 判定（同一话事人同一期选中一对宿敌/羁绊即触发，不论是否相邻；3 人两两成对各计一次；超时未选不计）；混填/单向/羁绊解析；BT 期望（同半决赛=1、不同半区=概率积、同队=0、完全并列、精确分数）；19 称号逐条事件映射与归属（含没赢过？：4 位宝可梦 SP 之和 vs 四队平均 + 5；恰好等于平均 + 5 不触发；0 分也入流水；世纪特么大和解：末手仅剩 1 张为自己的宿敌 → 0 分、不记懦夫；有其他可选时选宿敌仍记懦夫）；投票并列/加投/抽签。
+- **选人状态机（`tests/test_draft.py`，注入 `app.clock`、`app.rng`）**：正常 16 手；60s 内点卡；宽限内（`void_at − 1ms`）仍可点；超时让位（4 号第 4 手超时 → 第 4 手改 3 号、4 号挪到第 6 手；末手超时自动归；连环让位；每人仍 4 手、16 人全选走）；重复/并发点卡只生效一次；非当前话事人 403；版本过期 409 `stale_version`；`GET /api/draft` 未到 `void_at` 时只读不写库（断言 `draft_state.updated_at` 不变）；`ended_early` 后所有写接口 409。
+- **集成测试（`tests/test_season.py` / `test_ops.py`，沿用 `TestClient` + 临时 SQLite + 可选 `TEST_POSTGRES_URL` 随机 schema）**：报名校验/修改/锁定；登录（正确/错密码/限速/改密后旧密码失效）；公示更正/惰性锁定；分数异议（mock 视觉模型：一致→驳回、不符→pending_confirm、运营确认后才改 MMR、低置信/昵称不符→转人工、被异议者申诉→appealed、非公示期 409、超限 429、非法图片 400）；投票全流程（<4 人 409、0 票并列加投、候选 exclude）；发车/上车/排队/关车门/重新开门/清车/开始选人（4/4、2/4，epoch 递增）；配对公示与决赛自动回填；比赛结果录入；结算幂等与前置校验（pending 409；重复 settle 200 返回快照；已 settled 后改结果/改名单 409）；once_mixed 归榜（读取时按是否话事人）；代管校验（非最早被选宝可梦 403）；排行榜/恩怨板接口不泄露私密字段与单向关系；运营鉴权（未登录 401/403）。
+- **并发测试**：沿用 `ThreadPoolExecutor` 模式——同时 4 人发车、同时点第 4 个关车门、两人同时点同一手、同一选民并发改票、重复确认结算。
+- **前端**：`npm test --prefix frontend` 保留（删除 draft-solver 测试后新增纯函数测试，如倒计时展示计算）；浏览器手工清单：微信内置浏览器（iOS/Android）走查 TC-25 全流程、后台切回、弱网重试、深色模式。
+- **旧代码清理清单（P0）**：`app/routers/pages.py` 删除 `/api/recommend`、`/api/candidates`、旧 signup 内嵌的 `BEGIN IMMEDIATE`/`LOCK TABLE`；删除/停用 `app/services/grudges.py`（含 `extract_grudges_safely`）与旧 `recommendations/candidates/votes/grudges` 读写；`frontend/src/` 删除 `recommend.html`、`candidates.html`、`draft-solver.js`、`draft.test.js`，清理 `index.html`/`signup.html` 中指向 `/recommend`、`/candidates` 的链接；`tests/test_flows.py` 旧用例改写为新流程；补齐需求 TC-26（reopen vs start-draft 并发）、TC-33（按期筛选含 once_mixed）、TC-34、TC-35、TC-36 的自动化用例。
+- **需求 TC 覆盖**：TC-01..07 报名/公示/投票 → `test_season.py`；TC-08..11 出勤动作 → `test_ops.py`；TC-12..18 选人 → `test_draft.py` + `test_scoring.py`；TC-19..25 配对/结算/榜单/移动端 → `test_scoring.py` + `test_season.py` + 手工清单；TC-26..36 并发/代管/替补/结算封口/公示锁/运营不代点/旧字段/大肥鱼隐私 → `test_ops.py` + `test_season.py` + `test_flows.py`。
+- **命令**：`python -m unittest discover -s tests -v`；`TEST_POSTGRES_URL=... python -m unittest discover -s tests -v`（PG 行锁路径）；`npm test --prefix frontend`。
+
+## 9. 部署与数据迁移
+- **schema（两条路径）**：① **新库**：`db/schema.sql` / `db/schema.postgres.sql` 的 `CREATE TABLE IF NOT EXISTS players (...)` 直接包含 6 个新列（`mmr`、`steam_friend_code`、`updated_at`、`password_hash`、`anonymized_at`、`signup_ip_hash`）与全部新表 + seed，`init_db()` 一次建好；② **已有库**：PG 跑 `db/migrations/2026-12-s1.sql`（`ALTER TABLE players ADD COLUMN IF NOT EXISTS ...` + 建新表 + seed），SQLite 跑 `scripts/migrate_s1.py`（读 `PRAGMA table_info(players)` 缺列才 `ALTER TABLE players ADD COLUMN`，建新表，`INSERT OR IGNORE` seed；SQLite 无 `ADD COLUMN IF NOT EXISTS`）。旧表保留不删。迁移测试：新库直建与旧库升级两条路径各跑一遍 `init_db()` + 冒烟查询。
+- **数据**：现有 `players` 无 MMR/Steam 好友代码，旧 `votes/candidates/grudges` 与新规则不兼容——**建议** S1 使用新 Neon 分支/新库重新开放报名（预赛季数据可导出留档）；如必须沿用旧库，则增量迁移后要求所有报名者在截止前补填 MMR/Steam/关系（未补填不得投票/上车）。
+- **Vercel**：`vercel.json` 增加新路由 rewrites（`/login`、`/vote`、`/me`、`/period`、`/period/:path*`、`/draft`、`/draft/:path*`、`/bracket`、`/standings`、`/grudges`、`/ops`）；`/candidates → /vote` 用 `redirects` 段；`functions.includeFiles` 不变（`config/tournament.yaml` + `frontend/dist/**`）。
+- **环境变量**：保留 `DATABASE_URL`、`INVITE_CODE`、`FISH_API_KEY`、`FISH_BASE_URL`、`FISH_MODEL`、`FISH_DAILY_LIMIT`；**新增 `OPS_PASSWORD`（≥16 位，启动校验）**、`VISION_MODEL`（默认 `deepseek-flash`）、`VISION_BASE_URL`/`VISION_API_KEY`（缺省复用 `FISH_BASE_URL`/`FISH_API_KEY`）、`VISION_DAILY_LIMIT`；废弃 `STAGE`、`SHOW_VOTES`（赛季阶段改由数据库驱动）。
+- **上线步骤**：Preview 分支 + Neon Preview 分支建表 → 跑全量测试（含 PG）→ 手机微信走查 → Production 建表/迁移 → 运营台初始化 S1（`seasons` 单行 `signup`；`title_defs` 已由迁移写入，可再用 `POST /api/ops/seed-titles` 复核）→ 开报名。
+- **数据清除（对齐策划书 §8 隐私与数据）**：活动结束 30 天内运营在运营台对 `players` 逐批 `anonymize`（昵称 `已删除-{id}`、清空 Steam 好友代码/微信昵称/介绍/关系，保留 id 与积分流水；写审计）；玩家要求删除时同接口即时处理；运营手册补该步骤与截止日期。
+- **运营手册（简）**：关报名 → 公示 24h（可更正）→ 开投票 → 关投票（并列即自动开加投轮 → 关加投 → 抽签）→ 开第 1 期 → 话事人 4/4 发车 → 宝可梦上下车 → 4/4 关车门 → 4/4 开始选人 → 16 手（超时让位）→ 自动配对公示 → 录半决赛×2/决赛 → 结算确认 → 开下一期（×4）→ `finished`。
+
+## 10. 风险与应对
+| 风险 | 应对 |
+|---|---|
+| Vercel 无后台定时器，倒计时/超时依赖请求推进 | `void_at` 在每手开始时确定性计算，`advance()` 按 `void_at` 顺序补推进；写请求与到点的 GET 才进入写事务；结果与轮询频率无关 |
+| 轮询压力（选人页 ~30 人 × 1s） | 选人期间：当前话事人 1s、其他 2s；其余 2–5s；后台标签暂停；GET 只读单行+小表（未到 `void_at` 不开事务）；Neon Pooled；P1 可加 ETag |
+| 网络延迟导致卡点选人 | 以服务器收到时刻为准；UI 显示「以服务器时间为准」；到点前 1–2 秒提示；超时后页面明确展示结果 |
+| 误点不可撤销（发车/关门/选人） | 规则即无撤销；4/4、2/4 门槛 + 二次确认弹窗；清车可重置未关门阶段 |
+| 关系目标未报名/改昵称 | 截止前可改并每次重解析；截止时全表扫描；未匹配仅存档 |
+| 结算争议 | 流水 `event_key` + `snapshot` 可回放；P2 冲正；录入结果可改到确认前 |
+| 并发/重复提交 | 行锁 + 唯一约束 + 幂等；409 提示刷新 |
+| 旧数据/旧代码残留 | 旧表停用保留；删除试选/举荐路由与前端文件；README 更新 |
+| 视觉审核误判（截图不清、昵称对不上、伪造截图） | 置信度阈值 + 昵称匹配双条件；拿不准/冲突一律转人工；自动初审只提议、运营确认后才更正（写审计可回退）；被异议者可申诉 |
+| 话事人退出/缺席 | 运营登记退出 → `ended_early`；代管授权；无递补 |
+
+## 11. 明确不做（开发层面）
+- 不做全局可行性校验、折价/调价、位置约束/位置提示、密约/企鹅币、系统代选/超时自动抽人。
+- 不做 WebSocket/SSE/常驻后台任务；不做原生 App、微信授权登录、消息推送。
+- 不做多角色管理后台（仅单一运营口令 + 审计）；不做自动判定迟到/掉线/放鸽子；**S1 不做 Steam 昵称赌约**（留待下一季）。
+- 不引入 ORM 重写或前端框架；不恢复举荐/自选候选人/竞选喊话；不保留四队试选 demo。

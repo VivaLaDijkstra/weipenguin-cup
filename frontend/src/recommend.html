@@ -1,0 +1,40 @@
+<section class="compact">
+  <div class="page-head">
+    <p class="eyebrow"><b></b>话事人选举</p>
+    <h1>推举话事人</h1>
+    <p>
+      推荐能带队的群友，或亲自站出来。<a class="text-link" href="/candidates"
+        >看看话事人墙 <i data-icon="arrow"></i
+      ></a>
+    </p>
+  </div>
+  <div class="empty" id="recommend-notice" hidden>
+    <h3>先报个名，才能推举或自荐。</h3>
+    <a class="btn primary" href="/signup?next=recommend">去报名 <i data-icon="arrow"></i></a>
+  </div>
+  <form class="form" method="post" action="/api/recommend" hidden>
+    <div class="field">
+      <div class="section-head">
+        <label for="target_id">推举谁</label
+        ><button type="button" id="self" class="text-link">我要自荐</button>
+      </div>
+      <select id="target_id" name="target_id" required>
+        <option value="" disabled selected>选择已报名的群友</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="reason">举荐理由</label>
+      <textarea
+        id="reason"
+        name="reason"
+        rows="4"
+        required
+        maxlength="200"
+        placeholder="他答应过，谁跟他一队就保谁不被喷。"
+      ></textarea>
+      <p class="hint" id="reason-hint"></p>
+    </div>
+    <p class="error" role="alert" hidden></p>
+    <button class="btn primary" type="submit">提交举荐</button>
+  </form>
+</section>

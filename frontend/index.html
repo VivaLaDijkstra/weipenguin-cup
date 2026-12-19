@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#faf8f3" />
+    <meta name="format-detection" content="telephone=no" />
+    <meta
+      name="description"
+      content="微企鹅杯 S1，腾讯 Dota 2 群内部暖场赛。报名参赛、推举话事人，体验四队试选。"
+    />
+    <link rel="icon" href="/src/logo.svg" />
+    <title>微企鹅杯 · S1</title>
+    <script>
+      document.documentElement.classList.toggle(
+        'system-dark',
+        matchMedia('(prefers-color-scheme: dark)').matches
+      );
+      try {
+        const t = localStorage.getItem('cup-theme');
+        if (t) document.documentElement.dataset.theme = t;
+      } catch {}
+    </script>
+    <script type="module" src="/src/main.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="brand" href="/"><img src="/src/logo.svg" width="42" height="42" alt="" />微企鹅杯</a>
+        <nav class="nav" aria-label="主导航">
+          <a href="/">赛事大厅</a>
+          <a href="/candidates">话事人墙</a>
+          <a href="/draft">四队试选</a>
+          <button type="button" data-rules>赛事规则</button>
+        </nav>
+        <div class="tools">
+          <span id="preview" class="preview" title="虚拟名单，重启试玩服务后重置" hidden>本地试玩</span>
+          <a class="who" id="who" href="/" hidden></a>
+          <button class="icon-btn" id="theme" type="button" aria-label="切换外观"></button>
+          <button
+            class="btn fish-launcher"
+            id="fish-launcher"
+            type="button"
+            aria-expanded="false"
+            aria-controls="fish-panel"
+          >
+            <i data-icon="fish"></i>问大肥鱼
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="page wrap">
+      <div id="status" role="status" aria-live="polite">正在加载赛事信息…</div>
+      <div id="content"></div>
+      <noscript>请启用 JavaScript 查看赛事。</noscript>
+    </main>
+    <footer class="footer wrap">
+      <span>微企鹅杯 · S1</span>
+      <span>伟大的会长主办，万能的大肥鱼承办执行。</span>
+    </footer>
+    <dialog id="rules" aria-labelledby="rule-title">
+      <div class="section-head">
+        <h2 id="rule-title">赛事规则</h2>
+        <button class="icon-btn" data-close aria-label="关闭规则"><i data-icon="close"></i></button>
+      </div>
+      <div class="rule-list">
+        <h3>01　报名参赛</h3>
+        <p>
+          从群邀请链接进入或填写邀请码。名额按提交顺序计算，选手、解说和观众都可以报名。昵称、段位、位置、点名和介绍为公开资料。
+        </p>
+        <h3>02　推举话事人</h3>
+        <p>报名后可举荐群友，也可自荐。本人写下喊话才会登上话事人墙。每个报名身份有一票，确认后不能修改。</p>
+        <h3>03　组队和正赛</h3>
+        <p>
+          由话事人拍卖组队，每队
+          <span data-field="team_size"></span> 人。队伍数由组委会确认。四队试选仅供体验，暂未纳入正式赛制。
+        </p>
+        <p>
+          线上比赛共 <span data-field="match_days"></span> 个比赛日，计划每晚
+          <span data-field="start_time"></span> 开始。具体日期和对阵以群公告为准。
+        </p>
+        <h3>04　有争议怎么办</h3>
+        <p>保留截图或比赛记录，交给大肥鱼裁定。伟大的会长保留在二十四小时内推翻裁定的权利。</p>
+      </div>
+    </dialog>
+    <section class="fish-panel" id="fish-panel" aria-label="大肥鱼对话" hidden>
+      <header class="fish-head">
+        <i data-icon="fish"></i>
+        <div>
+          <strong>万能的大肥鱼</strong>
+          <p>组委会 · 赛事答疑</p>
+        </div>
+        <button class="icon-btn" id="fish-close" type="button" aria-label="关闭对话">
+          <i data-icon="close"></i>
+        </button>
+      </header>
+      <div class="fish-log" id="fish-log" aria-live="polite">
+        <div class="fish-msg is-bot">我是大肥鱼。报名、投票、赛程都可以问。投诉请自备证据。</div>
+      </div>
+      <div class="quick">
+        <button>还剩多少名额？</button><button>怎么投票？</button><button>比赛时间</button>
+      </div>
+      <form class="fish-form" id="fish-form">
+        <input
+          id="fish-input"
+          name="message"
+          aria-label="向大肥鱼提问"
+          placeholder="问问大肥鱼…"
+          autocomplete="off"
+          maxlength="500"
+          required
+        />
+        <button class="btn primary" id="fish-send" type="submit">发送</button>
+      </form>
+    </section>
+  </body>
+</html>

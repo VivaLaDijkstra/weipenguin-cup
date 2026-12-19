@@ -1,0 +1,10 @@
+.venv/
+.vercel/
+.env
+.env.*
+frontend/node_modules/
+frontend/dist/
+public/
+db/*.db*
+**/__pycache__/
+tests/

@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 710 420" fill="none">
+  <title>踏浪捧杯的微企鹅</title>
+  <defs>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#e34830"/><stop offset="1" stop-color="#ee7653"/>
+    </linearGradient>
+    <linearGradient id="fade" x2="0" y2="1">
+      <stop stop-color="#fdf9ef"/><stop offset="1" stop-color="#ede5d5"/>
+    </linearGradient>
+    <pattern id="hatch" width="4" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(32)">
+      <path d="M1 0v7" stroke="#312d25" stroke-width=".9"/>
+    </pattern>
+    <pattern id="print" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(22)">
+      <circle cx="2" cy="2" r=".8" fill="#2c2823"/>
+    </pattern>
+    <filter id="rough" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence baseFrequency=".28" numOctaves="3" seed="49" result="noise"/>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.6" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="grain" x="0%" y="0%" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".61" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+      <feComponentTransfer><feFuncA type="linear" slope="1.2" intercept="-.16"/></feComponentTransfer>
+      <feComposite in2="SourceGraphic" operator="in"/>
+      <feBlend in2="SourceGraphic" mode="overlay"/>
+    </filter>
+    <path id="bird" d="M0 6Q2 0 12 4Q20 -3 26 1Q19 0 12 8Q5 3 0 6Z" fill="#34342f"/>
+    <path id="shine" d="M0-16 Q2-2 12 0 Q2 2 0 16 Q-2 2-12 0 Q-2-2 0-16Z" fill="#e8aa43" stroke="#322b21" stroke-width="2"/>
+    <g id="cloud" fill="#fbf7ed" stroke="#c4b9a6" stroke-linejoin="round">
+      <path d="M0 32q5-8 28-8h12q3-8 16-6c1-8 12-13 22-8 8-17 35-9 35 7q14-6 20 5h15q12 0 18 5h-63q-6 2 0 5h94q8 0 12 4H73q-10 0-8-4Z"/>
+      <path d="M76 16c8-14 26-11 26 1 0 11-17 8-13 1 2-4 8-3 7 0m-41 8h24m-65 12h32m68 5h58" />
+    </g>
+    <g id="pine" fill="#55544a">
+      <path d="M1 0 -2-34l-17 3 14-9-9 1 10-9-7 1 9-10-4 1 6-15 6 14-4-1 8 9-6-1 11 11-10-3 14 11-16-3Z"/>
+    </g>
+    <g id="foam" stroke="#484940" stroke-width="1.6" stroke-linejoin="round" fill="#faf5e9">
+      <path d="M0 59c63-9 82-89 147-46 15 11 27 1 38 14-18-7-22 10-32 6-2-1-7 2-9 5 7-21-8-18-11-9-4 1-8-2-14 1 3-14-9-8-13-1-13 0-11 11-21 10C73 61 29 61 0 59Z"/>
+      <path d="M9 59C61 56 85-6 128 9M32 57C65 51 89 8 115 13M38 58C70 51 83 28 97 23M63 51Q82 39 86 30M123 12q16-3 21 9M147 17l10 6" fill="none"/>
+    </g>
+  </defs>
+  <!-- Distant ridges and the sun are printed as separate plates. -->
+  <g filter="url(#rough)">
+    <circle cx="420" cy="172" r="145" fill="url(#sun)" filter="url(#grain)"/>
+    <path d="M278 149h63m143 38h75m-93 9h95m-58-17h86m-73 22h52m-172 68h161" stroke="#fbf0da" stroke-width="2" opacity=".65"/>
+    <use href="#cloud" transform="translate(475 83) scale(.92)"/>
+    <use href="#cloud" transform="translate(199 61) scale(.63)"/>
+    <use href="#cloud" transform="translate(47 198) scale(.72)"/>
+    <use href="#bird" transform="translate(578 59) rotate(9) scale(.72)"/>
+    <use href="#bird" transform="translate(605 73) rotate(-16) scale(.53)"/>
+    <use href="#bird" transform="translate(546 46) rotate(-5) scale(1.06)"/>
+    <path fill="#cbc7b8" d="m21 301 47-16 29-28 9 2 34-37 17 14 10-3 22 20 26-21 30 27 51-17 99 62 24-53 58 8 74-68 9 3 11-14 20 22 13 3 11 19 8-6 18 23 55 30-44 27-152-11-310 30Z"/>
+    <path fill="#f6f2e7" d="m93 265 48-42 4 16 9 4 10 19-27-20-7 14-8-4-15 17 14-23zm390-3 69-69 7 4 13-15 19 24 11 3 16 29-35-27-1 14-16-24-10 16 4-12-15 21-4-5-35 37 27-40Z"/>
+    <path fill="url(#hatch)" opacity=".35" d="m81 290 61-60-16 43 29-22-14 24 30-18-6 32Zm399-20 81-71-3 22 15-21 51 65-38-20 5 11-36-26-5 19-12-7-15 20Z"/>
+    <path fill="#98998a" d="m9 324 77-34 18-1 56-24 55 32 69 9 67 24 83-46 64-61 18 7 20-10 43 30 22-6 87 52-145 23Z"/>
+    <path fill="#74756b" d="m445 293 56-68-20 36 30-18-22 31 42-32 17 17 49 30-55-15-20 7-33 6zM68 306l95-42 41 30-42-13 5 10-20-4-39 11Z"/>
+    <path stroke="#faf5e9" stroke-width="3" d="M39 296h90m-60-10h49m398-16h166m-213 8h166m-108-15h70"/>
+    <g opacity=".78">
+      <use href="#pine" transform="translate(607 305) scale(.78 1.05)"/>
+      <use href="#pine" transform="translate(585 304) scale(.66 .76)"/>
+      <use href="#pine" transform="translate(629 310) scale(.65 .81)"/>
+      <use href="#pine" transform="translate(649 309) scale(.43 .55)"/>
+      <use href="#pine" transform="translate(118 328) scale(.79 .88)"/>
+      <use href="#pine" transform="translate(92 331) scale(.6 .69)"/>
+    </g>
+    <path fill="#f9f4e9" d="m0 324 93-16 85 1 102-3 76 16 92-24 165-9 80 8-99 10 85 19-182 36-247 30-132-21Z"/>
+    <path stroke="#68695e" stroke-width="1.6" d="m17 329 148-10 29-9m400-12 91-4m-116 12 89-4M57 341l184-3m263-23 213 8M94 349l171 7m162 5 139-11m-53 23 108-10m-87 13 41-3"/>
+    <path fill="#272823" d="m89 368 224-10 200-4-56 12 98-4-170 18-105 3 38-6-149 5 40-10Z"/>
+    <use href="#foam" transform="translate(45 315) scale(1.1 .9)"/>
+    <use href="#foam" transform="translate(683 265) scale(-1.13 1.48)"/>
+    <use href="#foam" transform="translate(610 318) scale(-.82 .84)"/>
+    <!-- Twin tails of the victory headband. -->
+    <g stroke="#211f1b" stroke-width="4" stroke-linejoin="round">
+      <path fill="#d8452e" d="M443 142c64-7 66-44 112-20q44 27 86-1l-18 20 23 6q-46 22-91-2c-39-20-69 14-112 9Z"/>
+      <path fill="#b73022" d="M444 145c57 9 78 47 117 31 27-10 41 1 51 7l-21 3 6 15c-34-15-46 12-82 0-28-10-44-39-77-43Z"/>
+      <path stroke-width="1.7" d="M476 144q39-29 73-10m22 12q20 10 44-1m-92 49q15 5 46-6m-48 1-42-31"/>
+    </g>
+    <!-- The champion -->
+    <g stroke="#23221f" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+      <path fill="#eda544" d="M385 330c27-6 50 23 59 10 7-11 15-44 36-51 12-3 14 8 19 8q12 1 9 17c11 14-14 45-37 55-21 8-67-3-92-20Z"/>
+      <path stroke-width="2.5" d="M467 327q11-27 23-32m-10 40q13-24 25-29"/>
+      <path fill="#242420" d="M299 205c-35 44-53 86-31 127 14 23 78 48 147 22 35-13 67-45 59-99-2-23-20-64-21-86-1-62-33-95-77-101-76-9-120 40-111 92q3 27 34 45Z"/>
+      <path fill="#242420" d="M433 204c45-16 90-3 120-3 36 0 17 29-19 46q-34 19-79 20"/>
+      <path d="M465 221q26-10 63-9m-15 31q24-9 33-20M449 278q-1 38-26 52" stroke="#777568" stroke-width="2.3"/>
+      <path fill="url(#fade)" stroke-width="3" d="M277 172q-8-54 35-35 22 9 40-7c19-17 42-13 50 7 13 32-9 50-4 67 6 16 36 34 37 73 1 58-55 87-109 78-65-9-79-47-64-91q8-25 37-56-21-13-22-36Z"/>
+      <path fill="url(#hatch)" opacity=".45" stroke="none" d="M382 184q-15 21-12 35 42 35 30 78t-78 56q96 11 108-69c4-28-14-52-34-76q-8-14 4-40ZM269 281q-14 65 61 68l-38-19Z"/>
+      <path fill="#252420" d="M294 231c-26-6-51-42-75-68-22-24-38-8-28 26 10 30 36 66 74 78"/>
+      <path stroke="#757365" stroke-width="2.5" d="M204 189q12 34 45 55"/>
+      <path fill="#edaa49" d="M321 321c-14-21-39-40-65-33q-14 4-14 17-10 4-7 16c-10 16 5 37 33 46q34 15 56-1c15-9 11-30-3-45Z"/>
+      <path d="M242 305q13-6 32 0m-39 16q9-8 28-3m51 40q12-13 3-25" stroke-width="2.6"/>
+      <path fill="url(#hatch)" stroke="none" opacity=".5" d="M237 333q22 34 58 30t25-33c34 39-17 54-53 34Z"/>
+      <path fill="#242420" d="M322 78q12-26 31-31l-5 17q16-19 34-19l-14 21q17-11 32-10l-12 17"/>
+      <path fill="#dc442c" d="M261 126q83-40 193 4l4 29q-108-54-200-7Z"/>
+      <path d="M264 140q79-37 181 1" stroke="#f48359" stroke-width="2"/>
+      <path d="m278 152 22 14m61-13-30 12" stroke-width="6"/>
+      <ellipse cx="293" cy="169" rx="4.6" ry="8" fill="#242420" stroke="none"/>
+      <ellipse cx="341" cy="171" rx="5" ry="8.4" fill="#242420" stroke="none"/>
+      <path fill="#edaa49" stroke-width="3.4" d="M291 187q15-20 39-1-11 18-39 1Z"/>
+      <path d="M298 188q17 3 27-1" stroke-width="2"/>
+      <path stroke="#df6a48" stroke-width="2.6" d="m358 185 4-6m3 7 4-6m3 7 4-6"/>
+      <path d="M305 213q31 12 59-6" stroke-width="2.5"/>
+      <!-- Hammered brass cup -->
+      <g transform="rotate(-20 190 141)">
+        <path d="M158 88h-29q-3 48 46 48m52-48h29q3 49-47 48" stroke-width="14"/>
+        <path d="M158 88h-29q-3 48 46 48m52-48h29q3 49-47 48" stroke="#e9a948" stroke-width="7"/>
+        <path fill="#f4b64d" d="M181 140h23l-4 28 17 6v12h-52v-12l19-6Z"/>
+        <path fill="#e8a241" d="M154 78h77q-4 72-39 72-34 0-38-72Z"/>
+        <path fill="#f9ce69" stroke="none" d="M160 85h50q-5 53-24 58-25-8-26-58Z"/>
+        <path fill="#fff2bd" stroke="none" d="M164 88h7q1 27 12 42-14-6-19-42Z"/>
+        <rect width="89" height="13" x="148" y="70" rx="5" fill="#f5c660" stroke-width="4"/>
+        <path d="m193 92 5 10 12 2-9 8 2 12-10-6-10 6 2-12-9-8 12-2Z" fill="#fcf4db" stroke-width="2.6"/>
+        <path d="M197 144q20-9 25-48m-47 82h28" stroke-width="2"/>
+        <path fill="#242420" d="M210 161q19 4 14 17-6 10-26 0l-8-6q-9-14 20-11Z"/>
+      </g>
+    </g>
+    <use href="#shine" transform="translate(100 123) scale(1.25)"/>
+    <use href="#shine" transform="translate(215 42) scale(.82)"/>
+    <use href="#shine" transform="translate(531 248) scale(.85)"/>
+    <path stroke="#343229" stroke-width="3" stroke-linecap="round" d="m109 71-17-11m25 2-7-16m-5 40-23-4m504 131 31-5m-37 14 44-7m-49 17 22-3"/>
+    <g fill="#373932">
+      <path d="m93 386 113 2 60-3-127-3zm174 4 80-2 22-3 99 1-85 3-41 4-90 2zm128-9 150-6 29 3-115 3zm206-38 83-7-28 5zm-578 31 48 1 50-4-39 1Z"/>
+      <path d="M203 362q-35-32-61-21c30-21 60 10 71 22m278-9q15-46 55-48-34 12-46 49Z"/>
+    </g>
+    <path d="M238 364q-18-37-46-51c27 4 36 17 55 44m245-18q6-30 16-38m-325 26-20-7m55 32-16-18m313-21q12-18 33-25" stroke="#484942" stroke-width="2.6" stroke-linecap="round"/>
+    <path d="M324 399h68m59-8h36m-331-1h71M76 377H47m477 7h39" stroke="#878475" stroke-width="1.2"/>
+  </g>
+</svg>

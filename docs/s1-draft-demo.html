@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>微企鹅杯 S1 · 四队试选</title>
+  <style>
+    :root {
+      --foreground:#152d3a;--muted-foreground:#536775;--border:#d6e1e6;
+      --muted:#edf2f5;--viz-series-1:#008a81;--accent:#006e66;
+      font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:var(--foreground);background:#f3f6f8;
+    }
+    * {box-sizing:border-box}
+    body {max-width:780px;margin:0 auto;padding:clamp(10px,3vw,24px)}
+    header,footer {padding:12px 0}
+    h1,h2,p {margin:0}
+    h1 {font-size:clamp(22px,4vw,30px)}
+    h2 {font-size:18px}
+    p,footer,.text-small {font-size:14px;color:var(--muted-foreground)}
+    main {background:white;border:1px solid var(--border);border-radius:16px;padding:clamp(10px,3vw,24px)}
+    table {width:100%;border-collapse:collapse;text-align:left}
+    td,th {padding:10px 5px;border-bottom:1px solid var(--border)}
+    th {font-size:14px;font-weight:500;color:var(--muted-foreground)}
+    .text-end {text-align:right}
+    .text-nowrap {white-space:nowrap}
+    .viz-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .btn,.form-control {font:inherit;color:inherit;background:white;border:1px solid var(--border);border-radius:8px;padding:8px 12px}
+    .btn,summary {cursor:pointer}
+    .btn:disabled {opacity:.45;cursor:default}
+    .btn:enabled:hover {border-color:var(--accent)}
+    .btn-primary,#wp-pool button {background:var(--accent);color:white;border-color:var(--accent)}
+    #wp-pool button .wp-id {color:inherit}
+    #wp-pool button:hover,.btn-primary:hover {background:#00544e}
+    .form-control {display:block;width:100%;margin-top:6px;resize:vertical}
+    .text-destructive {color:#a53d21}
+    summary {color:var(--accent);font-weight:600}
+    @media(max-width:440px) {
+      td,th {padding:8px 2px;font-size:14px}
+      .btn {padding:9px 8px;font-size:14px}
+    }
+    #wp-draft {display:grid;gap:14px;min-width:0;font-variant-numeric:tabular-nums}
+    #wp-draft .wp-head {display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px}
+    #wp-draft .wp-current {background:color-mix(in srgb,var(--viz-series-1) 10%,transparent)}
+    #wp-draft .wp-mark {font-weight:500;white-space:nowrap}
+    #wp-draft .wp-roster {display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+    #wp-draft .wp-slot {display:inline-flex;justify-content:center;min-width:2.2em;border-radius:5px;background:color-mix(in srgb,var(--foreground) 6%,transparent);padding:3px}
+    #wp-draft .wp-slot.empty {background:transparent;color:var(--muted-foreground)}
+    #wp-draft .wp-pool {display:grid;gap:10px}
+    #wp-draft .wp-group {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+    #wp-draft .wp-group>span {min-width:6em}
+    #wp-draft .wp-form {display:grid;gap:12px;margin-top:12px;min-width:0}
+    #wp-draft details {border-top:1px solid var(--border);padding-top:12px;min-width:0}
+    #wp-draft summary {width:fit-content}
+    #wp-draft .wp-chip {display:inline-flex;gap:5px;align-items:baseline;white-space:nowrap}
+    #wp-draft .wp-id {font-size:.86em;color:var(--muted-foreground)}
+    #wp-draft .wp-unavailable {display:inline-flex;gap:5px;align-items:baseline;padding:6px 9px;background:var(--muted);border-radius:6px;color:var(--foreground)}
+    @media(max-width:440px) {
+      #wp-draft .wp-group>span {flex-basis:100%}
+      #wp-draft .wp-roster {font-size:12px;gap:3px}
+      #wp-draft .wp-slot {min-width:1.6em;padding:3px 1px}
+    }
+  </style>
+</head>
+<body>
+<header>
+  <h1>微企鹅杯 S1 · 四队试选</h1>
+  <p>每队 1 位话事人和 4 名选手。点击绿色候选人选入当前队，灰色人选本手不可选。</p>
+</header>
+<main id="wp-draft" aria-label="微企鹅杯四队蛇形选人模拟">
+  <div class="wp-head"><h2 id="wp-title">末轮试选</h2><span id="wp-cap" class="text-small"></span></div>
+  <div>
+    <table class="table table-sm" aria-label="每队的队长身价、四个选人名额和剩余预算">
+      <thead><tr><th>队伍</th><th class="text-end text-nowrap">队长价</th><th>已选身价</th><th class="text-end text-nowrap">余额</th></tr></thead>
+      <tbody id="wp-board"></tbody>
+    </table>
+  </div>
+  <div class="viz-row" aria-live="polite" aria-atomic="true"><strong id="wp-turn"></strong><span id="wp-count" class="text-small"></span></div>
+  <div class="wp-pool" id="wp-pool" role="group" aria-label="候选人的编号和价格"></div>
+  <div class="viz-row">
+    <button class="btn" id="wp-undo" type="button">撤回一手</button>
+    <button class="btn" id="wp-start" type="button">从头试选</button>
+    <button class="btn btn-ghost" id="wp-example" type="button">末轮示例</button>
+  </div>
+  <details id="wp-input">
+    <summary class="cursor-interaction">换名单试算</summary>
+    <div class="wp-form">
+      <label class="form-label">4 位话事人 · 分低先选，同分按录入顺序
+        <input id="wp-caps" class="form-control" type="text" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="form-label">16 位选手 · 按录入顺序编号
+        <textarea id="wp-new" class="form-control" rows="3" spellcheck="false"></textarea>
+      </label>
+      <div class="text-small">空格或逗号分隔 · 4200 表示全位置，4200/45 表示只打 4、5 号位</div>
+      <div class="viz-row">
+        <button type="button" id="wp-go" class="btn btn-primary">按原价试算</button>
+        <span id="wp-offer" hidden><button type="button" id="wp-cut" class="btn">折价试选</button></span>
+      </div>
+      <div role="alert" id="wp-error" class="text-destructive" hidden></div>
+    </div>
+  </details>
+</main>
+<footer>评审演示 · 数据仅在此页计算，刷新后恢复示例。每轮按 A → D、D → A 交替选人。</footer>
+<script>
+(() => {
+  const root = document.getElementById('wp-draft');
+  const el = id => root.querySelector('#wp-' + id);
+  const demo = ['2630 3230 3830 4430','5910 5520 5130 4870 4540 4260 4040 3730 3550 3210 3080 2880 2530 2240 1950 1640'];
+  const example = [0,2,3,7,10,9,4,1,15,14,13,11];
+  const order = [0,1,2,3,3,2,1,0,0,1,2,3,3,2,1,0], names = 'ABCD';
+  const bits = Array.from({length:16},(_,i)=>1<<i);
+  const sum = a => a.reduce((s,v)=>s+v,0);
+  const indices = mask => Array.from({length:16},(_,i)=>i).filter(i=>mask & bits[i]);
+  const tag = i => '#' + String(i+1).padStart(2,'0');
+  const fours = [];
+  for(let a=0;a<13;a++) for(let b=a+1;b<14;b++)
+    for(let c=b+1;c<15;c++) for(let d=c+1;d<16;d++)
+      fours.push({mask:bits[a]|bits[b]|bits[c]|bits[d], list:[a,b,c,d]});
+  function read(raw,n) {
+    const tokens=raw.trim().split(/[\s,，、]+/u);
+    if(tokens.length!==n || !raw.trim()) throw Error(n===4?'请填满 4 位话事人。':'请填满 16 位选手。');
+    return tokens.map((v,i)=>{
+      if(!/^[0-9]{1,6}(?:[/][1-5]{1,5})?$/.test(v)) throw Error((n===4?'话事人':'选手')+tag(i)+' 格式有误，请填整数分数或分数/位置。');
+      const [mmr,positions='12345']=v.split('/');
+      return {mmr:Number(mmr),pos:[...positions].reduce((m,k)=>m|(1<<(Number(k)-1)),0),i};
+    });
+  }
+  function fits(people) {
+    const roles=people.map(p=>p.pos).sort((a,b)=>pop(a)-pop(b));
+    function pop(n){let s=0;for(;n;n&=n-1)s++;return s}
+    function search(i,used) {
+      if(i===roles.length)return true;
+      for(let avail=roles[i]&~used;avail;avail&=avail-1) if(search(i+1,used|(avail&-avail)))return true;
+      return false;
+    }
+    return search(0,0);
+  }
+  function make(raw) {
+    const captains=read(raw[0],4).sort((x,y)=>x.mmr-y.mmr || x.i-y.i);
+    const players=read(raw[1],16);
+    const all=captains.concat(players);
+    const limit=Math.floor(sum(all.map(p=>p.mmr))/400);
+    const restricted=all.some(p=>p.pos!==31);
+    const groups=captains.map(cap=>restricted?fours.filter(g=>fits([cap,...g.list.map(i=>players[i])])):fours);
+    return {captains,players,limit,groups,raw,restricted};
+  }
+  function priced(base,rate) {
+    const price=p=>Math.floor(p.mmr*rate/10000);
+    const fees=base.players.map(price), leaders=base.captains.map(price);
+    // 另外三队即使花光预算，也要能接下剩余选手。
+    const low=sum(fees)+sum(leaders)-3*base.limit;
+    const masks=base.groups.map((a,t)=>a.filter(g=>{
+      const cost=leaders[t]+sum(g.list.map(i=>fees[i]));
+      return cost<=base.limit && cost>=low;
+    }).map(g=>g.mask));
+    return {...base,rate,fees,leaders,masks};
+  }
+  function solve(s,picks) {
+    const owned=[0,0,0,0], taken=[[],[],[],[]];
+    let used=0;
+    for(let k=0;k<picks.length;k++){
+      const i=picks[k],t=order[k];
+      if(!Number.isInteger(i)||i<0||i>15||t===undefined||(used&bits[i]))throw Error('无效选人记录');
+      owned[t]|=bits[i]; used|=bits[i]; taken[t].push(i);
+    }
+    const teams=s.masks.map((list,t)=>list.filter(m=>(m&used)===owned[t]));
+    const turn=order[picks.length]??0;
+    const [b,c,d]=[0,1,2,3].filter(t=>t!==turn);
+    let count=0,legal=0;
+    if(teams.every(a=>a.length)) {
+      // 用 16 位表示选手集合。先统计另两队每种分法的补集，再查当前队与搭档队。
+      const ways=new Uint16Array(65536);
+      for(const x of teams[c]) for(const y of teams[d]) if(!(x&y))ways[65535^(x|y)]++;
+      for(const x of teams[turn]) for(const y of teams[b]) if(!(x&y)){
+        const n=ways[x|y];
+        if(n){count+=n;legal|=x;}
+      }
+    }
+    const left=taken.map((list,t)=>s.limit-s.leaders[t]-sum(list.map(i=>s.fees[i])));
+    return {taken,used,turn,count,legal:legal&~used,left};
+  }
+  function quote(base) {
+    const direct=priced(base,100);
+    if(solve(direct,[]).count)return direct;
+    if(!solve(priced(base,0),[]).count)return null;
+    let lo=0,hi=100;
+    while(hi-lo>1){
+      const mid=(hi+lo)>>1;
+      if(solve(priced(base,mid),[]).count)lo=mid;else hi=mid;
+    }
+    return priced(base,lo);
+  }
+  let state,picks,view,pending;
+  function render(){
+    view=solve(state,picks);
+    const {turn,taken,left,used,legal,count}=view;
+    const done=picks.length===16;
+    const sample=state.raw[0]===demo[0]&&state.raw[1]===demo[1];
+    el('title').textContent=(sample?'模拟名单':'自填名单')+' · '+(done?'选人完成':'第 '+(1+Math.floor(picks.length/4))+' 轮');
+    el('cap').textContent='每队 '+state.limit+' 点 · '+(state.rate===100?'原价':state.rate+'% 定价')+(state.restricted?' · 校验位置':' · 全位置');
+    el('board').innerHTML=taken.map((row,t)=>{
+      const live=turn===t&&!done;
+      const slots=Array.from({length:4},(_,j)=>{
+        const i=row[j];
+        return i===undefined?'<span class="wp-slot empty">–</span>':'<span class="wp-slot" title="'+tag(i)+' · '+state.players[i].mmr+' 分">'+state.fees[i]+'</span>';
+      }).join('');
+      return '<tr class="'+(live?'wp-current':'')+'"><td><span class="wp-mark">'+(live?'▸ ':'')+names[t]+' 队</span></td><td class="text-end"><span title="录入序号 '+(state.captains[t].i+1)+' · '+state.captains[t].mmr+' 分">'+state.leaders[t]+'</span></td><td><div class="wp-roster">'+slots+'</div></td><td class="text-end"><strong>'+left[t]+'</strong></td></tr>';
+    }).join('');
+    el('turn').textContent=done?'四队各 5 人，均未超支':'第 '+(picks.length+1)+' / 16 手 · '+names[turn]+' 队';
+    el('count').textContent=done?'剩余预算合计 '+sum(left)+' 点':'可选 '+indices(legal).length+' 人 · 仍有 '+count.toLocaleString('zh-CN')+' 种分队';
+    el('pool').replaceChildren();
+    const groups=[[],[],[],[]];
+    for(const i of indices(65535^used)){
+      const loc=legal&bits[i]?0:state.fees[i]>left[turn]?3:state.restricted&&!fits([state.captains[turn],...taken[turn].map(k=>state.players[k]),state.players[i]])?2:1;
+      groups[loc].push(i);
+    }
+    groups.forEach((group,g)=>{
+      if(!group.length)return;
+      const row=document.createElement('div');
+      row.className='wp-group';
+      const label=document.createElement('span');
+      label.className='text-small';
+      label.textContent=['可选 · 身价','会导致无解','位置冲突','超出余额'][g];
+      row.append(label);
+      for(const i of group.sort((a,b)=>state.fees[b]-state.fees[a])){
+        const token=document.createElement(g?'span':'button');
+        token.className=g?'wp-unavailable':'btn';
+        token.innerHTML='<span class="wp-chip"><span class="wp-id">'+tag(i)+'</span><strong>'+state.fees[i]+'</strong></span>';
+        const p=state.players[i];
+        const info=tag(i)+' · '+p.mmr+' 分 · '+(p.pos===31?'全位置':[1,2,3,4,5].filter(v=>p.pos&(1<<(v-1))).join('、')+' 号位');
+        token.title=info;
+        token.setAttribute('aria-label',info+'，身价 '+state.fees[i]+'，'+(g?label.textContent:'可选'));
+        if(!g){
+          token.type='button';
+          token.addEventListener('click',()=>{if(view.legal&bits[i]){picks.push(i);render()}});
+        }
+        row.append(token);
+      }
+      el('pool').append(row);
+    });
+    el('undo').disabled=!picks.length;
+    el('start').disabled=!picks.length;
+  }
+  function clean(){
+    pending=null;el('offer').hidden=true;el('error').hidden=true;
+  }
+  function use(s,hist) {
+    if(!solve(s,hist).count)throw Error('无效分队');
+    state=s;picks=[...hist];
+    el('caps').value=s.raw[0];el('new').value=s.raw[1];
+    clean();el('input').open=false;render();
+  }
+  el('undo').onclick=()=>{picks.pop();render()};
+  el('start').onclick=()=>{picks=[];render()};
+  el('example').onclick=()=>{use(priced(make(demo),100),example)};
+  el('caps').oninput=el('new').oninput=clean;
+  el('go').onclick=()=>{
+    clean();
+    try{
+      const base=make([el('caps').value.trim(),el('new').value.trim()]);
+      const s=quote(base);
+      if(!s)throw Error('位置无解。请先确认有哪些人可以补位。');
+      if(s.rate===100){use(s,[]);return}
+      pending=s;el('offer').hidden=false;el('cut').textContent='按 '+s.rate+'% 试选';
+      el('error').textContent='原价无解 · 每队 '+s.limit+' 点 · 最高可行定价为原价的 '+s.rate+'%（含话事人）';
+    }catch(e){el('error').textContent=e.message}
+    el('error').hidden=false;
+  };
+  el('cut').onclick=()=>{if(pending){use(pending,[])}};
+  use(priced(make(demo),100),example);
+})();
+</script>
+</body>
+</html>

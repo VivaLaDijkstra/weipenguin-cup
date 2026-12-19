@@ -1,0 +1,7 @@
+{
+  "name": "weipenguin-cup-frontend",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build", "test": "node --test" },
+  "devDependencies": { "vite": "^7.3.8" }
+}

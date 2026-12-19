@@ -1,0 +1,296 @@
+{
+ "h1": {
+  "A_baseline": {
+   "pokemon": {
+    "pair": [
+     4,
+     5
+    ],
+    "forced": true,
+    "colluders_mean": 22.35,
+    "controls_mean": 20.04,
+    "gain": 2.31,
+    "meetings_per_season": 2.48
+   },
+   "pokemon_no_force": {
+    "pair": [
+     4,
+     5
+    ],
+    "forced": false,
+    "colluders_mean": 19.9,
+    "controls_mean": 20.09,
+    "gain": -0.19,
+    "meetings_per_season": 0.14
+   },
+   "captain": {
+    "pair": [
+     0,
+     1
+    ],
+    "forced": true,
+    "colluders_mean": 38.57,
+    "controls_mean": 37.7,
+    "gain": 0.87,
+    "meetings_per_season": 2.51
+   },
+   "captain_no_force": {
+    "pair": [
+     0,
+     1
+    ],
+    "forced": false,
+    "colluders_mean": 36.19,
+    "controls_mean": 37.8,
+    "gain": -1.61,
+    "meetings_per_season": 0.13
+   }
+  },
+  "B_sym7": {
+   "pokemon": {
+    "pair": [
+     4,
+     5
+    ],
+    "forced": true,
+    "colluders_mean": 17.94,
+    "controls_mean": 17.99,
+    "gain": -0.05,
+    "meetings_per_season": 2.48
+   },
+   "pokemon_no_force": {
+    "pair": [
+     4,
+     5
+    ],
+    "forced": false,
+    "colluders_mean": 17.75,
+    "controls_mean": 18.02,
+    "gain": -0.26,
+    "meetings_per_season": 0.14
+   },
+   "captain": {
+    "pair": [
+     0,
+     1
+    ],
+    "forced": true,
+    "colluders_mean": 34.1,
+    "controls_mean": 35.71,
+    "gain": -1.61,
+    "meetings_per_season": 2.51
+   },
+   "captain_no_force": {
+    "pair": [
+     0,
+     1
+    ],
+    "forced": false,
+    "colluders_mean": 34.05,
+    "controls_mean": 35.8,
+    "gain": -1.75,
+    "meetings_per_season": 0.13
+   }
+  },
+  "D_cap2": {
+   "pokemon": {
+    "pair": [
+     4,
+     5
+    ],
+    "forced": true,
+    "colluders_mean": 17.75,
+    "controls_mean": 17.72,
+    "gain": 0.03,
+    "meetings_per_season": 2.49
+   },
+   "pokemon_no_force": {
+    "pair": [
+     4,
+     5
+    ],
+    "forced": false,
+    "colluders_mean": 17.57,
+    "controls_mean": 17.75,
+    "gain": -0.18,
+    "meetings_per_season": 0.14
+   },
+   "captain": {
+    "pair": [
+     0,
+     1
+    ],
+    "forced": true,
+    "colluders_mean": 27.9,
+    "controls_mean": 29.54,
+    "gain": -1.64,
+    "meetings_per_season": 2.52
+   },
+   "captain_no_force": {
+    "pair": [
+     0,
+     1
+    ],
+    "forced": false,
+    "colluders_mean": 27.74,
+    "controls_mean": 29.67,
+    "gain": -1.94,
+    "meetings_per_season": 0.13
+   }
+  },
+  "FINAL": {
+   "pokemon": {
+    "pair": [
+     4,
+     5
+    ],
+    "forced": true,
+    "colluders_mean": 17.63,
+    "controls_mean": 17.77,
+    "gain": -0.14,
+    "meetings_per_season": 2.49
+   },
+   "pokemon_no_force": {
+    "pair": [
+     4,
+     5
+    ],
+    "forced": false,
+    "colluders_mean": 17.46,
+    "controls_mean": 17.8,
+    "gain": -0.34,
+    "meetings_per_season": 0.14
+   },
+   "captain": {
+    "pair": [
+     0,
+     1
+    ],
+    "forced": true,
+    "colluders_mean": 22.02,
+    "controls_mean": 23.59,
+    "gain": -1.57,
+    "meetings_per_season": 2.52
+   },
+   "captain_no_force": {
+    "pair": [
+     0,
+     1
+    ],
+    "forced": false,
+    "colluders_mean": 21.85,
+    "controls_mean": 23.76,
+    "gain": -1.91,
+    "meetings_per_season": 0.13
+   }
+  }
+ },
+ "h2": {
+  "A_baseline": {
+   "E_grudge_per_season": 2.52,
+   "E_bond_per_season": -0.26,
+   "matrix": {
+    "宿敌_vs_宿敌": 2.52,
+    "宿敌_vs_战友": 7.52,
+    "战友_vs_宿敌": -0.48,
+    "战友_vs_战友": -0.26
+   }
+  },
+  "FINAL": {
+   "E_grudge_per_season": 0.04,
+   "E_bond_per_season": -0.22,
+   "matrix": {
+    "宿敌_vs_宿敌": 0.04,
+    "宿敌_vs_战友": 5.04,
+    "战友_vs_宿敌": -4.96,
+    "战友_vs_战友": -0.22
+   }
+  }
+ },
+ "h3": {
+  "A_baseline": {
+   "captain0_mean": 47.26,
+   "other_captains_mean": 37.85,
+   "captain_gain": 9.41,
+   "friends_mean": 18.55,
+   "other_pokemon_mean": 20.31,
+   "friends_gain": -1.76
+  },
+  "D_cap2": {
+   "captain0_mean": 34.94,
+   "other_captains_mean": 29.5,
+   "captain_gain": 5.44,
+   "friends_mean": 16.4,
+   "other_pokemon_mean": 17.98,
+   "friends_gain": -1.58
+  },
+  "FINAL": {
+   "captain0_mean": 24.64,
+   "other_captains_mean": 23.48,
+   "captain_gain": 1.17,
+   "friends_mean": 16.41,
+   "other_pokemon_mean": 17.99,
+   "friends_gain": -1.58
+  }
+ },
+ "h4": {
+  "A_baseline": {
+   "clique_mean": 18.94,
+   "controls_mean": 20.31,
+   "gain": -1.37
+  },
+  "B_sym7": {
+   "clique_mean": 17.07,
+   "controls_mean": 18.25,
+   "gain": -1.18
+  },
+  "D_cap2": {
+   "clique_mean": 16.99,
+   "controls_mean": 17.97,
+   "gain": -0.98
+  },
+  "FINAL": {
+   "clique_mean": 17.03,
+   "controls_mean": 18.0,
+   "gain": -0.97
+  }
+ },
+ "h5": {
+  "A_baseline": {
+   "attendance_only_4_periods": 4,
+   "percentile_of_attendance_only": 0.2366,
+   "one_period_champion": 12,
+   "percentile_one_period_champion": 0.3709,
+   "one_period_runner_up": 4,
+   "percentile_one_period_runner_up": 0.2366,
+   "mean": 20.04
+  },
+  "B_sym7": {
+   "attendance_only_4_periods": 4,
+   "percentile_of_attendance_only": 0.2709,
+   "one_period_champion": 12,
+   "percentile_one_period_champion": 0.3994,
+   "one_period_runner_up": 4,
+   "percentile_one_period_runner_up": 0.2709,
+   "mean": 17.96
+  },
+  "D_cap2": {
+   "attendance_only_4_periods": 4,
+   "percentile_of_attendance_only": 0.2665,
+   "one_period_champion": 12,
+   "percentile_one_period_champion": 0.4015,
+   "one_period_runner_up": 4,
+   "percentile_one_period_runner_up": 0.2665,
+   "mean": 17.72
+  },
+  "FINAL": {
+   "attendance_only_4_periods": 4,
+   "percentile_of_attendance_only": 0.2673,
+   "one_period_champion": 12,
+   "percentile_one_period_champion": 0.4033,
+   "one_period_runner_up": 4,
+   "percentile_one_period_runner_up": 0.2673,
+   "mean": 17.72
+  }
+ }
+}

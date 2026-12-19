@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "buildCommand": "npm ci --prefix frontend && npm run build --prefix frontend",
+  "headers": [
+    { "source": "/api/:path*", "headers": [{ "key": "Cache-Control", "value": "private, no-store" }] },
+    { "source": "/health", "headers": [{ "key": "Cache-Control", "value": "private, no-store" }] }
+  ],
+  "rewrites": [
+    { "source": "/", "destination": "/index.html" },
+    { "source": "/signup", "destination": "/index.html" },
+    { "source": "/recommend", "destination": "/index.html" },
+    { "source": "/draft", "destination": "/index.html" },
+    { "source": "/candidates", "destination": "/index.html" }
+  ],
+  "functions": {
+    "app/main.py": { "includeFiles": "{config/tournament.yaml,frontend/dist/**}", "maxDuration": 60 }
+  }
+}

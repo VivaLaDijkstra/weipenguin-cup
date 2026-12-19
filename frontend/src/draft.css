@@ -1,0 +1,134 @@
+.draft-board,
+#draft-pool {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.team,
+#draft-pool button {
+  text-align: left;
+  padding: 16px 19px;
+  background: var(--a7s-surface);
+  border: 1px solid var(--a7s-line);
+  border-radius: 13px;
+}
+.team.picking {
+  border-color: var(--a7s-seal);
+  background: var(--a7s-seal-soft);
+}
+.picking h3,
+.picking .section-head span {
+  color: var(--a7s-seal);
+}
+.team .section-head span,
+.team p {
+  font-size: 13px;
+  color: var(--a7s-muted);
+}
+.team strong {
+  display: block;
+  margin: 10px 0 4px;
+}
+.team small {
+  white-space: nowrap;
+}
+.draft-table {
+  margin: 18px 0 24px;
+  padding: 24px;
+}
+.draft-table .actions {
+  margin: 0;
+}
+.draft-table .btn {
+  font-size: 14px;
+  padding: 0 17px;
+}
+.draft-table h2 {
+  font-size: 22px;
+  margin-bottom: 5px;
+}
+#draft-pool {
+  margin: 20px 0;
+}
+#draft-pool button {
+  padding: 12px 16px;
+  background: var(--a7s-paper);
+  min-height: 66px;
+}
+#draft-pool button span {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 600;
+}
+#draft-pool strong {
+  color: var(--a7s-seal);
+  font-size: 14px;
+}
+#draft-pool small {
+  margin: 3px 0 0;
+  display: block;
+}
+#draft-pool button:enabled:hover {
+  border-color: var(--a7s-seal);
+  background: var(--a7s-seal-soft);
+}
+#draft-pool button:disabled strong {
+  color: inherit;
+}
+.custom p,
+.custom .field,
+#result {
+  margin-top: 12px;
+}
+@media (max-width: 860px) {
+  .team,
+  #draft-pool button {
+    padding: 12px;
+  }
+  .draft-table > .section-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .draft-table {
+    padding: 16px;
+  }
+}
+@media (max-width: 720px) {
+  .draft-board,
+  #draft-pool {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .team {
+    font-size: 14px;
+  }
+  .team .section-head {
+    gap: 0;
+  }
+  .team h3 {
+    font-size: 16px;
+  }
+  .team strong {
+    margin: 5px 0 0;
+  }
+  .team small,
+  .team p,
+  .team .section-head span,
+  #draft-pool small {
+    font-size: 12px;
+  }
+  .draft-table .actions {
+    gap: 6px;
+  }
+  .draft-table .btn {
+    padding: 0 11px;
+    font-size: 13px;
+  }
+  #draft-pool button {
+    font-size: 14px;
+    padding: 9px;
+  }
+  .draft-table h2 {
+    font-size: 19px;
+  }
+}

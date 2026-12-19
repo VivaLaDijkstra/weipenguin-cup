@@ -1,0 +1,869 @@
+{
+ "scheme": "FINAL",
+ "cfg": {
+  "到阵": 1,
+  "破阵": 3,
+  "夺冠": 5,
+  "击掌": 5,
+  "拥泣": -5,
+  "手刃": 7,
+  "伏诛": -7,
+  "懦夫": -3,
+  "都给我个面子": -3,
+  "拖家带口": 1,
+  "包办婚姻": 1,
+  "一马当先": 3,
+  "马失前蹄": -3,
+  "黑马": 3,
+  "下次一定": -3,
+  "老六": 5,
+  "错付": -5
+ },
+ "meta": {
+  "seasons": 4000,
+  "pool_size": 20,
+  "policy": "greedy",
+  "rel_params": {
+   "p_bond": 0.06,
+   "p_grudge": 0.035,
+   "p_mixed": 0.018
+  },
+  "seed": 20261218,
+  "social_w": 0.03,
+  "gauss_sigma": 1.0,
+  "no_cap": true
+ },
+ "dist": {
+  "captain": {
+   "n": 16000,
+   "mean": 14.37,
+   "median": 14.0,
+   "sd": 20.48,
+   "min": -78,
+   "p10": -10.0,
+   "p25": 2.0,
+   "p75": 26.0,
+   "p90": 40.0,
+   "p95": 48.0,
+   "p99": 72.0,
+   "max": 136,
+   "range": 214,
+   "neg_frac": 0.2076,
+   "gini_shifted": 0.1211
+  },
+  "pokemon": {
+   "n": 64000,
+   "mean": 17.92,
+   "median": 18.0,
+   "sd": 19.84,
+   "min": -90,
+   "p10": -6.0,
+   "p25": 7.0,
+   "p75": 29.0,
+   "p90": 43.0,
+   "p95": 52.0,
+   "p99": 72.0,
+   "max": 168,
+   "range": 258,
+   "neg_frac": 0.1429,
+   "gini_shifted": 0.1002
+  }
+ },
+ "titles": {
+  "到阵": {
+   "score": 1,
+   "group": "base",
+   "triggers_per_season_all": 80.0,
+   "seasons_with_pct": 1.0,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 4.0,
+     "triggers_per_season": 16.0,
+     "per_player_season": 4.0,
+     "pct_players_season": 1.0,
+     "points_per_player_season": 4.0
+    },
+    "pokemon": {
+     "triggers_per_period": 16.0,
+     "triggers_per_season": 64.0,
+     "per_player_season": 4.0,
+     "pct_players_season": 1.0,
+     "points_per_player_season": 4.0
+    }
+   }
+  },
+  "破阵": {
+   "score": 3,
+   "group": "base",
+   "triggers_per_season_all": 60.0,
+   "seasons_with_pct": 1.0,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 3.0,
+     "triggers_per_season": 12.0,
+     "per_player_season": 3.0,
+     "pct_players_season": 0.9386,
+     "points_per_player_season": 9.0
+    },
+    "pokemon": {
+     "triggers_per_period": 12.0,
+     "triggers_per_season": 48.0,
+     "per_player_season": 3.0,
+     "pct_players_season": 0.9376,
+     "points_per_player_season": 9.0
+    }
+   }
+  },
+  "夺冠": {
+   "score": 5,
+   "group": "base",
+   "triggers_per_season_all": 20.0,
+   "seasons_with_pct": 1.0,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 1.0,
+     "triggers_per_season": 4.0,
+     "per_player_season": 1.0,
+     "pct_players_season": 0.686,
+     "points_per_player_season": 5.0
+    },
+    "pokemon": {
+     "triggers_per_period": 4.0,
+     "triggers_per_season": 16.0,
+     "per_player_season": 1.0,
+     "pct_players_season": 0.6841,
+     "points_per_player_season": 5.0
+    }
+   }
+  },
+  "击掌": {
+   "score": 5,
+   "group": "bond",
+   "triggers_per_season_all": 11.075,
+   "seasons_with_pct": 0.8945,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 0.55,
+     "triggers_per_season": 2.199,
+     "per_player_season": 0.55,
+     "pct_players_season": 0.1926,
+     "points_per_player_season": 2.748
+    },
+    "pokemon": {
+     "triggers_per_period": 2.219,
+     "triggers_per_season": 8.876,
+     "per_player_season": 0.555,
+     "pct_players_season": 0.2026,
+     "points_per_player_season": 2.774
+    }
+   }
+  },
+  "拥泣": {
+   "score": -5,
+   "group": "bond",
+   "triggers_per_season_all": 11.188,
+   "seasons_with_pct": 0.9255,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 0.554,
+     "triggers_per_season": 2.216,
+     "per_player_season": 0.554,
+     "pct_players_season": 0.2149,
+     "points_per_player_season": -2.77
+    },
+    "pokemon": {
+     "triggers_per_period": 2.243,
+     "triggers_per_season": 8.972,
+     "per_player_season": 0.561,
+     "pct_players_season": 0.2344,
+     "points_per_player_season": -2.804
+    }
+   }
+  },
+  "手刃": {
+   "score": 7,
+   "group": "grudge",
+   "triggers_per_season_all": 17.382,
+   "seasons_with_pct": 0.9998,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 0.872,
+     "triggers_per_season": 3.49,
+     "per_player_season": 0.872,
+     "pct_players_season": 0.415,
+     "points_per_player_season": 6.107
+    },
+    "pokemon": {
+     "triggers_per_period": 3.473,
+     "triggers_per_season": 13.892,
+     "per_player_season": 0.868,
+     "pct_players_season": 0.4214,
+     "points_per_player_season": 6.078
+    }
+   }
+  },
+  "伏诛": {
+   "score": -7,
+   "group": "grudge",
+   "triggers_per_season_all": 17.382,
+   "seasons_with_pct": 0.9998,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 0.878,
+     "triggers_per_season": 3.511,
+     "per_player_season": 0.878,
+     "pct_players_season": 0.4259,
+     "points_per_player_season": -6.144
+    },
+    "pokemon": {
+     "triggers_per_period": 3.468,
+     "triggers_per_season": 13.871,
+     "per_player_season": 0.867,
+     "pct_players_season": 0.4272,
+     "points_per_player_season": -6.069
+    }
+   }
+  },
+  "懦夫": {
+   "score": -3,
+   "group": "captain",
+   "triggers_per_season_all": 2.918,
+   "seasons_with_pct": 0.6352,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 0.73,
+     "triggers_per_season": 2.918,
+     "per_player_season": 0.73,
+     "pct_players_season": 0.2268,
+     "points_per_player_season": -2.189
+    }
+   }
+  },
+  "都给我个面子": {
+   "score": -3,
+   "group": "captain",
+   "triggers_per_season_all": 4.341,
+   "seasons_with_pct": 0.824,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 1.085,
+     "triggers_per_season": 4.341,
+     "per_player_season": 1.085,
+     "pct_players_season": 0.3695,
+     "points_per_player_season": -3.256
+    }
+   }
+  },
+  "拖家带口": {
+   "score": 1,
+   "group": "captain",
+   "triggers_per_season_all": 2.942,
+   "seasons_with_pct": 0.6385,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 0.735,
+     "triggers_per_season": 2.942,
+     "per_player_season": 0.735,
+     "pct_players_season": 0.2291,
+     "points_per_player_season": 0.735
+    }
+   }
+  },
+  "包办婚姻": {
+   "score": 1,
+   "group": "captain",
+   "triggers_per_season_all": 4.483,
+   "seasons_with_pct": 0.8307,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 1.121,
+     "triggers_per_season": 4.483,
+     "per_player_season": 1.121,
+     "pct_players_season": 0.3819,
+     "points_per_player_season": 1.121
+    }
+   }
+  },
+  "一马当先": {
+   "score": 3,
+   "group": "special",
+   "triggers_per_season_all": 2.904,
+   "seasons_with_pct": 0.9353,
+   "roles": {
+    "pokemon": {
+     "triggers_per_period": 0.726,
+     "triggers_per_season": 2.904,
+     "per_player_season": 0.181,
+     "pct_players_season": 0.061,
+     "points_per_player_season": 0.544
+    }
+   }
+  },
+  "马失前蹄": {
+   "score": -3,
+   "group": "special",
+   "triggers_per_season_all": 3.05,
+   "seasons_with_pct": 0.997,
+   "roles": {
+    "pokemon": {
+     "triggers_per_period": 0.762,
+     "triggers_per_season": 3.05,
+     "per_player_season": 0.191,
+     "pct_players_season": 0.0669,
+     "points_per_player_season": -0.572
+    }
+   }
+  },
+  "黑马": {
+   "score": 3,
+   "group": "special",
+   "triggers_per_season_all": 2.904,
+   "seasons_with_pct": 0.9353,
+   "roles": {
+    "pokemon": {
+     "triggers_per_period": 0.726,
+     "triggers_per_season": 2.904,
+     "per_player_season": 0.181,
+     "pct_players_season": 0.0611,
+     "points_per_player_season": 0.544
+    }
+   }
+  },
+  "下次一定": {
+   "score": -3,
+   "group": "special",
+   "triggers_per_season_all": 3.05,
+   "seasons_with_pct": 0.997,
+   "roles": {
+    "pokemon": {
+     "triggers_per_period": 0.762,
+     "triggers_per_season": 3.05,
+     "per_player_season": 0.191,
+     "pct_players_season": 0.0667,
+     "points_per_player_season": -0.572
+    }
+   }
+  },
+  "老六": {
+   "score": 5,
+   "group": "mixed",
+   "triggers_per_season_all": 2.778,
+   "seasons_with_pct": 0.949,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 0.141,
+     "triggers_per_season": 0.565,
+     "per_player_season": 0.141,
+     "pct_players_season": 0.1336,
+     "points_per_player_season": 0.706
+    },
+    "pokemon": {
+     "triggers_per_period": 0.553,
+     "triggers_per_season": 2.213,
+     "per_player_season": 0.138,
+     "pct_players_season": 0.1315,
+     "points_per_player_season": 0.692
+    }
+   }
+  },
+  "错付": {
+   "score": -5,
+   "group": "mixed",
+   "triggers_per_season_all": 2.778,
+   "seasons_with_pct": 0.949,
+   "roles": {
+    "captain": {
+     "triggers_per_period": 0.138,
+     "triggers_per_season": 0.553,
+     "per_player_season": 0.138,
+     "pct_players_season": 0.1334,
+     "points_per_player_season": -0.692
+    },
+    "pokemon": {
+     "triggers_per_period": 0.556,
+     "triggers_per_season": 2.224,
+     "per_player_season": 0.139,
+     "pct_players_season": 0.1333,
+     "points_per_player_season": -0.695
+    }
+   }
+  }
+ },
+ "contrib": {
+  "captain": {
+   "到阵": {
+    "mean_points": 4.0,
+    "abs_mean": 4.0,
+    "var_share": 0.0
+   },
+   "破阵": {
+    "mean_points": 9.0,
+    "abs_mean": 9.0,
+    "var_share": 0.1898
+   },
+   "夺冠": {
+    "mean_points": 5.0,
+    "abs_mean": 5.0,
+    "var_share": 0.1527
+   },
+   "击掌": {
+    "mean_points": 2.748,
+    "abs_mean": 2.748,
+    "var_share": 0.1175
+   },
+   "拥泣": {
+    "mean_points": -2.77,
+    "abs_mean": 2.77,
+    "var_share": 0.0232
+   },
+   "手刃": {
+    "mean_points": 6.107,
+    "abs_mean": 6.107,
+    "var_share": 0.2003
+   },
+   "伏诛": {
+    "mean_points": -6.144,
+    "abs_mean": 6.144,
+    "var_share": 0.1694
+   },
+   "懦夫": {
+    "mean_points": -2.189,
+    "abs_mean": 2.189,
+    "var_share": 0.0505
+   },
+   "都给我个面子": {
+    "mean_points": -3.256,
+    "abs_mean": 3.256,
+    "var_share": 0.0639
+   },
+   "拖家带口": {
+    "mean_points": 0.735,
+    "abs_mean": 0.735,
+    "var_share": 0.0062
+   },
+   "包办婚姻": {
+    "mean_points": 1.121,
+    "abs_mean": 1.121,
+    "var_share": 0.0079
+   },
+   "一马当先": {
+    "mean_points": 0.0,
+    "abs_mean": 0.0,
+    "var_share": 0.0
+   },
+   "马失前蹄": {
+    "mean_points": 0.0,
+    "abs_mean": 0.0,
+    "var_share": 0.0
+   },
+   "黑马": {
+    "mean_points": 0.0,
+    "abs_mean": 0.0,
+    "var_share": 0.0
+   },
+   "下次一定": {
+    "mean_points": 0.0,
+    "abs_mean": 0.0,
+    "var_share": 0.0
+   },
+   "老六": {
+    "mean_points": 0.706,
+    "abs_mean": 0.706,
+    "var_share": 0.0051
+   },
+   "错付": {
+    "mean_points": -0.692,
+    "abs_mean": 0.692,
+    "var_share": 0.0133
+   }
+  },
+  "pokemon": {
+   "到阵": {
+    "mean_points": 4.0,
+    "abs_mean": 4.0,
+    "var_share": 0.0
+   },
+   "破阵": {
+    "mean_points": 9.0,
+    "abs_mean": 9.0,
+    "var_share": 0.2114
+   },
+   "夺冠": {
+    "mean_points": 5.0,
+    "abs_mean": 5.0,
+    "var_share": 0.1707
+   },
+   "击掌": {
+    "mean_points": 2.774,
+    "abs_mean": 2.774,
+    "var_share": 0.1034
+   },
+   "拥泣": {
+    "mean_points": -2.804,
+    "abs_mean": 2.804,
+    "var_share": 0.0526
+   },
+   "手刃": {
+    "mean_points": 6.078,
+    "abs_mean": 6.078,
+    "var_share": 0.2146
+   },
+   "伏诛": {
+    "mean_points": -6.069,
+    "abs_mean": 6.069,
+    "var_share": 0.1784
+   },
+   "懦夫": {
+    "mean_points": 0.0,
+    "abs_mean": 0.0,
+    "var_share": 0.0
+   },
+   "都给我个面子": {
+    "mean_points": 0.0,
+    "abs_mean": 0.0,
+    "var_share": 0.0
+   },
+   "拖家带口": {
+    "mean_points": 0.0,
+    "abs_mean": 0.0,
+    "var_share": 0.0
+   },
+   "包办婚姻": {
+    "mean_points": 0.0,
+    "abs_mean": 0.0,
+    "var_share": 0.0
+   },
+   "一马当先": {
+    "mean_points": 0.544,
+    "abs_mean": 0.544,
+    "var_share": 0.0162
+   },
+   "马失前蹄": {
+    "mean_points": -0.572,
+    "abs_mean": 0.572,
+    "var_share": 0.0098
+   },
+   "黑马": {
+    "mean_points": 0.544,
+    "abs_mean": 0.544,
+    "var_share": 0.0159
+   },
+   "下次一定": {
+    "mean_points": -0.572,
+    "abs_mean": 0.572,
+    "var_share": 0.0106
+   },
+   "老六": {
+    "mean_points": 0.692,
+    "abs_mean": 0.692,
+    "var_share": 0.0082
+   },
+   "错付": {
+    "mean_points": -0.695,
+    "abs_mean": 0.695,
+    "var_share": 0.0082
+   }
+  }
+ },
+ "loo_sd": {
+  "captain": {
+   "到阵": 20.48,
+   "破阵": 16.87,
+   "夺冠": 17.6,
+   "击掌": 19.12,
+   "拥泣": 20.89,
+   "手刃": 18.34,
+   "伏诛": 18.87,
+   "懦夫": 19.94,
+   "都给我个面子": 19.81,
+   "拖家带口": 20.41,
+   "包办婚姻": 20.39,
+   "一马当先": 20.48,
+   "马失前蹄": 20.48,
+   "黑马": 20.48,
+   "下次一定": 20.48,
+   "老六": 20.46,
+   "错付": 20.28,
+   "_all": 20.48
+  },
+  "pokemon": {
+   "到阵": 19.84,
+   "破阵": 15.87,
+   "夺冠": 16.67,
+   "击掌": 18.86,
+   "拥泣": 19.66,
+   "手刃": 17.5,
+   "伏诛": 18.16,
+   "懦夫": 19.84,
+   "都给我个面子": 19.84,
+   "拖家带口": 19.84,
+   "包办婚姻": 19.84,
+   "一马当先": 19.67,
+   "马失前蹄": 19.78,
+   "黑马": 19.67,
+   "下次一定": 19.76,
+   "老六": 19.77,
+   "错付": 19.76,
+   "_all": 19.84
+  }
+ },
+ "loo": {
+  "captain": {
+   "到阵": {
+    "spearman": 1.0,
+    "top1_same": 1.0
+   },
+   "破阵": {
+    "spearman": 0.9233,
+    "top1_same": 0.907
+   },
+   "夺冠": {
+    "spearman": 0.9299,
+    "top1_same": 0.9015
+   },
+   "击掌": {
+    "spearman": 0.9176,
+    "top1_same": 0.882
+   },
+   "拥泣": {
+    "spearman": 0.9125,
+    "top1_same": 0.901
+   },
+   "手刃": {
+    "spearman": 0.8372,
+    "top1_same": 0.7772
+   },
+   "伏诛": {
+    "spearman": 0.8393,
+    "top1_same": 0.8572
+   },
+   "懦夫": {
+    "spearman": 0.9271,
+    "top1_same": 0.9233
+   },
+   "都给我个面子": {
+    "spearman": 0.9059,
+    "top1_same": 0.898
+   },
+   "拖家带口": {
+    "spearman": 0.9853,
+    "top1_same": 0.9772
+   },
+   "包办婚姻": {
+    "spearman": 0.9742,
+    "top1_same": 0.9645
+   },
+   "一马当先": {
+    "spearman": 1.0,
+    "top1_same": 1.0
+   },
+   "马失前蹄": {
+    "spearman": 1.0,
+    "top1_same": 1.0
+   },
+   "黑马": {
+    "spearman": 1.0,
+    "top1_same": 1.0
+   },
+   "下次一定": {
+    "spearman": 1.0,
+    "top1_same": 1.0
+   },
+   "老六": {
+    "spearman": 0.9798,
+    "top1_same": 0.9705
+   },
+   "错付": {
+    "spearman": 0.9824,
+    "top1_same": 0.9792
+   }
+  },
+  "pokemon": {
+   "到阵": {
+    "spearman": 1.0,
+    "top1_same": 1.0,
+    "top3_same": 1.0
+   },
+   "破阵": {
+    "spearman": 0.9705,
+    "top1_same": 0.9107,
+    "top3_same": 0.9109
+   },
+   "夺冠": {
+    "spearman": 0.9752,
+    "top1_same": 0.8858,
+    "top3_same": 0.8996
+   },
+   "击掌": {
+    "spearman": 0.9245,
+    "top1_same": 0.7452,
+    "top3_same": 0.8182
+   },
+   "拥泣": {
+    "spearman": 0.9301,
+    "top1_same": 0.8403,
+    "top3_same": 0.876
+   },
+   "手刃": {
+    "spearman": 0.8476,
+    "top1_same": 0.403,
+    "top3_same": 0.6487
+   },
+   "伏诛": {
+    "spearman": 0.8452,
+    "top1_same": 0.752,
+    "top3_same": 0.8027
+   },
+   "懦夫": {
+    "spearman": 1.0,
+    "top1_same": 1.0,
+    "top3_same": 1.0
+   },
+   "都给我个面子": {
+    "spearman": 1.0,
+    "top1_same": 1.0,
+    "top3_same": 1.0
+   },
+   "拖家带口": {
+    "spearman": 1.0,
+    "top1_same": 1.0,
+    "top3_same": 1.0
+   },
+   "包办婚姻": {
+    "spearman": 1.0,
+    "top1_same": 1.0,
+    "top3_same": 1.0
+   },
+   "一马当先": {
+    "spearman": 0.9833,
+    "top1_same": 0.9363,
+    "top3_same": 0.9546
+   },
+   "马失前蹄": {
+    "spearman": 0.9828,
+    "top1_same": 0.9397,
+    "top3_same": 0.9578
+   },
+   "黑马": {
+    "spearman": 0.9843,
+    "top1_same": 0.9313,
+    "top3_same": 0.9525
+   },
+   "下次一定": {
+    "spearman": 0.983,
+    "top1_same": 0.9365,
+    "top3_same": 0.9608
+   },
+   "老六": {
+    "spearman": 0.9885,
+    "top1_same": 0.9233,
+    "top3_same": 0.9538
+   },
+   "错付": {
+    "spearman": 0.9885,
+    "top1_same": 0.946,
+    "top3_same": 0.9634
+   }
+  }
+ },
+ "top1": {
+  "captain": {
+   "group_share": {
+    "base": 0.8205,
+    "bond": 0.062,
+    "grudge": 0.1636,
+    "mixed": 0.0087,
+    "captain": -0.0548,
+    "special": 0.0
+   },
+   "has_title_pct": {
+    "到阵": 1.0,
+    "破阵": 1.0,
+    "夺冠": 0.9892,
+    "击掌": 0.2792,
+    "拥泣": 0.2442,
+    "手刃": 0.569,
+    "伏诛": 0.3802,
+    "懦夫": 0.1618,
+    "都给我个面子": 0.2742,
+    "拖家带口": 0.2855,
+    "包办婚姻": 0.4065,
+    "老六": 0.17,
+    "错付": 0.1075
+   },
+   "margin_mean": 18.07
+  },
+  "pokemon": {
+   "group_share": {
+    "base": 0.5863,
+    "bond": 0.0931,
+    "grudge": 0.2802,
+    "mixed": 0.0132,
+    "captain": 0.0,
+    "special": 0.0272
+   },
+   "has_title_pct": {
+    "到阵": 1.0,
+    "破阵": 1.0,
+    "夺冠": 0.9948,
+    "击掌": 0.3857,
+    "拥泣": 0.303,
+    "手刃": 0.8522,
+    "伏诛": 0.4723,
+    "一马当先": 0.0897,
+    "马失前蹄": 0.0838,
+    "黑马": 0.0953,
+    "下次一定": 0.0862,
+    "老六": 0.2795,
+    "错付": 0.1537
+   },
+   "margin_mean": 10.3
+  }
+ },
+ "pair_ev": {
+  "bond": {
+   "same_team_pair_periods_per_period": 1.856,
+   "games_per_pair_period": 1.499,
+   "points_per_pair_period": -0.038,
+   "points_per_pair_game": -0.025
+  },
+  "grudge": {
+   "diff_team_pair_periods_per_period": 6.781,
+   "meet_prob_per_pair_period": 0.641,
+   "meetings_per_pair_per_season": 2.563,
+   "win_prob_per_meeting": 0.5,
+   "points_per_pair_period": -0.0,
+   "points_per_pair_per_meeting": -0.0
+  }
+ },
+ "structure": {
+  "team_sp_spread_mean": 19.6,
+  "team_sp_spread_p90": 33,
+  "head_sp_mean": 60.9,
+  "tail_sp_mean": 29.1,
+  "head_tail_same_team_pct": 1.0,
+  "bonds_per_season": 8.76,
+  "grudges_per_season": 8.6,
+  "mixed_per_season": 2.78,
+  "pokemon_sp_quartile_mean": {
+   "0": 18.13,
+   "1": 17.4,
+   "2": 17.99,
+   "3": 17.99
+  },
+  "pokemon_bond_degree_mean": {
+   "0": 17.75,
+   "1": 17.87,
+   "2": 18.26
+  }
+ },
+ "groups": {
+  "pokemon_bond": 18.02,
+  "pokemon_nobond": 17.75,
+  "pokemon_grudge": 17.91,
+  "pokemon_nogrudge": 17.94,
+  "captain_with_poke_friend": 15.11,
+  "captain_without_poke_friend": 13.38,
+  "captain_has_poke_friend_pct": 0.5703
+ }
+}

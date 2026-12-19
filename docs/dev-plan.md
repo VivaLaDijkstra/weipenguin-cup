@@ -485,16 +485,16 @@ for each from_player f, relation (f → g, kind_k) with g 已解析:
 | 包办婚姻 +3 | 同上但为 `bond` 对；选人完成时即时写流水 | c | 每对 `p{n}:baobanhunyin:{c}:{pick_no}` |
 | 没赢过？ 0 | 选人：话事人 c 本期 4 位 `picked` 宝可梦 SP 之和 > 四队平均 + 5 SP（等价 `4×本队和 > 四队总和 + 20`）；**选人完成时（`start_turn(17)`）即时写 `points_ledger`（points=0）** | c | 每期 `p{n}:meiyingguo:{c}` |
 | 世纪特么大和解 0 | 选人：本期最后一手（`pick_no` 最大的一手，池里只剩 1 张）选中的 p 满足 `grudge(c, p)`（含超时 `auto_assign`）→ 该手不写懦夫，改写本称号；**选人完成时（`start_turn(17)`）即时写 `points_ledger`（points=0）** | c | 每期 `p{n}:dajiehe:{c}` |
-| 临阵脱逃 −7 | 运营登记：在任话事人弃权/赛季中途退出（`withdraw`），或候补拒绝递补（`decline`）；**登记时立即写 `points_ledger`**（`period_id=NULL`、`board='captain'`） | 本人 | 一次性 `s{season}:linzhentaotao:{player}`（每季每人至多 1 次） |
+| 临阵脱逃 −7 | 运营登记：在任话事人弃权/赛季中途退出（`withdraw`），或候补拒绝递补（`decline`）；**登记时立即写 `points_ledger`**（`period_id=NULL`、`board='pokemon'`、`scope='pokemon'`：弃权即不再是话事人） | 本人 | 一次性 `s{season}:linzhentaotao:{player}`（每季每人至多 1 次） |
 | 一马当先 +3 / 马失前蹄 −3 | 头马（按 `pick_no` 取第一个 **∈ 该场 `members(team, m)`** 的 `picked` 宝可梦；头马被 `less_one` 时顺延到下一个，全无则不计）所在队每场：胜/负；本期 16 手全超时未选时不触发 | 头马 | 每场 `p{n}:yimadangxian\|mashiqianti:{player}:{match}` |
 | 黑马 +3 / 下次一定 −3 | 自动马（按 `pick_no` 取最后一个 **∈ 该场 `members(team, m)`** 的 `picked` 宝可梦；被 `less_one` 时向前顺延，全无则不计）所在队每场：胜/负 | 自动马 | 每场 `p{n}:heima\|xiaciyiding:{player}:{match}` |
 | 老六 +5 / 错付 −5 | 混填（报名截止定对）且**双方本赛季都出场过**（在该期 `settle` 时写） | 填宿敌方 / 填战友方 | 一次性 `once:{season}:laoliu\|cuofu:{player}:{counterpart}` |
 
 - 「成对」判定：同一话事人本期 `draft_picks(outcome='picked')` 中，任取两名宝可梦（不含话事人本人）若关系成立（`grudge`→都给我个面子 / `bond`→包办婚姻）→ 在两人中后选中的那一手记一次；不要求 `pick_no` 相邻；3 人两两成对各记一次。
-- 归属：`board = 'captain'` 若 `player_id ∈ season_captains`，否则 `'pokemon'`；`scope` 过滤（`captain` 专属称号只给话事人，`pokemon` 专属只给宝可梦）。
+- 归属：`board = 'captain'` 若 `player_id ∈ season_captains`，否则 `'pokemon'`；`scope` 过滤（`captain` 专属称号只给话事人，`pokemon` 专属只给宝可梦）。**例外：「临阵脱逃」`scope='pokemon'`、`board='pokemon'`**（弃权/退出者不再是话事人，记宝可梦榜；其在任期间的流水仍留话事人榜）。
 - 选人称号（懦夫/都给我个面子/拖家带口/包办婚姻/没赢过？/世纪特么大和解）在 `start_turn(17)`（选人完成）时即写入 `points_ledger`（`event_key` 幂等），不等 settle——即使该期 `ended_early` 未结算也已入账；`settle` 重放同样用 `ON CONFLICT DO NOTHING`。
 - 结算流程（单事务，锁 `periods` 行）：`advance` 至 `done` → 前置校验（3 场均已 `done/forfeit`）→ 生成全部事件 → `INSERT points_ledger ... ON CONFLICT (event_key) DO NOTHING` → 写 `encounters`（每对恩怨每场，且该场两人**分属对阵两队**并均在 `members(各自队, m)`；同队不写）→ 写 `settlements(period)` + `snapshot`（事件列表 JSON）→ `periods.status='settled'`。重复调用：`status='settled'` 直接返回快照（幂等）；结算后改结果/改名单一律 409 `already_settled`。
-- 排行榜：`SELECT ... FROM points_ledger WHERE season_id=? [AND (period_id=? OR period_id IS NULL)]`（按某期筛选时固定并入 `period_id IS NULL` 的一次性混填流水，保证「按期筛选不丢」；全季视图取全部），**在 Python 里按 `player_id` 聚合**（`json_agg` 为 PG 专有，SQLite 不支持）；行归属榜：`board` 非空取 `board`，`board IS NULL`（once_mixed）按 `player_id ∈ season_captains` 归 `captain/pokemon`；宝可梦榜 = `draft_picks(outcome='picked')` 的 `player_id` ∪ `roster_changes(kind='substitute' 的 in_player_id)`（未被选走的报名者即使留在 `period_roster` 也不入榜）；同分同名次、按昵称稳定排序。
+- 排行榜：`SELECT ... FROM points_ledger WHERE season_id=? [AND (period_id=? OR period_id IS NULL)]`（按某期筛选时固定并入 `period_id IS NULL` 的一次性混填流水，保证「按期筛选不丢」；全季视图取全部），**在 Python 里按 `player_id` 聚合**（`json_agg` 为 PG 专有，SQLite 不支持）；行归属榜：`board` 非空取 `board`，`board IS NULL`（once_mixed）按 `player_id ∈ season_captains` 归 `captain/pokemon`；宝可梦榜 = `draft_picks(outcome='picked')` 的 `player_id` ∪ `roster_changes(kind='substitute' 的 in_player_id)` ∪ 被记「临阵脱逃」者（即使从未上场；未被选走的报名者即使留在 `period_roster` 也不入榜）；同分同名次、按昵称稳定排序。
 - `team_of(player, period, m=None)`：若 player 是 `roster_changes` 中 `kind IN ('less_one','substitute')` 的 out_player 且（`m` 为空或 `m.played_at` 晚于/等于登记时间）→ 返回 None（不参与该场及之后场次的称号与配对；登记前已打完的场次仍返回原队）；先查 `roster_changes(kind='substitute', in_player_id=player)` → team_id；再查 `period_teams.captain_id`；再查 `draft_picks(outcome='picked', player_id=player)` 的 team_id。
 - 恩怨板：`season_relations(kind='grudge')` + `encounters` 聚合（交手次数、最近期次、胜者）；「已 N 期」= 当前已结算期数 − 已交手期数（未交手时）。
 
@@ -523,7 +523,7 @@ else:                                                       # 无边界并列 �
 
 ### 5.6.1 候补与递补（FR-3.10）
 - 投票关闭时把**完整名次**写入 `captain_vote_rounds.result.ranking`：按 `票数 → 边界并列裁决` 从高到低 `[{player_id, votes, grudge, bond, lot, elected_via}]`；前 4 名（`elected_via ∈ main/grudge/bond/lot`）写 `season_captains`（`status='active'`），第 5 名起为候补（顺位 = 名次）。
-- **`withdraw`（在任话事人弃权/退出）**：事务内 ① `season_captains.status='withdrawn'`、`withdrawn_at=NOW()`；② 写「临阵脱逃」−7（`points_ledger`, `event_key=s{season}:linzhentaotao:{player}`, `board='captain'`, `period_id=NULL`，`ON CONFLICT DO NOTHING`）；③ 取 `ranking` 中下一个未拒绝、未上任的候补 → 新增 `season_captains` 行（`elected_via='substitute'`, `status='active'`）；④ 4 位 active 话事人按 MMR 升序 + 同分抽签重排 `seed_no` 1..4（唯一索引 `WHERE status='active'`，先清后写或临时值避免冲突）；⑤ 当前期 `status='idle'` → 新种子当期生效；当前期已开始（`boarding` 及之后）→ 当期沿 FR-4.8 代管/原选人顺序，种子下一期起生效；⑥ 无候补可递补 → 赛季 `ended_early`（冻结当前期与 `draft_state`）。
+- **`withdraw`（在任话事人弃权/退出）**：事务内 ① `season_captains.status='withdrawn'`、`withdrawn_at=NOW()`；② 写「临阵脱逃」−7（`points_ledger`, `event_key=s{season}:linzhentaotao:{player}`, `board='pokemon'`, `period_id=NULL`，`ON CONFLICT DO NOTHING`）；③ 取 `ranking` 中下一个未拒绝、未上任的候补 → 新增 `season_captains` 行（`elected_via='substitute'`, `status='active'`）；④ 4 位 active 话事人按 MMR 升序 + 同分抽签重排 `seed_no` 1..4（唯一索引 `WHERE status='active'`，先清后写或临时值避免冲突）；⑤ 当前期 `status='idle'` → 新种子当期生效；当前期已开始（`boarding` 及之后）→ 当期沿 FR-4.8 代管/原选人顺序，种子下一期起生效；⑥ 无候补可递补 → 赛季 `ended_early`（冻结当前期与 `draft_state`）。
 - **`decline`（候补拒绝递补）**：写 `captain_declines` + 「临阵脱逃」−7（同 event_key）→ 自动顺延下一位候补做 `substitute`；无候补 → `ended_early`。
 - 递补者归**话事人榜**（该赛季全部积分归话事人榜，不再列宝可梦榜）；递补不重开当期已完成的选人。
 - 幂等：同一 `player_id` 已有临阵脱逃流水则不再写；重复 `withdraw`/`decline` 返回当前状态（或 409 state_conflict，按实现固定其一）。

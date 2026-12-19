@@ -57,7 +57,7 @@ tests/                    test_flows.py 改造 + test_season.py / test_draft.py 
 ### 2.1 表清单
 | 表 | 动作 | 说明 |
 |---|---|---|
-| `players` | 改 | `ADD mmr INTEGER`、`steam_friend_code TEXT`、`updated_at`、`password_hash TEXT`、`anonymized_at TIMESTAMPTZ`、`signup_ip_hash TEXT`；旧列（`rank_tier`/`want_to_beat`/`is_*`）保留不读；`nickname UNIQUE` 沿用 |
+| `players` | 改 | `ADD mmr INTEGER`、`steam_friend_code TEXT`、`updated_at`、`password_hash TEXT`、`anonymized_at TIMESTAMPTZ`、`signup_ip_hash TEXT`、**`willing_captain BOOLEAN NOT NULL DEFAULT 0`**（报名勾「愿意当话事人」）；旧列（`rank_tier`/`want_to_beat`/`is_*`）保留不读；`nickname UNIQUE` 沿用 |
 | `player_sessions` / `fish_usage` / `agent_logs` | 不变 | 沿用 |
 | `player_relations` | 新 | 报名填写的原始关系（单向/双向都存，含被填者未报名时先按昵称暂存见 §2.3） |
 | `season_relations` | 新 | 报名截止全表解析后的**成立**关系（bond / grudge，含混填），只此表对外公开 |
@@ -276,7 +276,7 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `POST /api/invite` | 公开 | `invite`（沿用） | `{ok}` + cookie |
 | `POST /api/logout` | 报名者 | — | 删除本人 `player_sessions` 行并清 cookie |
 | `POST /api/login` | 公开 | `{nickname, password}` | 签发 `player_session`（报名后换设备/过期时登录）；校验昵称 + **密码**（`hashlib.scrypt` 哈希 + 每人随机盐，`hmac.compare_digest` 比对；**邀请码不作为登录凭证**）；按「昵称」与 IP 双维度计失败并限速（同 IP 15 分钟 10 次失败 → 429）；失败 401；运营台可重置密码 |
-| `POST /api/signup` | 公开（未报名） | `nickname, password, mmr, steam_friend_code, positions[], allies[≤2], rivals[≤2], intro, invite_code` | `{ok}` + `player_session` cookie；`password` 6–32 位，入库前 `hashlib.scrypt`（每人随机盐）存 `players.password_hash`（标准库，无新依赖）；邀请码只作报名门槛；重复/超限/截止后 409；记录 `signup_ip_hash`（同一 IP 每小时成功报名 >N 不阻断，但写审计并在运营台标「待复核」供截止前批量清理） |
+| `POST /api/signup` | 公开（未报名） | `nickname, password, mmr, steam_friend_code, positions[], allies[≤2], rivals[≤2], intro, willing_captain (bool，默认 false), invite_code` | `{ok}` + `player_session` cookie；`password` 6–32 位，入库前 `hashlib.scrypt`（每人随机盐）存 `players.password_hash`（标准库，无新依赖）；邀请码只作报名门槛；重复/超限/截止后 409；记录 `signup_ip_hash`（同一 IP 每小时成功报名 >N 不阻断，但写审计并在运营台标「待复核」供截止前批量清理） |
 | `GET /api/me` | 报名者 | — | 本人全部字段（含 `steam_friend_code`、关系、是否可改） |
 | `PUT /api/me` | 报名者（截止前） | 同上（可改关系/位置/MMR/steam/介绍/密码；改密码传 `password`） | `{ok}`；截止后 409；关系昵称不即时回显是否匹配（统一提示「报名截止时匹配」），避免借修改资料探测已报名名单 |
 | `GET /api/season` | 公开 | — | 阶段、`league_url`、时间线、公示截止时间、是否已锁定、我的角色 |
@@ -341,7 +341,7 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | 路由 | 页面 | 说明 |
 |---|---|---|
 | `/` | 赛事大厅 | 阶段进度、入口卡片（投票 / 本期出勤 / 选人 / 对阵 / 排行榜 / 恩怨板 / 我的报名） |
-| `/signup` | 报名 | 新表单：参赛昵称、**登录密码**（6–32 位，带显示切换）、MMR（数字）、Steam 好友代码、位置多选、战友×2、宿敌×2（昵称输入；datalist 已报名者**仅在 `score_public` 及之后**提供，报名期不暴露名单）、自我介绍 |
+| `/signup` | 报名 | 新表单：参赛昵称、**登录密码**（6–32 位，带显示切换）、MMR（数字）、Steam 好友代码、位置多选、**「愿意当话事人」勾选**（默认不勾）、战友×2、宿敌×2（昵称输入；datalist 已报名者**仅在 `score_public` 及之后**提供，报名期不暴露名单）、自我介绍 |
 | `/login` | 登录 | 昵称 + 密码 → 签发 session（过期/换设备时用；改密入口在 `/me`） |
 | `/me` | 我的报名 | 查看/修改（截止前）；展示私密 Steam 好友代码 |
 | `/scoreboard` | 分数公示与异议 | 报名者列表（昵称/MMR/SP/位置/介绍）+「有异议」上传截图 +「举报」（类型/说明/截图）；我的异议/举报状态；被异议者申诉入口；被举报者提示与说明入口 |
@@ -500,7 +500,7 @@ for each from_player f, relation (f → g, kind_k) with g 已解析:
 
 ### 5.6 投票计票与并列裁决
 ```
-counts = GROUP BY candidate_id（仅统计已报名、未在 season_exclusions 且未退出者；有效候选数 = 同口径）
+counts = GROUP BY candidate_id（仅统计已报名、未在 season_exclusions、未退出 且 `willing_captain=1` 者；有效候选数 = 同口径）
 ordered = sort by (-votes, player_id)
 if len(ordered) < 4: 409 state_conflict（报名人数不足 4，无法选出 4 位话事人；运营处理）
 top = ordered[:4]
@@ -545,7 +545,7 @@ else:                                                       # 无边界并列 �
 | 写接口全局守卫 | 所有写接口（signup/me/vote/period 五动作/board/leave/pick/proxy/roster-change/no-show/result/settle/seed-titles/exclude/delete）入口统一调用 `guard_writable(season)`：赛季 `ended_early`/`finished` → 409 `state_conflict`；目标期 `settled` → 409 `already_settled`；**例外：`settle` 对已 `settled` 的期返回 200 + 快照（幂等）；`/api/ops/players/{id}/delete` 的 `mode=anonymize`（活动结束 30 天内仍可匿名化）、`/api/ops/logout-all`、`/api/ops/season/*`、登录/登出、`/api/me` 只读**；`ended_early`（含候补用尽）时同事务冻结当前期与 `draft_state`。测试逐个接口断言 |
 | 事务与锁 | SQLite：沿用基线写法——只在**写事务**路径 `exec_driver_sql("BEGIN IMMEDIATE")`（不设 `isolation_level=None` + begin 事件，否则只读 SELECT 也会发 `BEGIN IMMEDIATE` 变全局写锁；删除旧 signup 里内嵌的 `BEGIN IMMEDIATE`/`LOCK TABLE`）；PG：显式 `BEGIN` + `SELECT ... FOR UPDATE`（`periods` / `draft_state` / `captain_vote_rounds` / `players` 行）。`advance()` 写路径只在 `now > turn_void_at_ms` 时进入 |
 | 报名/冒名 | 沿用 env `INVITE_CODE`（运营可轮换）；`scoreboard` 在 `signup` 阶段不暴露 MMR；运营可 `POST /api/ops/players/{id}/delete` 删除冒名/错误报名（级联关系与选票）；共享邀请码无法防刷，靠截止前公示名单 + 运营删除兜底（写入风险表） |
-| 候选资格 | `POST /api/ops/season/candidates/{id}/exclude` 可将候选人移出选票（退选/拒绝当选），仅投票开始前 |
+| 候选资格 | 候选人 = 报名者中 `willing_captain=1` 者（报名表勾「愿意当话事人」，默认不勾）；`POST /api/ops/season/candidates/{id}/exclude` 可将候选人移出选票（退选/拒绝当选），仅投票开始前 |
 | 投票唯一与上限 | `UNIQUE(season_id, round_no, voter_id, candidate_id)`；事务内锁 voter 行后统计本人票数（≤4）；仅报名者可投；单轮（round_no=1） |
 | 选人鉴权 | 服务端校验：`status=='running'`、`pick_no`/`version` 匹配、`actor` = 当前手话事人（本人操作始终优先、有效）或该队**有效代管**（`period_proxies.revoked_at IS NULL`、`period_id`=本期、且代管人 = 该队 `draft_picks` 首个 `picked` 的球员；例外：该队尚无 `picked` 时运营可指定非话事人且本期未被任何队选中的已报名者，审计标 `proxy_no_pick`，该授权持续有效至撤销/改授）；**actor != player_id**（不可自选）；非当前话事人 403；运营可随时撤销代管；代管人被登记 `less_one` 或被 `substitute` 换下时自动撤销代管（写审计） |
 | 倒计时/超时 | 全部用服务端 `clock.now_ms()`；客户端时间只用于展示；请求以服务器收到时刻判定；`void_at` 确定性推进防「不刷新就不超时」 |
@@ -569,7 +569,7 @@ else:                                                       # 无边界并列 �
 ## 8. 测试计划
 - **单元测试（`tests/test_scoring.py`）**：SP half-up（4850→49、4849→48、5000→50、0）；蛇形顺序与种子；超时让位（`skip_on_timeout`：与后面最近不同话事人 swap；末手自动归；每人仍 4 手）；`成对` 判定（同一话事人同一期选中一对宿敌/羁绊即触发，不论是否相邻；3 人两两成对各计一次；超时未选不计）；混填/单向/羁绊解析；BT 期望（同半决赛=1、不同半区=概率积、同队=0、完全并列、精确分数）；20 称号逐条事件映射与归属（含临阵脱逃：弃权/退出/拒递补 → −7、event_key 幂等）（含没赢过？：4 位宝可梦 SP 之和 vs 四队平均 + 5；恰好等于平均 + 5 不触发；0 分也入流水；世纪特么大和解：末手仅剩 1 张为自己的宿敌 → 0 分、不记懦夫；有其他可选时选宿敌仍记懦夫）；投票边界并列裁决（成立恩怨对数→成立羁绊对数→抽签；0 票并列同样适用）；候补与递补（ranking 候补顺位；withdraw → 下一候补 `substitute` 且 seed 按 MMR 重排；decline 顺延；候补用尽 → `ended_early`；临阵脱逃 −7 且 event_key 幂等）。
 - **选人状态机（`tests/test_draft.py`，注入 `app.clock`、`app.rng`）**：正常 16 手；60s 内点卡；宽限内（`void_at − 1ms`）仍可点；超时让位（4 号第 4 手超时 → 第 4 手改 3 号、4 号挪到第 6 手；末手超时自动归；连环让位；每人仍 4 手、16 人全选走）；重复/并发点卡只生效一次；非当前话事人 403；版本过期 409 `stale_version`；`GET /api/draft` 未到 `void_at` 时只读不写库（断言 `draft_state.updated_at` 不变）；`ended_early` 后所有写接口 409。
-- **集成测试（`tests/test_season.py` / `test_ops.py`，沿用 `TestClient` + 临时 SQLite + 可选 `TEST_POSTGRES_URL` 随机 schema）**：报名校验/修改/锁定；登录（正确/错密码/限速/改密后旧密码失效）；公示更正/惰性锁定；分数异议（mock 视觉模型：一致→驳回、不符→pending_confirm、运营确认后才改 MMR、低置信/昵称不符→转人工、被异议者申诉→appealed、非公示期 409、超限 429、非法图片 400；公示期举报：非公示期 409、举报自己 400、同目标同日只受理第一条、被举报者说明一次（再提 409）、运营 uphold→correct_mmr 改 MMR / anonymize、dismiss→驳回、extend-score-lock 顺延）；投票全流程（<4 人 409、边界并列按 恩怨数/羁绊数/抽签 裁决且结果可复核、0 票并列同样适用、候选 exclude）；候补递补（withdraw 后 `elected_via='substitute'`、当期已开始不重排、decline 顺延、候补用尽 `ended_early`）；发车/上车/排队/关车门/重新开门/清车/开始选人（4/4、2/4，epoch 递增）；配对公示与决赛自动回填；比赛结果录入；结算幂等与前置校验（pending 409；重复 settle 200 返回快照；已 settled 后改结果/改名单 409）；once_mixed 归榜（读取时按是否话事人）；代管校验（非最早被选宝可梦 403）；排行榜/恩怨板接口不泄露私密字段与单向关系；运营鉴权（未登录 401/403）；荣誉与传播（FR-13）：仅录入半决赛 A 可出暂定战报且正式流水无新增、连赢两局增量 +4/+8（合计 +12，重复确认仍 +12）、并列共享与跳位、匿名化后图片数据无好友代码/单向关系、伯乐跨期去重。
+- **集成测试（`tests/test_season.py` / `test_ops.py`，沿用 `TestClient` + 临时 SQLite + 可选 `TEST_POSTGRES_URL` 随机 schema）**：报名校验/修改/锁定；登录（正确/错密码/限速/改密后旧密码失效）；公示更正/惰性锁定；分数异议（mock 视觉模型：一致→驳回、不符→pending_confirm、运营确认后才改 MMR、低置信/昵称不符→转人工、被异议者申诉→appealed、非公示期 409、超限 429、非法图片 400；公示期举报：非公示期 409、举报自己 400、同目标同日只受理第一条、被举报者说明一次（再提 409）、运营 uphold→correct_mmr 改 MMR / anonymize、dismiss→驳回、extend-score-lock 顺延）；投票全流程（<4 人 409、只有勾了「愿意当话事人」者进候选池、未勾者不会被选、有效候选 <4 → 409、边界并列按 恩怨数/羁绊数/抽签 裁决且结果可复核、0 票并列同样适用、候选 exclude）；候补递补（withdraw 后 `elected_via='substitute'`、当期已开始不重排、decline 顺延、候补用尽 `ended_early`）；发车/上车/排队/关车门/重新开门/清车/开始选人（4/4、2/4，epoch 递增）；配对公示与决赛自动回填；比赛结果录入；结算幂等与前置校验（pending 409；重复 settle 200 返回快照；已 settled 后改结果/改名单 409）；once_mixed 归榜（读取时按是否话事人）；代管校验（非最早被选宝可梦 403）；排行榜/恩怨板接口不泄露私密字段与单向关系；运营鉴权（未登录 401/403）；荣誉与传播（FR-13）：仅录入半决赛 A 可出暂定战报且正式流水无新增、连赢两局增量 +4/+8（合计 +12，重复确认仍 +12）、并列共享与跳位、匿名化后图片数据无好友代码/单向关系、伯乐跨期去重。
 - **并发测试**：沿用 `ThreadPoolExecutor` 模式——同时 4 人发车、同时点第 4 个关车门、两人同时点同一手、同一选民并发改票、重复确认结算。
 - **前端**：`npm test --prefix frontend` 保留（删除 draft-solver 测试后新增纯函数测试，如倒计时展示计算）；浏览器手工清单：微信内置浏览器（iOS/Android）走查 TC-25 全流程、后台切回、弱网重试、深色模式。
 - **旧代码**：v0.2 原型已删除；新站按本方案从零新建。

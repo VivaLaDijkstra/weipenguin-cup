@@ -13,7 +13,7 @@
 | [`docs/title-sim.md`](docs/title-sim.md) | 称号系统数值模拟报告 |
 | [`docs/honors.md`](docs/honors.md) | 荣誉与传播系统提案（评审稿） |
 | [`docs/announcement.md`](docs/announcement.md) | 群公告 / 宣传稿草稿 |
-| [`sim/`](sim/) | 数值模拟脚本（`titlesim.py`、`hacks.py`）与结果 JSON；复现命令见 `docs/title-sim.md` §8 |
+| [`sim/`](sim/) | 数值模拟脚本（`titlesim.py`、`hacks.py`、`eventsim.py`）与结果 JSON；复现命令见 `docs/title-sim.md` §8 |
 
 ## 状态
 

@@ -1,0 +1,21 @@
+{
+  "seasons": 4000,
+  "seed": 20261218,
+  "threshold_sp": 10,
+  "v_fenyou": 7,
+  "close_gap_sp": 5,
+  "v_qigu": 1,
+  "captain_mean": 29.94,
+  "captain_sd": 25.43,
+  "pokemon_mean": 25.23,
+  "pokemon_sd": 30.75,
+  "mean_diff": 4.7,
+  "top1_captain_pct": 20.1,
+  "top3_captain_pct": 20.2,
+  "top5_captain_pct": 21.9,
+  "top10_captain_pct": 23.8,
+  "captain_median_rank": 9.0,
+  "freq_fenyou_per_pokemon_season": 0.993,
+  "freq_qigu_per_pokemon_season": 0.527,
+  "season_with_any_new_pct": 99.8
+}

@@ -487,7 +487,7 @@ export async function renderScoreboard(view, ctx) {
         card(
           "参与公示期反馈",
           notice("公示期内，登录报名账号后可提交分数异议或举报。", "info"),
-          el("p", { class: "actions-row" }, link("/login", "去登录")),
+          el("p", { class: "actions-row" }, link("/login?next=/scoreboard", "去登录")),
         ),
       );
     } else if (loggedIn && payload.score_public === true && payload.new_feedback_open !== true) {

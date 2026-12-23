@@ -338,7 +338,7 @@ export async function renderVote(view, ctx) {
         card(
           null,
           notice("仅报名者可投票；游客可围观实时票数。", "info"),
-          el("p", null, link("/login", "登录后投票")),
+          el("p", null, link("/login?next=/vote", "登录后投票")),
         ),
       );
     } else {

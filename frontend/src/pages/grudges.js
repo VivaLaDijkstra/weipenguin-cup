@@ -58,6 +58,13 @@ export async function renderGrudges(view, ctx) {
   const summaryHost = el("div");
   const grudgesHost = el("div");
   const bondsHost = el("div");
+  const footerActions = el(
+    "p",
+    { class: "actions-row" },
+    link("/standings", "查看排行榜 →", { class: "btn btn-ghost" }),
+    link("/honors", "查看荣誉与名人堂 →", { class: "btn btn-ghost" }),
+    link("/bracket", "查看分组与对阵 →", { class: "btn btn-ghost" }),
+  );
   const footnote = el("p", { class: "footnote" });
   const pollHost = el("div", { class: "poll-status", "aria-live": "polite" });
   view.replaceChildren(
@@ -65,6 +72,7 @@ export async function renderGrudges(view, ctx) {
     summaryHost,
     grudgesHost,
     bondsHost,
+    footerActions,
     footnote,
     pollHost,
   );

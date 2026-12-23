@@ -37,6 +37,27 @@ export async function renderHome(view, ctx) {
     return;
   }
 
+  let scoreSubEl = null;
+
+  function scoreSubText(payload) {
+    const season = payload.season || null;
+    const status = season ? season.status : null;
+    if (status === "signup") return "报名截止后开启（公示 24 小时）";
+    if (status === "score_public") {
+      const remaining = formatRemaining(payload.score_lock_remaining_ms);
+      return `公示中 · 截止 ${formatDateTimeOr(season.score_lock_at)}${remaining ? ` · 剩余 ${remaining}` : ""}`;
+    }
+    if (status === "score_locked") return "分数已锁定 · 查看公示名单";
+    if (status === "ended_early") return "赛季提前结束";
+    return "查看公示名单";
+  }
+
+  function homeKey(payload) {
+    if (!payload || typeof payload !== "object") return JSON.stringify(payload);
+    const { score_lock_remaining_ms: _volatile, ...rest } = payload;
+    return JSON.stringify(rest);
+  }
+
   function paintHome(data) {
     const season = data.season || null;
     const status = season ? season.status : null;
@@ -157,21 +178,15 @@ export async function renderHome(view, ctx) {
       );
     }
 
-    // 公示入口
-    let scoreSub;
-    if (status === "signup") scoreSub = "报名截止后开启（公示 24 小时）";
-    else if (status === "score_public") {
-      const remaining = formatRemaining(data.score_lock_remaining_ms);
-      scoreSub = `公示中 · 截止 ${formatDateTimeOr(season.score_lock_at)}${remaining ? ` · 剩余 ${remaining}` : ""}`;
-    } else if (status === "score_locked") scoreSub = "分数已锁定 · 查看公示名单";
-    else if (status === "ended_early") scoreSub = "赛季提前结束";
-    else scoreSub = "查看公示名单";
+    // 公示入口（倒计时文案随轮询原位更新，不整页重绘）
+    const scoreSubNode = el("span", null, scoreSubText(data));
+    scoreSubEl = scoreSubNode;
     quickGrid.append(
       el(
         "a",
         { class: "quick-link", href: "/scoreboard" },
         el("strong", null, "分数公示与异议"),
-        el("span", null, scoreSub),
+        scoreSubNode,
       ),
     );
 
@@ -392,7 +407,7 @@ export async function renderHome(view, ctx) {
   let stopped = false;
   let timer = null;
   let inFlight = false;
-  let lastKey = JSON.stringify(data);
+  let lastKey = homeKey(data);
   function schedule() {
     if (stopped || typeof document === "undefined" || document.hidden) return;
     if (timer !== null) clearTimeout(timer);
@@ -406,10 +421,18 @@ export async function renderHome(view, ctx) {
     inFlight = true;
     try {
       const fresh = await api.get("/api/home");
-      const key = JSON.stringify(fresh);
+      const key = homeKey(fresh);
       if (!stopped && key !== lastKey) {
         lastKey = key;
         paintHome(fresh);
+      } else if (
+        !stopped &&
+        scoreSubEl &&
+        typeof document !== "undefined" &&
+        typeof document.contains === "function" &&
+        document.contains(scoreSubEl)
+      ) {
+        scoreSubEl.textContent = scoreSubText(fresh);
       }
     } catch (_err) {
       /* 下一轮重试 */

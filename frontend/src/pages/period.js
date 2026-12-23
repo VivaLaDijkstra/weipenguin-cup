@@ -189,7 +189,7 @@ export async function renderPeriod(view, ctx) {
     } else {
       wrap.append(
         notice("你当前是游客（只读）。登录后可参与发车 / 上车。", "info"),
-        el("p", { class: "actions-row" }, link("/login", "登录后参与")),
+        el("p", { class: "actions-row" }, link("/login?next=/period", "登录后参与")),
       );
     }
 
@@ -424,7 +424,7 @@ export async function renderPeriod(view, ctx) {
       } else {
         wrap.append(
           notice("登录后可参与发车 / 上车；话事人可操作关车门、重新开门、清车与开始选人。", "info"),
-          el("p", { class: "actions-row" }, link("/login", "登录后参与", { class: "btn btn-primary" })),
+          el("p", { class: "actions-row" }, link("/login?next=/period", "登录后参与", { class: "btn btn-primary" })),
         );
       }
       actionsHost.append(wrap);

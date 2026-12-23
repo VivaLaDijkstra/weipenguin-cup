@@ -11,6 +11,7 @@ export const REPORT_POLL_MS = 5000;
 export const REPORT_LINKS = Object.freeze([
   { href: "/bracket", label: "返回分组与对阵" },
   { href: "/standings", label: "查看排行榜" },
+  { href: "/honors", label: "查看荣誉与名人堂" },
 ]);
 
 /** 解析 `/report/:match_id` 的 rest 段：仅接受正整数。 */

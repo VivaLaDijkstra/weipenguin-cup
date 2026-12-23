@@ -23,6 +23,7 @@ import {
   currentTeam,
   draftFingerprint,
   draftPollIntervalMs,
+  draftStatusLabel,
   formatTurnProgress,
   hintInfo,
   pickErrorInfo,

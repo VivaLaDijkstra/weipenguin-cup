@@ -116,6 +116,13 @@ export async function renderStandings(view, ctx) {
   const feedbackHost = el("div");
   const summaryHost = el("div");
   const rowsHost = el("div");
+  const footerActions = el(
+    "p",
+    { class: "actions-row" },
+    link("/honors", "查看荣誉与名人堂 →", { class: "btn btn-ghost" }),
+    link("/grudges", "查看恩怨板 →", { class: "btn btn-ghost" }),
+    link("/bracket", "查看分组与对阵 →", { class: "btn btn-ghost" }),
+  );
   const footnote = el("p", { class: "footnote" });
   const pollHost = el("div", { class: "poll-status", "aria-live": "polite" });
   view.replaceChildren(
@@ -124,6 +131,7 @@ export async function renderStandings(view, ctx) {
     feedbackHost,
     summaryHost,
     rowsHost,
+    footerActions,
     footnote,
     pollHost,
   );

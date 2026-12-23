@@ -14,10 +14,30 @@ import {
 } from "../components.js";
 import { validateLoginForm } from "../validation.js";
 
+/** 登录后的安全站内回跳地址（仅同源绝对路径；不接受 // 或 /login 自身）。 */
+export function loginNextTarget(search) {
+  const raw = String(search || "");
+  const query = raw.startsWith("?") ? raw.slice(1) : raw;
+  let next = "";
+  try {
+    next = new URLSearchParams(query).get("next") || "";
+  } catch (_err) {
+    next = "";
+  }
+  next = next.trim();
+  if (!next.startsWith("/") || next.startsWith("//") || next.startsWith("/login")) {
+    return "/me";
+  }
+  return next.split("#")[0];
+}
+
 export function renderLogin(view, ctx) {
+  const nextTarget = loginNextTarget(
+    typeof window !== "undefined" && window.location ? window.location.search : "",
+  );
   if (ctx.session.player) {
     ctx.flash("你已登录。", "info");
-    ctx.navigate("/me", { replace: true });
+    ctx.navigate(nextTarget, { replace: true });
     return;
   }
 
@@ -79,7 +99,7 @@ export function renderLogin(view, ctx) {
       await api.post("/api/login", check.payload);
       await ctx.refreshSession().catch(() => {});
       ctx.flash("登录成功。", "ok");
-      ctx.navigate("/me", { replace: true });
+      ctx.navigate(nextTarget, { replace: true });
       return;
     } catch (err) {
       msg.show(errorMessage(err), "error");

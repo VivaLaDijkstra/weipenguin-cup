@@ -219,7 +219,7 @@ test("parseMatchId 只接受正整数，reportHref 生成战报链接", () => {
   assert.equal(REPORT_POLL_MS, 5000);
   assert.deepEqual(
     REPORT_LINKS.map((item) => item.href),
-    ["/bracket", "/standings"],
+    ["/bracket", "/standings", "/honors"],
   );
 });
 

@@ -1165,3 +1165,71 @@ def test_honors_history_ignores_future_null_period_ledger_rows(
     assert after["history"][0] == baseline["history"][0]
     assert _get_honors(app_client, "period=1")["honors"] == baseline["honors"]
     assert [p["player_id"] for p in _honor(after, "leader_goose")["players"]] == [c0]
+
+
+def test_standings_rows_carry_current_honor_markers(
+    app_client, fixed_clock, db_path
+):
+    """Leaderboard row ``honors`` mirrors formal honors (not provisional)."""
+    scene = seed_scene(
+        periods_total=2,
+        finalize=True,
+        relation_specs=[(("c", 0), ("p", 0), "grudge")],
+    )
+    sid, pid = scene["season_id"], scene["period_id"]
+
+    # No settled period yet: rows exist (formal draft ledger) but no markers.
+    before = app_client.get("/api/standings").json()
+    assert before["rows"]
+    assert all(row["honors"] == [] for row in before["rows"])
+
+    ops_login(app_client)
+    semi_a = scene["matches"][("semi", 1)]
+    semi_b = scene["matches"][("semi", 2)]
+    rows_by_id = {int(m["id"]): m for m in scene["match_rows"]}
+    post_result(app_client, semi_a, rows_by_id[semi_a]["team_a"])
+    post_result(app_client, semi_b, rows_by_id[semi_b]["team_a"])
+    final_row = rows(
+        "SELECT * FROM period_matches WHERE period_id = :pid AND stage = 'final'",
+        {"pid": pid},
+    )[0]
+    post_result(app_client, int(final_row["id"]), int(final_row["team_a"]))
+
+    # Provisional current period on standings still carries no provisional honors.
+    provisional = app_client.get("/api/standings").json()
+    assert provisional["status"] == "provisional"
+    assert all(row["honors"] == [] for row in provisional["rows"])
+
+    settle(app_client, pid, confirm=True)
+    honors_payload = _get_honors(app_client)
+    expected: dict[int, set[str]] = {}
+    for honor in honors_payload["honors"]:
+        if honor["vacant"]:
+            continue
+        for player in honor["players"]:
+            expected.setdefault(int(player["player_id"]), set()).add(honor["name"])
+    assert expected
+
+    for query in ("", "?period=1"):
+        body = app_client.get("/api/standings" + query).json()
+        assert body["status"] == "official"
+        by_pid = {int(row["player_id"]): row for row in body["rows"]}
+        for row in body["rows"]:
+            pid_ = int(row["player_id"])
+            want = expected.get(pid_, set())
+            got = row["honors"]
+            assert {item["name"] for item in got} == want
+            assert len(got) == len({item["code"] for item in got})
+            for item in got:
+                assert set(item) == {"code", "name"}
+        # Leader gets at least 领头鹅.
+        assert "领头鹅" in {i["name"] for i in by_pid[int(scene["captains"][0])]["honors"]} or any(
+            "领头鹅" in {i["name"] for i in row["honors"]} for row in body["rows"]
+        )
+        _assert_no_private(body)
+
+    # Track filter keeps the same formal markers on each row.
+    filtered = app_client.get("/api/standings?track=captain").json()
+    for row in filtered["rows"]:
+        pid_ = int(row["player_id"])
+        assert {i["name"] for i in row["honors"]} == expected.get(pid_, set())

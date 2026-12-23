@@ -204,11 +204,13 @@ export async function renderReport(view, ctx) {
       if (side.members.length) {
         const members = el("div", { class: "report-members" });
         for (const member of side.members) {
+          const mine = member.player_id !== null && member.player_id === myId;
           members.append(
             el(
               "span",
               { class: `badge ${member.isCaptain ? "badge-strong" : "badge-muted"}` },
               member.isCaptain ? `${member.nickname}（话事人）` : member.nickname,
+              mine ? " · 我" : "",
             ),
           );
         }

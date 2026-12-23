@@ -387,3 +387,87 @@ def mixed_parties(relation: Any) -> tuple[Any, Any] | None:
     if a_fill == "ally" and b_fill == "rival":
         return player_b, player_a
     return None
+
+
+# ---------------------------------------------------------------------------
+# Grudge board (FR-10; established relations + encounters aggregation)
+# ---------------------------------------------------------------------------
+
+
+def build_grudge_board(
+    relations: Iterable[Any] | None,
+    encounters: Iterable[Any] | None,
+    settled_periods: int = 0,
+) -> dict[str, Any]:
+    """Build the public grudge board read model.
+
+    Only established ``season_relations`` rows (grudge/bond) are accepted;
+    one-way raw fills never reach this function.  Encounters are grouped by
+    ``relation_id`` and exposed per grudge with latest period/winner plus
+    total count; bonds carry no encounter fields.
+    """
+    enc_by_relation: dict[int, list[dict[str, Any]]] = {}
+    for row in encounters or ():
+        rid = _get(row, "relation_id")
+        if rid is None:
+            continue
+        enc_by_relation.setdefault(int(rid), []).append(
+            {
+                "period_no": int(_get(row, "period_no")),
+                "match_id": int(_get(row, "match_id")),
+                "winner_player_id": int(_get(row, "winner_player_id")),
+                "winner_nickname": _get(row, "winner_nickname"),
+                "loser_player_id": int(_get(row, "loser_player_id")),
+            }
+        )
+
+    settled = max(int(settled_periods or 0), 0)
+    grudges: list[dict[str, Any]] = []
+    bonds: list[dict[str, Any]] = []
+    for rel in relations or ():
+        kind = _get(rel, "kind")
+        relation_id = int(_get(rel, "id"))
+        base: dict[str, Any] = {
+            "relation_id": relation_id,
+            "player_a": {
+                "player_id": int(_get(rel, "player_a")),
+                "nickname": _get(rel, "player_a_nickname"),
+            },
+            "player_b": {
+                "player_id": int(_get(rel, "player_b")),
+                "nickname": _get(rel, "player_b_nickname"),
+            },
+            "origin": _get(rel, "origin"),
+            "a_fill": _get(rel, "a_fill"),
+            "b_fill": _get(rel, "b_fill"),
+        }
+        if kind == "bond":
+            bonds.append(base)
+            continue
+        if kind != "grudge":
+            continue
+        rows = sorted(
+            enc_by_relation.get(relation_id, []),
+            key=lambda e: (e["period_no"], e["match_id"]),
+        )
+        periods_met = len({e["period_no"] for e in rows})
+        last = rows[-1] if rows else None
+        base.update(
+            {
+                "met": bool(rows),
+                "encounter_count": len(rows),
+                "periods_met": periods_met,
+                "waiting_periods": 0 if rows else settled,
+                "last_period_no": last["period_no"] if last else None,
+                "last_winner_player_id": last["winner_player_id"] if last else None,
+                "last_winner_nickname": last["winner_nickname"] if last else None,
+                "encounters": rows,
+            }
+        )
+        grudges.append(base)
+
+    return {
+        "settled_periods": settled,
+        "grudges": grudges,
+        "bonds": bonds,
+    }

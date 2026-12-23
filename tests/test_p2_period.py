@@ -2166,3 +2166,22 @@ def test_depart_last_action_uses_triggering_reclick_time_and_actor(
     assert last["captain_id"] == c1
     assert last["at"] == expected_at
     assert sorted(last["captain_ids"]) == sorted([c1, c2, c3, c4])
+
+
+def test_depart_last_action_does_not_drift_after_many_boarding_clicks(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    s5 = setup["subs"][0]
+    _post(app_client, s5, "/api/period/depart")
+    _post(app_client, s5, "/api/period/undepart")
+    _depart(app_client, [c1, c2, c3, c4])
+    for _ in range(6):
+        fixed_clock.advance(2500)
+        for cid in (c1, c2, c3, c4):
+            body = _post(app_client, cid, "/api/period/depart")
+            assert body["changed"] is False
+            assert body["action_counts"]["depart"] == 4
+            assert body["last_action"]["count"] == 4
+            assert s5 not in body["last_action"]["captain_ids"]

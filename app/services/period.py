@@ -858,7 +858,7 @@ def _completed_action_audit(
             "SELECT actor_id, payload, created_at FROM audit_logs "
             " WHERE actor_type = 'player' AND action = :action "
             "   AND target_type = 'period' AND target_id = :pid "
-            " ORDER BY id DESC LIMIT 20"
+            " ORDER BY id DESC"
         ),
         {"action": f"period.{action}", "pid": int(period_id)},
     ).mappings().all()

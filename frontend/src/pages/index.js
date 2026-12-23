@@ -9,6 +9,9 @@ import { renderVote } from "./vote.js";
 import { renderPeriod } from "./period.js";
 import { renderDraft } from "./draft.js";
 import { renderBracket } from "./bracket.js";
+import { renderStandings } from "./standings.js";
+import { renderGrudges } from "./grudges.js";
+import { renderReport } from "./report.js";
 
 export const PAGES = {
   home: renderHome,
@@ -20,4 +23,7 @@ export const PAGES = {
   period: renderPeriod,
   draft: renderDraft,
   bracket: renderBracket,
+  standings: renderStandings,
+  grudges: renderGrudges,
+  report: renderReport,
 };

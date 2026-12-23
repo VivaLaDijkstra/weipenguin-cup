@@ -1347,3 +1347,436 @@ input[type="file"] {
     grid-column: 1 / -1;
   }
 }
+
+/* ---------- P4: standings / grudges / report ---------- */
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  align-items: flex-end;
+}
+
+.filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 170px;
+  min-width: 0;
+}
+
+.filter-group .field-label {
+  margin-bottom: 0;
+}
+
+.filter-group select {
+  min-width: 0;
+}
+
+.standings-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: grid;
+  gap: 8px;
+}
+
+.standings-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 10px 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+.standings-row.is-mine {
+  border-color: #355c42;
+  background: #14241a;
+}
+
+.standings-rank {
+  flex: none;
+  min-width: 44px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #1b2433;
+  color: var(--accent);
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.standings-row:nth-child(1) .standings-rank {
+  background: #3a3116;
+  color: #ffe08a;
+}
+
+.standings-row:nth-child(2) .standings-rank {
+  background: #26303f;
+  color: #dbe5f5;
+}
+
+.standings-row:nth-child(3) .standings-rank {
+  background: #33261a;
+  color: #f3c9a5;
+}
+
+.standings-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.standings-name-line,
+.standings-scores,
+.standings-titles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.standings-name {
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.standings-track.track-active {
+  background: #1d3357;
+  color: #cfe2ff;
+  box-shadow: 0 0 0 1px rgba(91, 156, 255, 0.45);
+}
+
+.standings-rank-score {
+  margin: 0;
+}
+
+.title-chip {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.title-chip.delta-pos {
+  background: #163225;
+  color: #b8f0cd;
+}
+
+.title-chip.delta-neg {
+  background: #3a1c20;
+  color: #ffd0d5;
+}
+
+.title-chip.delta-zero {
+  background: #1a1f29;
+  color: #a9b6c9;
+}
+
+.delta-pos {
+  color: var(--ok);
+}
+
+.delta-neg {
+  color: var(--danger);
+}
+
+.delta-zero {
+  color: var(--muted);
+}
+
+.grudge-list,
+.grudge-bond-list {
+  display: grid;
+  gap: 10px;
+  margin: 8px 0 0;
+}
+
+.grudge-bond-list {
+  list-style: none;
+  padding: 0;
+}
+
+.grudge-item,
+.grudge-bond {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+.grudge-bond {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.grudge-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.grudge-pair {
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.grudge-status-line {
+  margin: 0;
+}
+
+.grudge-status-badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.grudge-encounters {
+  margin-top: 2px;
+}
+
+.grudge-encounter-list {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 0;
+  display: grid;
+  gap: 6px;
+}
+
+.grudge-encounter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.grudge-encounter:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.grudge-encounter-text {
+  font-size: 0.92rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.grudge-encounter a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.bracket-match-report {
+  margin: 2px 0 0;
+}
+
+.bracket-match-report a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.report-headline {
+  margin: 6px 0;
+  font-weight: 700;
+  font-size: 1.02rem;
+  color: #dbe5f5;
+  overflow-wrap: anywhere;
+}
+
+.report-sides {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.report-side {
+  min-width: 0;
+  padding: 10px 12px;
+  background: #121822;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
+.report-side.winner {
+  border-color: #2f6b4a;
+  background: #16271f;
+}
+
+.report-side.forfeit-loser {
+  opacity: 0.9;
+}
+
+.report-side-tag {
+  flex: none;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+
+.report-side-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.report-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 4px;
+}
+
+.report-members .badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.report-score {
+  margin: 8px 0 0;
+  font-weight: 700;
+  font-size: 1.05rem;
+  color: #dbe5f5;
+}
+
+.report-winner-line {
+  margin: 4px 0 0;
+  font-weight: 600;
+  color: #b8f0cd;
+  overflow-wrap: anywhere;
+}
+
+.report-title-summary {
+  margin: 4px 0 8px;
+}
+
+.report-event-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: grid;
+  gap: 8px;
+}
+
+.report-event {
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.report-event:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.report-event-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.report-event-player {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.report-event .meta {
+  margin: 4px 0 0;
+}
+
+.rank-change-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: grid;
+  gap: 8px;
+}
+
+.rank-change {
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
+.rank-change.is-mine {
+  border-color: #355c42;
+  background: #14241a;
+}
+
+.rank-change-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.rank-change-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rank-change-delta {
+  margin-left: auto;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.rank-change .meta {
+  margin: 4px 0 0;
+}
+
+.report-next-sides {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.report-next-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.report-next-side .badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+@media (min-width: 640px) {
+  .report-sides {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

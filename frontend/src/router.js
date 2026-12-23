@@ -15,9 +15,9 @@ export const ROUTES = {
   "/period": { title: "本期出勤", page: "period" },
   "/draft": { title: "选人页", page: "draft" },
   "/bracket": { title: "分组与对阵", page: "bracket" },
-  "/standings": { title: "排行榜" },
-  "/report": { title: "单局战报", prefix: true },
-  "/grudges": { title: "恩怨板" },
+  "/standings": { title: "排行榜", page: "standings" },
+  "/report": { title: "单局战报", prefix: true, page: "report" },
+  "/grudges": { title: "恩怨板", page: "grudges" },
   "/honors": { title: "荣誉与名人堂" },
   "/ops": { title: "运营台", prefix: true },
 };

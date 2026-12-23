@@ -12,8 +12,19 @@ import {
 } from "../format.js";
 import { periodStatusLabel } from "../period-utils.js";
 
-// 待办里只展示已上线的玩家侧页面入口，避免指向尚未完成的模块（P4+）。
-const LIVE_TODO_HREFS = new Set(["/signup", "/login", "/me", "/scoreboard", "/vote", "/period", "/draft", "/bracket"]);
+// 待办里只展示已上线的玩家侧页面入口，避免指向尚未完成的模块（P5+）。
+const LIVE_TODO_HREFS = new Set([
+  "/signup",
+  "/login",
+  "/me",
+  "/scoreboard",
+  "/vote",
+  "/period",
+  "/draft",
+  "/bracket",
+  "/standings",
+  "/grudges",
+]);
 
 export async function renderHome(view, ctx) {
   view.replaceChildren(loadingView("加载赛事大厅…"));
@@ -253,6 +264,36 @@ export async function renderHome(view, ctx) {
         { class: "quick-link", href: "/bracket" },
         el("strong", null, "分组与对阵"),
         el("span", null, bracketSub),
+      ),
+    );
+
+    // 排行榜入口（未结算也可进入查看空态/暂定榜）
+    let standingsSub;
+    if (status === "ended_early" || status === "finished") {
+      standingsSub = "赛季已结束 · 查看最终排行榜";
+    } else if (period && period.status === "settled") {
+      standingsSub = "正式榜 · 总榜与称号明细";
+    } else if (period && period.status === "drafted") {
+      standingsSub = "暂定榜 · 含本期未结算临时增量";
+    } else {
+      standingsSub = "总榜（话事人 + 宝可梦 track）与称号明细";
+    }
+    quickGrid.append(
+      el(
+        "a",
+        { class: "quick-link", href: "/standings" },
+        el("strong", null, "排行榜"),
+        el("span", null, standingsSub),
+      ),
+    );
+
+    // 恩怨板入口（仅成立关系；单向不公开）
+    quickGrid.append(
+      el(
+        "a",
+        { class: "quick-link", href: "/grudges" },
+        el("strong", null, "恩怨板"),
+        el("span", null, "成立恩怨局交手状态与羁绊（单向不公开）"),
       ),
     );
 

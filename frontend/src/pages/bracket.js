@@ -17,6 +17,7 @@ import {
 } from "../components.js";
 import { formatDateTimeOr, formatPositions, seasonStatusLabel } from "../format.js";
 import { periodStatusLabel } from "../period-utils.js";
+import { reportHref } from "../report-utils.js";
 import {
   BRACKET_POLL_MS,
   bracketFingerprint,
@@ -423,6 +424,10 @@ export async function renderBracket(view, ctx) {
     }
     for (const line of matchDetailLines(match)) {
       node.append(el("p", { class: "meta" }, line));
+    }
+    const href = match ? reportHref(match.id) : "";
+    if (href) {
+      node.append(el("p", { class: "bracket-match-report" }, link(href, "查看单局战报 →")));
     }
     return node;
   }

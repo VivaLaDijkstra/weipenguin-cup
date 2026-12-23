@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { NAV_ITEMS, ROUTES } from "./router.js";
+import { NAV_ITEMS, ROUTES, matchRoute } from "./router.js";
 import { PAGES } from "./pages/index.js";
 
 test("顶部导航包含首页 / 报名 / 公示 / 投票 / 本期 / 选人 / 对阵 / 我的", () => {
@@ -41,8 +41,26 @@ test("P3 路由 /bracket 注册了页面渲染器", () => {
   assert.equal(typeof PAGES.bracket, "function", "/bracket 的页面渲染器未实现");
 });
 
-test("未实现的 P4+ 路由仍保留标题且不会误指向已实现页面", () => {
-  for (const path of ["/standings", "/grudges", "/honors", "/ops", "/report"]) {
+test("P4 路由 /standings /grudges /report 注册了页面渲染器", () => {
+  assert.equal(ROUTES["/standings"].title, "排行榜");
+  assert.equal(ROUTES["/standings"].page, "standings");
+  assert.equal(typeof PAGES.standings, "function", "/standings 的页面渲染器未实现");
+  assert.equal(ROUTES["/grudges"].title, "恩怨板");
+  assert.equal(ROUTES["/grudges"].page, "grudges");
+  assert.equal(typeof PAGES.grudges, "function", "/grudges 的页面渲染器未实现");
+  assert.equal(ROUTES["/report"].title, "单局战报");
+  assert.equal(ROUTES["/report"].prefix, true);
+  assert.equal(ROUTES["/report"].page, "report");
+  assert.equal(typeof PAGES.report, "function", "/report 的页面渲染器未实现");
+
+  const matched = matchRoute("/report/42");
+  assert.equal(matched.pattern, "/report");
+  assert.equal(matched.params.rest, "42");
+  assert.equal(matched.route.page, "report");
+});
+
+test("未实现的 P5+ 路由仍保留标题且不会误指向已实现页面", () => {
+  for (const path of ["/honors", "/ops"]) {
     assert.ok(ROUTES[path], `缺少路由 ${path}`);
     assert.ok(!ROUTES[path].page, `${path} 不应绑定到已实现页面`);
   }

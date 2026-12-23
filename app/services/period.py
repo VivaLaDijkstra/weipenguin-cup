@@ -845,20 +845,25 @@ def _action_clickers(
     return [int(x) for x in rows]
 
 
-def _valid_clickers_from_audit(
+def _completed_action_audit(
     conn: Connection, period_id: int, action: str, epoch: int
-) -> list[int] | None:
-    """Return the valid clicker list recorded when ``action`` completed."""
+) -> dict[str, Any] | None:
+    """Return audit row info recorded when ``action`` completed.
+
+    Contains ``valid_clicker_ids`` (current seated valid clickers),
+    ``actor_id`` and ``created_at`` of the click that triggered the transition.
+    """
     rows = conn.execute(
         text(
-            "SELECT payload FROM audit_logs "
+            "SELECT actor_id, payload, created_at FROM audit_logs "
             " WHERE actor_type = 'player' AND action = :action "
             "   AND target_type = 'period' AND target_id = :pid "
             " ORDER BY id DESC LIMIT 20"
         ),
         {"action": f"period.{action}", "pid": int(period_id)},
-    ).scalars().all()
-    for raw in rows:
+    ).mappings().all()
+    for row in rows:
+        raw = row.get("payload")
         if not raw:
             continue
         try:
@@ -870,8 +875,15 @@ def _valid_clickers_from_audit(
         if payload.get("epoch") != int(epoch):
             continue
         ids = payload.get("valid_clicker_ids")
-        if isinstance(ids, list):
-            return [int(x) for x in ids]
+        if not isinstance(ids, list):
+            continue
+        if action == "depart" and payload.get("transitioned") is not True:
+            continue
+        return {
+            "valid_clicker_ids": [int(x) for x in ids],
+            "actor_id": row.get("actor_id"),
+            "created_at": row.get("created_at"),
+        }
     return None
 
 
@@ -992,20 +1004,27 @@ def _last_action_info(
     if row is None:
         return None
     action = str(row["action"])
-    recorded = _valid_clickers_from_audit(conn, int(period["id"]), action, previous)
-    clickers = (
-        recorded
-        if recorded is not None
-        else _action_clickers(conn, int(period["id"]), action, previous)
-    )
+    recorded = _completed_action_audit(conn, int(period["id"]), action, previous)
+    if recorded is not None:
+        clickers = recorded["valid_clicker_ids"]
+        actor_id = (
+            int(recorded["actor_id"])
+            if recorded["actor_id"] is not None
+            else int(row["captain_id"])
+        )
+        at = recorded["created_at"] or row["created_at"]
+    else:
+        clickers = _action_clickers(conn, int(period["id"]), action, previous)
+        actor_id = int(row["captain_id"])
+        at = row["created_at"]
     return {
         "action": action,
         "epoch": previous,
         "count": len(clickers),
         "required": ACTION_REQUIRED.get(action, 0),
-        "captain_id": int(row["captain_id"]),
+        "captain_id": actor_id,
         "captain_ids": clickers,
-        "at": row["created_at"],
+        "at": at,
         "status_after": period["status"],
     }
 
@@ -1817,6 +1836,7 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
 
     changed = False
     transitioned = False
+    transition_clickers: list[int] | None = None
 
     if status == "idle":
         # In idle a present captain must also have an action row in the current
@@ -1849,6 +1869,7 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
                 if int(getattr(updated, "rowcount", 0) or 0) == 0:
                     raise _error(409, "期次状态已变化，请刷新后重试", "state_conflict")
                 transitioned = True
+                transition_clickers = sorted(seat_ids_now)
                 changed = True
     else:
         # boarding: recalc seats on presence change; closed: presence only
@@ -1861,6 +1882,12 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
                 _recompute_seats(conn, period_id, season_id, now_db)
 
     fresh = _load_period_fresh(conn, period_id)
+    depart_extra: dict[str, Any] = {
+        "epoch": epoch,
+        "transitioned": transitioned,
+    }
+    if transition_clickers is not None:
+        depart_extra["valid_clicker_ids"] = transition_clickers
     _audit_period_action(
         conn,
         "depart",
@@ -1869,7 +1896,7 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
         now_db,
         changed=changed,
         status_after=fresh["status"],
-        extra={"epoch": epoch, "transitioned": transitioned},
+        extra=depart_extra,
     )
     return _write_response(conn, "depart", changed, pid, now)
 

@@ -2126,3 +2126,43 @@ def test_close_completed_action_reports_only_valid_clickers(
     assert s5 not in close_action["clicked_player_ids"]
     _login(app_client, s5)
     assert _get_state(app_client)["my_actions"]["close"] is False
+
+
+def test_depart_last_action_excludes_cancelled_substitute_click(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    s5 = setup["subs"][0]
+    _post(app_client, s5, "/api/period/depart")
+    _post(app_client, s5, "/api/period/undepart")
+    body = _depart(app_client, [c1, c2, c3, c4])
+    assert body["status"] == "boarding"
+    assert body["action_counts"]["depart"] == 4
+    last = body["last_action"]
+    assert last["action"] == "depart"
+    assert last["count"] == 4
+    assert last["captain_id"] == c4
+    assert sorted(last["captain_ids"]) == sorted([c1, c2, c3, c4])
+    assert s5 not in last["captain_ids"]
+
+
+def test_depart_last_action_uses_triggering_reclick_time_and_actor(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    _post(app_client, c1, "/api/period/depart")
+    _post(app_client, c1, "/api/period/undepart")
+    for cid in (c2, c3, c4):
+        _post(app_client, cid, "/api/period/depart")
+    fixed_clock.advance(3000)
+    expected_at = _iso(FIXED_NOW_MS + 3000)
+    body = _post(app_client, c1, "/api/period/depart")
+    assert body["status"] == "boarding"
+    assert body["action_counts"]["depart"] == 4
+    last = body["last_action"]
+    assert last["count"] == 4
+    assert last["captain_id"] == c1
+    assert last["at"] == expected_at
+    assert sorted(last["captain_ids"]) == sorted([c1, c2, c3, c4])

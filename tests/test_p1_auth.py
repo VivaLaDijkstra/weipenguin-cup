@@ -381,6 +381,88 @@ def test_signup_closed_registration_409(app_client, fixed_clock):
     assert reopened.status_code == 200
 
 
+def test_relation_changes_write_audit_logs(app_client, fixed_clock):
+    _create_season()
+    resp = _signup(app_client, allies=["阿明"], rivals=["阿强"])
+    assert resp.status_code == 200, resp.text
+    player_id = int(_scalar("SELECT id FROM players WHERE nickname = '测试玩家'"))
+    rows = _rows(
+        "SELECT actor_type, actor_id, target_type, target_id, payload "
+        "  FROM audit_logs WHERE action = 'player_relations_signup'"
+    )
+    assert len(rows) == 1
+    assert rows[0]["actor_type"] == "player"
+    assert rows[0]["actor_id"] == player_id
+    assert rows[0]["target_type"] == "player"
+    assert rows[0]["target_id"] == player_id
+    assert json.loads(rows[0]["payload"]) == {
+        "allies": ["阿明"],
+        "rivals": ["阿强"],
+    }
+
+    put = app_client.put("/api/me", json={"allies": [], "rivals": ["阿强", "阿伟"]})
+    assert put.status_code == 200, put.text
+    updates = _rows(
+        "SELECT actor_type, actor_id, target_type, target_id, payload "
+        "  FROM audit_logs WHERE action = 'player_relations_update'"
+    )
+    assert len(updates) == 1
+    assert updates[0]["actor_type"] == "player"
+    assert updates[0]["actor_id"] == player_id
+    assert updates[0]["target_type"] == "player"
+    assert updates[0]["target_id"] == player_id
+    assert json.loads(updates[0]["payload"]) == {
+        "allies": [],
+        "rivals": ["阿强", "阿伟"],
+    }
+
+    # Updating non-relation fields must not create a relation audit row.
+    assert app_client.put("/api/me", json={"mmr": 5001}).status_code == 200
+    assert len(_rows("SELECT id FROM audit_logs WHERE action = 'player_relations_update'")) == 1
+
+
+def test_deleted_or_anonymized_nickname_cannot_be_reused(app_client, fixed_clock):
+    _create_season()
+    assert _signup(app_client, nickname="被删选手").status_code == 200
+    assert _signup(app_client, nickname="被匿名选手").status_code == 200
+    with db.write_connect() as conn:
+        for nickname in ("被删选手", "被匿名选手"):
+            pid = conn.execute(
+                text("SELECT id FROM players WHERE nickname = :nickname"),
+                {"nickname": nickname},
+            ).scalar_one()
+            conn.execute(
+                text("DELETE FROM player_sessions WHERE player_id = :pid"),
+                {"pid": pid},
+            )
+            conn.execute(
+                text("DELETE FROM players WHERE id = :pid"), {"pid": pid}
+            )
+        conn.execute(
+            text(
+                "INSERT INTO audit_logs (actor_type, action, target_type, target_id, payload) "
+                "VALUES ('ops', 'ops.player_delete', 'player', 901, :payload)"
+            ),
+            {"payload": json.dumps({"old_nickname": "被删选手"}, ensure_ascii=False)},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO audit_logs (actor_type, action, target_type, target_id, payload) "
+                "VALUES ('ops', 'ops.player_anonymize', 'player', 902, :payload)"
+            ),
+            {"payload": json.dumps({"old_nickname": "被匿名选手", "new_nickname": "已退赛#902"}, ensure_ascii=False)},
+        )
+    for nickname in ("被删选手", "被匿名选手"):
+        resp = _signup(
+            app_client,
+            nickname=nickname,
+            headers={"x-forwarded-for": f"203.0.113.{len(nickname) + 20}"},
+        )
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["code"] == "state_conflict"
+    assert _scalar("SELECT COUNT(*) FROM players") == 0
+
+
 # ---------------------------------------------------------------------------
 # Invite gate
 # ---------------------------------------------------------------------------
@@ -1011,16 +1093,23 @@ def test_home_empty_schema_and_summary(app_client, fixed_clock, monkeypatch):
 def test_invite_me_and_signup_rate_limits(app_client, fixed_clock, monkeypatch):
     _create_season()
 
-    # /api/invite: per-IP limit; XFF uses the last (edge-appended) entry.
+    # /api/invite without INVITE_CODE: no gate, no rate-limit budget consumed.
     monkeypatch.setattr(pages, "INVITE_IP_LIMIT", 2)
     headers_a = {"x-forwarded-for": "203.0.113.60, 198.51.100.70"}
-    assert app_client.post("/api/invite", json={"invite": "x"}, headers=headers_a).status_code == 200
-    assert app_client.post("/api/invite", json={"invite": "x"}, headers=headers_a).status_code == 200
-    limited = app_client.post("/api/invite", json={"invite": "x"}, headers=headers_a)
+    for _ in range(3):
+        assert app_client.post("/api/invite", json={"invite": "x"}, headers=headers_a).status_code == 200
+
+    # /api/invite with gate: per-IP limit; XFF uses the last (edge-appended) entry.
+    monkeypatch.setenv("INVITE_CODE", "invite-123")
+    headers_b = {"x-forwarded-for": "203.0.113.60, 198.51.100.72"}
+    assert app_client.post("/api/invite", json={"invite": "invite-123"}, headers=headers_b).status_code == 200
+    assert app_client.post("/api/invite", json={"invite": "invite-123"}, headers=headers_b).status_code == 200
+    limited = app_client.post("/api/invite", json={"invite": "invite-123"}, headers=headers_b)
     assert limited.status_code == 429
     assert limited.json()["code"] == "rate_limited"
-    other_ip = {"x-forwarded-for": "10.0.0.1, 198.51.100.71"}
-    assert app_client.post("/api/invite", json={"invite": "x"}, headers=other_ip).status_code == 200
+    other_ip = {"x-forwarded-for": "10.0.0.1, 198.51.100.73"}
+    assert app_client.post("/api/invite", json={"invite": "invite-123"}, headers=other_ip).status_code == 200
+    monkeypatch.delenv("INVITE_CODE", raising=False)
 
     # /api/signup: failures only; limit trips after configured failure count.
     monkeypatch.setattr(pages, "SIGNUP_FAIL_IP_LIMIT", 2)

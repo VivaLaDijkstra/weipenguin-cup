@@ -45,7 +45,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app import clock, config, db, session
-from app.services import players, queries
+from app.services import audit, players, queries
 
 router = APIRouter(tags=["player-account"])
 
@@ -253,6 +253,12 @@ def post_invite(
     else:
         raise _error(400, "请求体必须是 JSON 对象", "validation_error")
 
+    expected = config.invite_code()
+    if not expected:
+        # No invite gate configured: success without setting a cookie or
+        # consuming the invite rate-limit budget.
+        return {"ok": True}
+
     now_ms = clock.now_ms()
     ip_hash = players.hash_ip(players.client_ip(request))
     with db.write_connect() as conn:
@@ -265,11 +271,6 @@ def post_invite(
             now_ms=now_ms,
         ):
             raise _error(429, "请求过于频繁，请稍后再试", "rate_limited")
-
-    expected = config.invite_code()
-    if not expected:
-        # No invite gate configured: success without setting a cookie.
-        return {"ok": True}
 
     raw = data.get("invite")
     if raw is None:
@@ -347,6 +348,8 @@ def post_signup(
                 ).first()
                 if duplicate is not None:
                     raise _error(409, "该昵称已被使用，请换一个", "state_conflict")
+                if players.nickname_was_deleted(conn, validated["nickname"]):
+                    raise _error(409, "该昵称已被使用，请换一个", "state_conflict")
                 player_id = int(
                     conn.execute(
                         text(
@@ -379,6 +382,19 @@ def post_signup(
                     allies=validated["allies"],
                     rivals=validated["rivals"],
                     now=now_db,
+                )
+                audit.write_audit(
+                    conn,
+                    "player",
+                    player_id,
+                    "player_relations_signup",
+                    "player",
+                    player_id,
+                    {
+                        "allies": validated["allies"],
+                        "rivals": validated["rivals"],
+                    },
+                    created_at=now_db,
                 )
                 token = session.issue_player_session(conn, player_id, now_ms=now_ms)
         except IntegrityError:
@@ -704,6 +720,19 @@ def put_me(
                     allies=relation_updates["allies"],
                     rivals=relation_updates["rivals"],
                     now=now_db,
+                )
+                audit.write_audit(
+                    conn,
+                    "player",
+                    int(player["id"]),
+                    "player_relations_update",
+                    "player",
+                    int(player["id"]),
+                    {
+                        "allies": relation_updates["allies"],
+                        "rivals": relation_updates["rivals"],
+                    },
+                    created_at=now_db,
                 )
             if token:
                 expires_at = int(player.get("session_expires_at") or 0)

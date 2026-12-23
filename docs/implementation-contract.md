@@ -59,6 +59,7 @@
 
 - 统一前缀 `/api/*`；`Cache-Control: private, no-store`。
 - 错误体 `{"detail": "中文提示", "code": "..."}`；状态码 `400` 校验、`401` 未登录/未报名、`403` 无权限、`409` 状态冲突/重复（`code`：`state_conflict` / `stale_version` / `voided` / `already_settled`）。
+  - 例外（按 dev-plan 接口表）：异议申诉 / 举报说明中「非本人」或重复/状态不允许的操作返回 `409 state_conflict`（而非 403），详情提示仍为中文。
 - 写接口幂等；重复调用返回当前状态或 409，不重复生效。
 - 健康检查 `GET /api/health` → `{"ok": true}`。
 

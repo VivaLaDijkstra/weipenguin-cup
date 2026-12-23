@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 from collections.abc import Iterable, Mapping
@@ -531,6 +532,36 @@ def replace_player_relations(
             {"player_id": int(player_id)},
         )
         _insert_relation_rows(conn, player_id, list(rivals), "rival", timestamp)
+
+
+DELETED_NICKNAME_AUDIT_ACTIONS = ("ops.player_delete", "ops.player_anonymize")
+
+
+def nickname_was_deleted(conn: Connection, nickname: str) -> bool:
+    """Return True if ``nickname`` belonged to a deleted/anonymized player.
+
+    Deleted or anonymized players are removed/renamed, so their old nickname
+    would otherwise become reusable; audit payloads keep ``old_nickname``.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT payload FROM audit_logs "
+            " WHERE action IN ('ops.player_delete', 'ops.player_anonymize') "
+            "   AND payload IS NOT NULL "
+            " ORDER BY id"
+        )
+    ).scalars().all()
+    target = nickname.strip()
+    for raw in rows:
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict):
+            old = payload.get("old_nickname")
+            if isinstance(old, str) and old.strip() == target:
+                return True
+    return False
 
 
 # ---------------------------------------------------------------------------

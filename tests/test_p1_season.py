@@ -1359,10 +1359,64 @@ def test_scoreboard_published_whitelist_and_reports(app_client, db_path, fixed_c
                 },
             ).scalar_one()
         )
+        dispute_a = int(
+            conn.execute(
+                text(
+                    "INSERT INTO score_disputes "
+                    "  (season_id, target_player_id, submitted_by, image_mime, image_bytes, "
+                    "   note, status, created_at) "
+                    "VALUES (:sid, :target, :by, 'image/png', :img, 'dispute-A', "
+                    "        'pending_confirm', :created_at) RETURNING id"
+                ),
+                {
+                    "sid": sid,
+                    "target": ids[0],
+                    "by": ids[1],
+                    "img": b"PNGDATA-DISPUTE-A",
+                    "created_at": _iso(now_ms),
+                },
+            ).scalar_one()
+        )
+        dispute_b = int(
+            conn.execute(
+                text(
+                    "INSERT INTO score_disputes "
+                    "  (season_id, target_player_id, submitted_by, image_mime, image_bytes, "
+                    "   note, status, appealed_at, created_at) "
+                    "VALUES (:sid, :target, :by, 'image/png', :img, 'dispute-B', "
+                    "        'appealed', :appealed_at, :created_at) RETURNING id"
+                ),
+                {
+                    "sid": sid,
+                    "target": ids[0],
+                    "by": ids[2],
+                    "img": b"PNGDATA-DISPUTE-B",
+                    "appealed_at": _iso(now_ms),
+                    "created_at": _iso(now_ms - 1000),
+                },
+            ).scalar_one()
+        )
+        # A dispute against someone else must never appear in ids[0]'s view.
+        conn.execute(
+            text(
+                "INSERT INTO score_disputes "
+                "  (season_id, target_player_id, submitted_by, image_mime, image_bytes, "
+                "   status, created_at) "
+                "VALUES (:sid, :target, :by, 'image/png', :img, 'pending_manual', :created_at)"
+            ),
+            {
+                "sid": sid,
+                "target": ids[1],
+                "by": ids[0],
+                "img": b"PNGDATA-DISPUTE-OTHER",
+                "created_at": _iso(now_ms),
+            },
+        )
 
     visitor = app_client.get("/api/scoreboard").json()
     assert visitor["my_reports"] == []
     assert visitor["report_against_me"] == []
+    assert visitor["score_disputes_against_me"] == []
 
     token = _issues_token(ids[0])
     app_client.cookies.set(session.PLAYER_SESSION_COOKIE, token, path="/")
@@ -1381,19 +1435,37 @@ def test_scoreboard_published_whitelist_and_reports(app_client, db_path, fixed_c
 
     against = {item["report_id"]: item for item in body["report_against_me"]}
     assert set(against) == {report_b, report_c}
-    # pending_manual exposes ONLY {pending: true, report_id} — no reporter/note.
-    assert against[report_b] == {"pending": True, "report_id": report_b}
+    # Target sees kind/note/status (FR-2.5) but never who reported them.
+    assert against[report_b]["pending"] is True
+    assert against[report_b]["status"] == "pending_manual"
+    assert against[report_b]["kind"] == "impersonation"
+    assert against[report_b]["note"] == "secret-accusation"
+    assert against[report_b]["stated"] is False
     assert against[report_c]["pending"] is False
     assert against[report_c]["status"] == "resolved_dismissed"
     assert against[report_c]["kind"] == "other"
+    assert against[report_c]["note"] == "resolved-note"
     assert against[report_c]["resolution_action"] == "none"
     assert against[report_c]["resolution_reason"] == "证据不足"
     assert against[report_c]["stated"] is False
     assert "submitted_by" not in against[report_c]
 
+    disputes = {item["dispute_id"]: item for item in body["score_disputes_against_me"]}
+    assert set(disputes) == {dispute_a, dispute_b}
+    assert disputes[dispute_a]["status"] == "pending_confirm"
+    assert disputes[dispute_a]["note"] == "dispute-A"
+    assert disputes[dispute_a]["appealed"] is False
+    assert disputes[dispute_a]["can_appeal"] is True
+    assert disputes[dispute_b]["status"] == "appealed"
+    assert disputes[dispute_b]["appealed"] is True
+    assert disputes[dispute_b]["can_appeal"] is False
+    for item in disputes.values():
+        assert "submitted_by" not in item
+
     text_body = resp.text
     assert "PNGDATA-REPORT-A" not in text_body
-    assert "secret-accusation" not in text_body
+    assert "PNGDATA-DISPUTE-A" not in text_body
+    assert "PNGDATA-DISPUTE-B" not in text_body
     assert "submitted_by" not in text_body
 
 

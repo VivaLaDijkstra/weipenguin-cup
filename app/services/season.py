@@ -1000,6 +1000,7 @@ def get_scoreboard(
 
     my_reports: list[dict[str, Any]] = []
     report_against_me: list[dict[str, Any]] = []
+    score_disputes_against_me: list[dict[str, Any]] = []
 
     viewer_id = _coerce_player_id(viewer_player_id) if viewer_player_id is not None else None
     viewer = _fetch_player_row(conn, viewer_id) if viewer_id is not None else None
@@ -1043,7 +1044,7 @@ def get_scoreboard(
 
         against_rows = conn.execute(
             text(
-                "SELECT id, kind, status, created_at, resolution_action, "
+                "SELECT id, kind, note, status, created_at, resolution_action, "
                 "       resolution_reason, resolved_at, stated_at "
                 "  FROM player_reports "
                 " WHERE season_id = :sid AND target_player_id = :pid "
@@ -1052,24 +1053,52 @@ def get_scoreboard(
             {"sid": sid, "pid": viewer_id},
         ).mappings().all()
         for row in against_rows:
-            if row["status"] == "pending_manual":
-                report_against_me.append(
-                    {"pending": True, "report_id": int(row["id"])}
-                )
-            else:
-                report_against_me.append(
-                    {
-                        "pending": False,
-                        "report_id": int(row["id"]),
-                        "status": row["status"],
-                        "kind": row["kind"],
-                        "created_at": row["created_at"],
-                        "resolution_action": row["resolution_action"],
-                        "resolution_reason": row["resolution_reason"],
-                        "resolved_at": row["resolved_at"],
-                        "stated": row["stated_at"] is not None,
-                    }
-                )
+            # 被举报者本人可见类型与说明（FR-2.5）；永不返回举报人身份。
+            report_against_me.append(
+                {
+                    "pending": row["status"] == "pending_manual",
+                    "report_id": int(row["id"]),
+                    "status": row["status"],
+                    "kind": row["kind"],
+                    "note": row["note"],
+                    "created_at": row["created_at"],
+                    "resolution_action": row["resolution_action"],
+                    "resolution_reason": row["resolution_reason"],
+                    "resolved_at": row["resolved_at"],
+                    "stated": row["stated_at"] is not None,
+                }
+            )
+
+        # 被异议者本人视图（FR-2.2）：能看到有人对自己提异议并可申诉；不泄露提交人。
+        dispute_rows = conn.execute(
+            text(
+                "SELECT id, status, note, created_at, appealed_at, resolved_at, resolution_reason "
+                "  FROM score_disputes "
+                " WHERE season_id = :sid AND target_player_id = :pid "
+                " ORDER BY id DESC"
+            ),
+            {"sid": sid, "pid": viewer_id},
+        ).mappings().all()
+        lock_open = _remaining_lock_ms(season, now) > 0
+        for row in dispute_rows:
+            appealed = row["appealed_at"] is not None
+            can_appeal = bool(
+                lock_open
+                and not appealed
+                and row["status"] in ("pending_confirm", "pending_manual")
+            )
+            score_disputes_against_me.append(
+                {
+                    "dispute_id": int(row["id"]),
+                    "status": row["status"],
+                    "note": row["note"],
+                    "created_at": row["created_at"],
+                    "appealed": appealed,
+                    "can_appeal": can_appeal,
+                    "resolved_at": row["resolved_at"],
+                    "resolution_reason": row["resolution_reason"],
+                }
+            )
 
     return {
         "published": published,
@@ -1082,6 +1111,7 @@ def get_scoreboard(
         "players": listed,
         "my_reports": my_reports,
         "report_against_me": report_against_me,
+        "score_disputes_against_me": score_disputes_against_me,
     }
 
 

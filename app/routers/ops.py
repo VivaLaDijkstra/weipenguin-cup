@@ -474,6 +474,93 @@ def _build_state(conn: Connection, now_ms: int) -> dict[str, Any]:
     need_players = max(0, ops_service.MIN_REGISTERED_PLAYERS - len(registered))
     need_candidates = max(0, ops_service.MIN_CANDIDATES - len(candidates))
 
+    excluded_ids: set[int] = set()
+    declined_ids: set[int] = set()
+    captains_out: list[dict[str, Any]] = []
+    declines_out: list[dict[str, Any]] = []
+    player_rows: list[dict[str, Any]] = []
+    if season_id is not None:
+        excluded_ids = {
+            int(pid)
+            for pid in conn.execute(
+                text("SELECT player_id FROM season_exclusions WHERE season_id = :sid"),
+                {"sid": season_id},
+            ).scalars().all()
+        }
+        decline_rows = conn.execute(
+            text(
+                "SELECT cd.player_id, cd.reason, cd.created_at, p.nickname "
+                "  FROM captain_declines cd "
+                "  LEFT JOIN players p ON p.id = cd.player_id "
+                " WHERE cd.season_id = :sid ORDER BY cd.id"
+            ),
+            {"sid": season_id},
+        ).mappings().all()
+        declined_ids = {int(r["player_id"]) for r in decline_rows}
+        declines_out = [
+            {
+                "player_id": int(r["player_id"]),
+                "nickname": r.get("nickname"),
+                "reason": r.get("reason"),
+                "created_at": r.get("created_at"),
+            }
+            for r in decline_rows
+        ]
+        captain_rows = conn.execute(
+            text(
+                "SELECT sc.player_id, sc.seed_no, sc.elected_via, sc.status, "
+                "       sc.elected_at, sc.withdrawn_at, p.nickname "
+                "  FROM season_captains sc "
+                "  LEFT JOIN players p ON p.id = sc.player_id "
+                " WHERE sc.season_id = :sid "
+                " ORDER BY CASE sc.status WHEN 'active' THEN 0 ELSE 1 END, "
+                "          sc.seed_no, sc.id"
+            ),
+            {"sid": season_id},
+        ).mappings().all()
+        captains_out = [
+            {
+                "player_id": int(r["player_id"]),
+                "nickname": r.get("nickname"),
+                "seed_no": int(r["seed_no"]),
+                "elected_via": r["elected_via"],
+                "status": r["status"],
+                "elected_at": r.get("elected_at"),
+                "withdrawn_at": r.get("withdrawn_at"),
+            }
+            for r in captain_rows
+        ]
+    player_rows = [
+        dict(r)
+        for r in conn.execute(
+            text(
+                "SELECT id, nickname, mmr, positions, intro, steam_friend_code, "
+                "       willing_captain, status, needs_review, created_at "
+                "  FROM players "
+                " WHERE status IN ('registered', 'active') AND anonymized_at IS NULL "
+                " ORDER BY id"
+            )
+        ).mappings().all()
+    ]
+    players_out = [
+        {
+            "player_id": int(r["id"]),
+            "nickname": r.get("nickname"),
+            "mmr": int(r["mmr"]) if r.get("mmr") is not None else None,
+            "positions": players.parse_positions_csv(r.get("positions")),
+            "intro": r.get("intro") or "",
+            "steam_friend_code": r.get("steam_friend_code"),
+            "willing_captain": bool(r.get("willing_captain")),
+            "status": r.get("status"),
+            "needs_review": bool(r.get("needs_review")),
+            "created_at": r.get("created_at"),
+            "excluded": int(r["id"]) in excluded_ids,
+            "declined": int(r["id"]) in declined_ids,
+            "candidate": bool(r.get("willing_captain")) and int(r["id"]) not in excluded_ids,
+        }
+        for r in player_rows
+    ]
+
     return {
         "now_ms": now_ms,
         "status": status,
@@ -502,6 +589,9 @@ def _build_state(conn: Connection, now_ms: int) -> dict[str, Any]:
         "pending_disputes": pending_disputes,
         "pending_reports": pending_reports,
         "current_period": period,
+        "players": players_out,
+        "captains": captains_out,
+        "captain_declines": declines_out,
         "todos": _build_ops_todos(
             status=status,
             need_players=need_players,

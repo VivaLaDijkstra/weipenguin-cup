@@ -1689,3 +1689,58 @@ def test_e2e_draft_in_progress_withdraw_decline_exhaustion_freezes(
     for action in ("ops.captain_withdraw", "ops.captain_decline"):
         for row in _audit_rows(action):
             _assert_no_sensitive(_audit_payload(row))
+
+
+def test_ops_state_exposes_roster_captains_and_flags(app_client, db_path, ops_env):
+    """Ops state carries registrant private fields + captain/decline flags."""
+    sid = _create_season(status="captains_set", name="S1-STATE")
+    p1 = _add_player("运营选手01", mmr=5100, willing_captain=1, steam="98765009901")
+    p2 = _add_player("运营选手02", mmr=5200, willing_captain=1, steam="98765009902")
+    p3 = _add_player("运营选手03", mmr=5300, willing_captain=0, steam="98765009903")
+    _add_player("已删选手", status="withdrawn", password_hash=None)
+    _insert_ranking(sid, [p1], [p2])
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO season_exclusions (season_id, player_id, reason, created_at) "
+                "VALUES (:sid, :pid, '退选', :at)"
+            ),
+            {"sid": sid, "pid": p1, "at": _iso()},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO captain_declines (season_id, player_id, reason, created_at) "
+                "VALUES (:sid, :pid, '不接任', :at)"
+            ),
+            {"sid": sid, "pid": p2, "at": _iso()},
+        )
+        conn.execute(
+            text("UPDATE players SET needs_review = 1 WHERE id = :pid"), {"pid": p3}
+        )
+
+    token = _login_ops(app_client)
+    resp = app_client.get("/api/ops/state", headers=_ops_headers(token))
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    by_id = {p["player_id"]: p for p in body["players"]}
+    assert set(by_id) == {p1, p2, p3}  # withdrawn/anonymized excluded
+    assert by_id[p1]["steam_friend_code"] == "98765009901"
+    assert by_id[p1]["excluded"] is True and by_id[p1]["candidate"] is False
+    assert by_id[p2]["declined"] is True and by_id[p2]["candidate"] is True
+    assert by_id[p3]["needs_review"] is True and by_id[p3]["willing_captain"] is False
+    assert body["captains"] == [
+        {
+            "player_id": p1,
+            "nickname": "运营选手01",
+            "seed_no": 1,
+            "elected_via": "main",
+            "status": "active",
+            "elected_at": body["captains"][0]["elected_at"],
+            "withdrawn_at": None,
+        }
+    ]
+    assert body["captain_declines"][0]["player_id"] == p2
+    assert body["captain_declines"][0]["reason"] == "不接任"
+    # Never leak password hashes or raw IP hashes.
+    assert "scrypt$" not in json.dumps(body, ensure_ascii=False)
+    assert "signup_ip_hash" not in json.dumps(body)

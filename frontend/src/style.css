@@ -2670,3 +2670,30 @@ main p a,
     grid-template-columns: 1fr;
   }
 }
+
+/* P5 ops evidence preview clickable area */
+.ops-evidence-link {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 96px;
+  padding: 10px;
+  text-align: center;
+}
+
+.ops-evidence-caption {
+  display: block;
+  margin-top: 2px;
+}
+
+.ops-evidence-small {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  color: var(--accent);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}

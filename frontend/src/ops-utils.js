@@ -276,7 +276,14 @@ export function validateLeagueUrl(raw, { required = false } = {}) {
 export function validateMmr(raw) {
   const value = parseIntegerValue(raw);
   if (value === null) {
-    return { ok: false, value: null, error: "天梯分（MMR）必须是整数" };
+    const empty = raw === null || raw === undefined || String(raw).trim() === "";
+    return {
+      ok: false,
+      value: null,
+      error: empty
+        ? `请填写更正后的 MMR（${OPS_MMR_MIN}–${OPS_MMR_MAX}）`
+        : "天梯分（MMR）必须是整数",
+    };
   }
   if (value < OPS_MMR_MIN || value > OPS_MMR_MAX) {
     return {
@@ -794,6 +801,15 @@ export function buildSubstituteRows(state, vote) {
       captainById.set(Number(c.player_id), c);
     }
   }
+  const hasPlayers = Array.isArray(state && state.players);
+  const playerById = new Map();
+  if (hasPlayers) {
+    for (const p of state.players) {
+      if (p && p.player_id !== undefined && p.player_id !== null) {
+        playerById.set(Number(p.player_id), p);
+      }
+    }
+  }
   const rows = new Map();
   const ensureRow = (playerId, seed = {}) => {
     const pid = Number(playerId);
@@ -856,14 +872,24 @@ export function buildSubstituteRows(state, vote) {
     const decline = declinedById.get(pid) || null;
     const isActive = Boolean(cap && cap.status === "active");
     const isDeclined = Boolean(decline);
+    const isRetired = Boolean(cap && cap.status !== "active" && !isDeclined);
+    const isUnavailable = hasPlayers && !playerById.has(pid);
+    let status = "waiting";
+    if (isDeclined) status = "declined";
+    else if (isRetired) status = "withdrawn";
+    else if (isUnavailable) status = "unavailable";
+    else if (isActive) status = "active";
     out.push({
       player_id: pid,
       nickname: row.nickname || (cap && cap.nickname) || (decline && decline.nickname) || "",
       rank: row.rank,
       mmr: row.mmr,
-      status: isDeclined ? "declined" : isActive ? "active" : "waiting",
-      active: isActive && !isDeclined,
+      status,
+      active: isActive && !isDeclined && !isUnavailable,
       declined: isDeclined,
+      retired: isRetired,
+      unavailable: isUnavailable,
+      canDecline: !isDeclined && !isRetired && !isUnavailable,
       elected_via: cap ? cap.elected_via : null,
       decline_reason: decline ? decline.reason || "" : "",
     });
@@ -936,6 +962,34 @@ export function seasonControlsState(state) {
   };
 }
 
+/** Teams for period ops: prefer ops/state replayed teams, fallback to bracket. */
+export function periodTeams(state, bracketData) {
+  const cp = state && state.current_period ? state.current_period : null;
+  if (cp && Array.isArray(cp.teams) && cp.teams.length) return cp.teams;
+  return bracketData && Array.isArray(bracketData.teams) ? bracketData.teams : [];
+}
+
+/** Registered roster_changes (incl. no_show) for current period from ops state. */
+export function periodRosterChanges(state) {
+  const cp = state && state.current_period ? state.current_period : null;
+  return cp && Array.isArray(cp.roster_changes) ? cp.roster_changes : [];
+}
+
+/** Players ever associated with a team (base + substitutes in), for no-show. */
+export function teamEverMembers(team) {
+  if (!team || typeof team !== "object") return [];
+  if (Array.isArray(team.ever_members) && team.ever_members.length) {
+    return team.ever_members
+      .filter((member) => member && typeof member === "object" && member.player_id != null)
+      .map((member) => ({
+        player_id: Number(member.player_id),
+        nickname: member.nickname || "",
+        role: member.role || (member.is_captain ? "captain" : "pokemon"),
+      }));
+  }
+  return teamMembers(team);
+}
+
 /** Availability flags for the period ops section. */
 export function periodControlsState(state, periodData, bracketData) {
   const seasonStatus = state && state.status ? state.status : null;
@@ -943,8 +997,7 @@ export function periodControlsState(state, periodData, bracketData) {
   const currentPeriod = state && state.current_period ? state.current_period : null;
   const period = (periodData && periodData.period) || currentPeriod || null;
   const status = period ? period.status : null;
-  const teams =
-    bracketData && Array.isArray(bracketData.teams) ? bracketData.teams : [];
+  const teams = periodTeams(state, bracketData);
   return {
     hasPeriod: Boolean(period),
     periodId: period && period.id !== undefined && period.id !== null ? period.id : null,
@@ -956,7 +1009,7 @@ export function periodControlsState(state, periodData, bracketData) {
     canRosterChange: Boolean(period) && status === "drafted" && !terminal,
     canNoShow:
       Boolean(period) &&
-      ["closed", "drafting", "drafted"].includes(status) &&
+      ["drafting", "drafted"].includes(status) &&
       !terminal,
     canPreviewSettle: Boolean(period),
     canConfirmSettle: Boolean(period) && status === "drafted" && !terminal,
@@ -1013,26 +1066,61 @@ export function teamMembers(team) {
  */
 export function substituteCandidateOptions(state, bracketData, teamId) {
   const players = state && Array.isArray(state.players) ? state.players : [];
-  const teams =
-    bracketData && Array.isArray(bracketData.teams) ? bracketData.teams : [];
-  const activeCaptainIds = new Set(
+  const teams = periodTeams(state, bracketData);
+  const cp = state && state.current_period && typeof state.current_period === "object"
+    ? state.current_period
+    : {};
+  const captainIds = new Set(
     (state && Array.isArray(state.captains) ? state.captains : [])
       .filter((c) => c && c.status === "active")
       .map((c) => Number(c.player_id)),
   );
+  for (const c of Array.isArray(cp.captains) ? cp.captains : []) {
+    if (c && c.player_id !== null && c.player_id !== undefined) {
+      captainIds.add(Number(c.player_id));
+    }
+  }
   const assignedIds = new Set();
   for (const team of teams) {
+    if (Array.isArray(team.base_member_ids)) {
+      for (const id of team.base_member_ids) assignedIds.add(Number(id));
+    }
+    if (Array.isArray(team.member_ids)) {
+      for (const id of team.member_ids) assignedIds.add(Number(id));
+    }
+    if (Array.isArray(team.substitute_in_ids)) {
+      for (const id of team.substitute_in_ids) assignedIds.add(Number(id));
+    }
     for (const member of teamMembers(team)) assignedIds.add(member.player_id);
+  }
+  // Global per-period substitute/out history (backend duplicate checks).
+  for (const change of periodRosterChanges(state)) {
+    if (!change || typeof change !== "object") continue;
+    if (change.kind === "substitute" || change.kind === "less_one") {
+      if (change.out_player_id !== null && change.out_player_id !== undefined) {
+        assignedIds.add(Number(change.out_player_id));
+      }
+      if (change.in_player_id !== null && change.in_player_id !== undefined) {
+        assignedIds.add(Number(change.in_player_id));
+      }
+    }
   }
   const selected = teams.find((team) => Number(team.team_id) === Number(teamId));
   if (selected) {
+    if (Array.isArray(selected.base_member_ids)) {
+      for (const id of selected.base_member_ids) assignedIds.add(Number(id));
+    }
+    if (Array.isArray(selected.ever_member_ids)) {
+      for (const id of selected.ever_member_ids) assignedIds.add(Number(id));
+    }
     for (const member of teamMembers(selected)) assignedIds.add(member.player_id);
   }
   return players.filter((player) => {
     if (!player || player.player_id === null || player.player_id === undefined) return false;
     const pid = Number(player.player_id);
     if (!Number.isFinite(pid) || pid <= 0) return false;
-    if (activeCaptainIds.has(pid)) return false;
+    if (player.status && !["registered", "active"].includes(player.status)) return false;
+    if (captainIds.has(pid)) return false;
     if (assignedIds.has(pid)) return false;
     return true;
   });
@@ -1290,7 +1378,7 @@ export function matchResultMessage(result) {
   if (!result || typeof result !== "object") return "操作完成";
   if (!result.changed && !result.final_slot_changed) return "赛果未发生变化。";
   const title = matchTitle(result) || "比赛";
-  const parts = [`已保存${title}赛果：${matchStatusLabel(result.status)}`];
+  const parts = [`已保存 ${title} 赛果：${matchStatusLabel(result.status)}`];
   if (result.winner_team !== null && result.winner_team !== undefined) {
     const info =
       Number(result.winner_team) === Number(result.team_a)
@@ -1567,7 +1655,7 @@ export function settlementResultMessage(result) {
   const inserted = ledger.inserted ?? 0;
   const skipped = ledger.skipped ?? 0;
   const parts = [
-    `本期结算完成：写入积分流水 ${inserted} 条（跳过 ${skipped} 条）`,
+    `本期结算完成：写入积分流水 ${inserted} 条（跳过 ${skipped} 条）${skipped > 0 ? "，跳过项为选人阶段已入账的幂等流水" : ""}`,
     `遭遇 ${encounters.inserted ?? 0} 条`,
   ];
   if (result.snapshot_id !== undefined && result.snapshot_id !== null) {

@@ -51,6 +51,7 @@ import {
   sortedCaptains,
   sortAuditItems,
   substituteCandidateOptions,
+  teamEverMembers,
   summarizeSettlementResult,
   teamLabel,
   teamMembers,
@@ -659,8 +660,16 @@ test("periodControlsState 根据期次/赛季状态控制操作", () => {
     { teams: [] },
   );
   assert.equal(closed.canEditMatch, false);
-  assert.equal(closed.canNoShow, true);
+  assert.equal(closed.canNoShow, false);
   assert.equal(closed.canConfirmSettle, false);
+
+  const drafting = periodControlsState(
+    { status: "ongoing", current_period: { id: 5, status: "drafting" } },
+    { period: { id: 5, status: "drafting" } },
+    { teams: [] },
+  );
+  assert.equal(drafting.canNoShow, true);
+  assert.equal(drafting.canRosterChange, false);
 
   const settled = periodControlsState(
     { status: "ongoing", current_period: { id: 5, status: "settled" } },
@@ -962,7 +971,7 @@ test("操作结果文案：异议/举报/赛果/名单变更", () => {
     team_b_info: { team_id: 4, seed_no: 2, captain_nickname: "乙" },
     final_slot_changed: true,
   });
-  assert.match(matchMsg, /已保存半决赛 A赛果：已完成/);
+  assert.match(matchMsg, /已保存 半决赛 A 赛果：已完成/);
   assert.match(matchMsg, /胜者 1 号种子队（甲）/);
   assert.match(matchMsg, /已同步更新决赛队伍/);
   assert.equal(matchResultMessage({ changed: false, final_slot_changed: false }), "赛果未发生变化。");
@@ -1165,4 +1174,99 @@ test("结算摘要：缺失字段时安全降级", () => {
   assert.deepEqual(summary.titles, []);
   assert.equal(summary.championLabel, "");
   assert.equal(summarizeSettlementResult(null).kind, "settled");
+});
+
+test("候补派生：已退出/已匿名化的候补不可再拒绝接任", () => {
+  const state = {
+    players: [
+      { player_id: 11, nickname: "戊", status: "active" },
+      { player_id: 13, nickname: "庚", status: "active" },
+    ],
+    captains: [
+      { player_id: 10, nickname: "甲", status: "active", elected_via: "main", seed_no: 1 },
+      { player_id: 11, nickname: "戊", status: "active", elected_via: "substitute", seed_no: 4 },
+      { player_id: 12, nickname: "己", status: "withdrawn", elected_via: "substitute" },
+    ],
+    captain_declines: [],
+  };
+  const vote = {
+    ranking: [
+      { rank: 1, player_id: 10, nickname: "甲", elected: true, substitute: false },
+      { rank: 5, player_id: 11, nickname: "戊", elected: false, substitute: true },
+      { rank: 6, player_id: 12, nickname: "己", elected: false, substitute: true },
+    ],
+  };
+  const rows = buildSubstituteRows(state, vote);
+  const byId = new Map(rows.map((r) => [r.player_id, r]));
+  assert.equal(byId.get(11).status, "active");
+  assert.equal(byId.get(11).canDecline, true);
+  assert.equal(byId.get(12).status, "withdrawn");
+  assert.equal(byId.get(12).retired, true);
+  assert.equal(byId.get(12).canDecline, false);
+
+  // Ranking entry no longer in eligible players (e.g. anonymized) is unavailable.
+  const state2 = {
+    ...state,
+    players: [{ player_id: 11, nickname: "戊", status: "active" }],
+    captains: [state.captains[1]],
+  };
+  const rows2 = buildSubstituteRows(state2, vote);
+  const row13 = rows2.find((r) => r.player_id === 12);
+  assert.equal(row13.status, "unavailable");
+  assert.equal(row13.unavailable, true);
+  assert.equal(row13.canDecline, false);
+});
+
+test("本期队伍回放：substituteCandidateOptions 排除已换入/换出并支持 drafting", () => {
+  const state = {
+    players: [
+      { player_id: 1, nickname: "甲", status: "active" },
+      { player_id: 2, nickname: "乙", status: "active" },
+      { player_id: 20, nickname: "戊", status: "active" },
+      { player_id: 21, nickname: "路人01", status: "active" },
+      { player_id: 22, nickname: "路人02", status: "active" },
+      { player_id: 23, nickname: "路人03", status: "active" },
+    ],
+    captains: [],
+    current_period: {
+      id: 7,
+      status: "drafting",
+      captains: [{ player_id: 1, seed_no: 1 }],
+      teams: [
+        {
+          team_id: 11,
+          seed_no: 1,
+          base_member_ids: [1, 2],
+          member_ids: [1, 2, 21],
+          members: [
+            { player_id: 1, nickname: "甲", role: "captain", is_captain: true },
+            { player_id: 2, nickname: "乙", role: "pokemon" },
+            { player_id: 21, nickname: "路人01", role: "pokemon" },
+          ],
+          substitute_in_ids: [21],
+          ever_member_ids: [1, 2, 21],
+          ever_members: [
+            { player_id: 1, nickname: "甲", role: "captain", is_captain: true },
+            { player_id: 2, nickname: "乙", role: "pokemon" },
+            { player_id: 21, nickname: "路人01", role: "pokemon" },
+          ],
+        },
+      ],
+      roster_changes: [
+        { id: 1, team_id: 11, kind: "substitute", seq: 1, out_player_id: 20, in_player_id: 21 },
+      ],
+    },
+  };
+  const controls = periodControlsState(state, { period: { id: 7, status: "drafting" } }, { teams: [] });
+  assert.equal(controls.hasTeams, true);
+  assert.equal(controls.teams.length, 1);
+  assert.equal(controls.canNoShow, true);
+  assert.equal(controls.canRosterChange, false);
+
+  const options = substituteCandidateOptions(state, { teams: [] }, 11);
+  assert.deepEqual(options.map((p) => p.player_id), [22, 23]);
+  assert.deepEqual(
+    teamEverMembers(state.current_period.teams[0]).map((m) => m.player_id),
+    [1, 2, 21],
+  );
 });

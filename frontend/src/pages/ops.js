@@ -89,6 +89,8 @@ import {
   noShowResultMessage,
   parsePositiveInt,
   periodControlsState,
+  periodRosterChanges,
+  periodTeams,
   playerLabel,
   playerName,
   playerStatusLabel,
@@ -100,6 +102,7 @@ import {
   sortedCaptains,
   substituteCandidateOptions,
   summarizeSettlementResult,
+  teamEverMembers,
   teamLabel,
   teamMembers,
   toDatetimeLocalValue,
@@ -163,9 +166,19 @@ function clearFieldErrors(fieldsMap) {
 function evidenceImage(src, caption, fallbackText) {
   const img = el("img", { alt: caption, class: "ops-evidence-img", loading: "lazy" });
   const fallback = el("span", { class: "ops-img-fallback", hidden: true }, fallbackText);
+  const small = el(
+    "span",
+    { class: "ops-evidence-small", hidden: true },
+    "图片过小（可能仅为占位缩略图），点击此处查看原图",
+  );
   img.addEventListener("error", () => {
     img.hidden = true;
     fallback.hidden = false;
+  });
+  img.addEventListener("load", () => {
+    if (img.naturalWidth && img.naturalHeight && (img.naturalWidth < 24 || img.naturalHeight < 24)) {
+      small.hidden = false;
+    }
   });
   img.src = src;
   const anchor = el(
@@ -179,13 +192,10 @@ function evidenceImage(src, caption, fallbackText) {
     },
     img,
     fallback,
+    small,
+    el("span", { class: "ops-evidence-caption meta" }, caption),
   );
-  return el(
-    "figure",
-    { class: "ops-evidence" },
-    anchor,
-    el("figcaption", { class: "meta" }, caption),
-  );
+  return el("figure", { class: "ops-evidence" }, anchor);
 }
 
 /** Route-level entry: load state, then show login gate or console. */
@@ -949,8 +959,11 @@ function mountConsole(view, ctx, runtime, initialState) {
           { class: "status-line" },
           el("span", { class: "badge badge-strong" }, `第 ${period.period_no} 期`),
           el("span", { class: `badge status-${period.status || "none"}` }, periodStatusLabel(period.status)),
-          el("span", { class: "badge" }, `在任话事人 ${period.captains_present ?? 0}/4`),
-          el("span", { class: "badge" }, `在车 ${period.boarding_count ?? 0}`),
+          el(
+            "span",
+            { class: "badge" },
+            `在任话事人 ${(Array.isArray(period.captains) ? period.captains.length : 0) || period.captains_present || 0}/4`,
+          ),
           el("span", { class: "badge" }, `名册 ${period.roster_count ?? 0}`),
         ),
       );
@@ -1308,9 +1321,16 @@ function mountConsole(view, ctx, runtime, initialState) {
       key: "vote_close",
       label: "关闭投票并统计话事人",
       onClick: async (btn, msg) => {
+        const candidateCount = Number(
+          data.state && data.state.candidate_count !== undefined
+            ? data.state.candidate_count
+            : 0,
+        );
+        const subCount = Math.max(0, Math.min(2, (Number.isFinite(candidateCount) ? candidateCount : 0) - 4));
+        const subText = subCount > 0 ? `${subCount} 位候补（投票排名第 5、6 名）` : "候补（候选不足 6 位时可能无候补）";
         const ok = await showConfirm(runtime, {
           title: "关闭投票",
-          message: "将关闭投票并按票数、恩怨/羁绊、抽签规则产生 4 位话事人与 2 位候补。",
+          message: `将关闭投票并按票数、恩怨/羁绊、抽签规则产生 4 位话事人与 ${subText}。`,
           confirmLabel: "关闭投票",
         });
         if (!ok) return;
@@ -2070,6 +2090,9 @@ function mountConsole(view, ctx, runtime, initialState) {
     for (const sub of subs) {
       const declined = sub.status === "declined";
       const activeSub = sub.status === "active";
+      const retired = sub.status === "withdrawn" || sub.retired === true;
+      const unavailable = sub.status === "unavailable" || sub.unavailable === true;
+      const canDecline = sub.canDecline !== false && !declined && !retired && !unavailable;
       const reasonKey = `decline:${sub.player_id}`;
       const reasonInput = rememberedInput(reasonKey, {
         placeholder: "拒绝接任原因（必填）",
@@ -2077,9 +2100,9 @@ function mountConsole(view, ctx, runtime, initialState) {
       });
       const rowMsg = el("div", { class: "ops-row-msg", role: "alert" });
       const btn = button("拒绝接任", { class: "btn-danger btn-small" });
-      setStageEnabled(btn, controls.canDeclineCaptain && !declined);
+      setStageEnabled(btn, controls.canDeclineCaptain && canDecline);
       btn.addEventListener("click", async () => {
-        if (btn.dataset.stageDisabled === "1" || declined) return;
+        if (btn.dataset.stageDisabled === "1" || !canDecline) return;
         rowMsg.textContent = "";
         const res = buildDeclineCaptainPayload({ reason: reasonInput.value });
         if (!res.ok) {
@@ -2120,6 +2143,8 @@ function mountConsole(view, ctx, runtime, initialState) {
       }
       badges.push(el("span", { class: "badge" }, `#${sub.player_id}`));
       if (declined) badges.push(el("span", { class: "badge badge-warn" }, "已拒绝接任"));
+      else if (retired) badges.push(el("span", { class: "badge badge-muted" }, "已退出"));
+      else if (unavailable) badges.push(el("span", { class: "badge badge-muted" }, "不可操作"));
       else if (activeSub) badges.push(el("span", { class: "badge badge-mine" }, "已递补在任"));
       else badges.push(el("span", { class: "badge badge-strong" }, "候补中"));
       subNodes.push(
@@ -2138,13 +2163,21 @@ function mountConsole(view, ctx, runtime, initialState) {
                 { class: "meta" },
                 `已拒绝接任${sub.decline_reason ? `：${sub.decline_reason}` : ""}`,
               )
-            : el(
-                "div",
-                { class: "ops-reason-row" },
-                reasonInput,
-                btn,
-              ),
-          declined
+            : !canDecline
+              ? el(
+                  "p",
+                  { class: "meta" },
+                  retired
+                    ? "该候补已退出/弃权，不能再登记拒绝接任。"
+                    : "该候补当前不可操作（已退出、已匿名化或非有效报名者）。",
+                )
+              : el(
+                  "div",
+                  { class: "ops-reason-row" },
+                  reasonInput,
+                  btn,
+                ),
+          declined || !canDecline
             ? null
             : el(
                 "p",
@@ -2263,7 +2296,7 @@ function mountConsole(view, ctx, runtime, initialState) {
 
     setStageEnabled(st.voteClose.btn, controls.canCloseVote);
     st.voteClose.hint.textContent = controls.canCloseVote
-      ? "关闭投票，按票数、恩怨/羁绊、抽签选出 4 位话事人与 2 位候补。"
+      ? "关闭投票，按票数、恩怨/羁绊、抽签选出 4 位话事人，并产生投票排名第 5、6 名的候补。"
       : `仅投票进行中可用（当前：${seasonStatusLabel(s.status)}）。`;
 
     const lockAt =
@@ -2953,6 +2986,21 @@ function mountConsole(view, ctx, runtime, initialState) {
             formMsg.show("请检查标红的输入项。", "error");
             return;
           }
+          const isCorrect = payloadRes.payload.decision === "correct";
+          const ok = await showConfirm(runtime, {
+            title: "提交分数异议复核",
+            message: `确认${isCorrect ? "更正" : "驳回"} ${item.target_nickname || `玩家 #${item.target_player_id}`} 的分数异议？`,
+            details: isCorrect
+              ? [
+                  `MMR：${item.target_mmr ?? "—"} → ${payloadRes.payload.mmr}`,
+                  `原因：${payloadRes.payload.reason}`,
+                  "更正后立即生效并写入审计；公示期锁定后不可再改。",
+                ]
+              : [`原因：${payloadRes.payload.reason}`, "驳回后该异议不可再次复核。"],
+            confirmLabel: isCorrect ? "确认更正" : "确认驳回",
+            danger: isCorrect,
+          });
+          if (!ok) return;
           try {
             const response = await api.post(
               OPS_API.resolveDispute(item.id),
@@ -3261,6 +3309,25 @@ function mountConsole(view, ctx, runtime, initialState) {
             formMsg.show("请检查标红的输入项。", "error");
             return;
           }
+          const uphold = payloadRes.payload.decision === "uphold";
+          const action = payloadRes.payload.action || "none";
+          const actionText =
+            { none: "仅记录举报成立", correct_mmr: "更正 MMR", anonymize: "匿名化", delete: "删除（必要时转匿名化）", exclude: "移出话事人候选" }[action] ||
+            action;
+          const ok = await showConfirm(runtime, {
+            title: "提交玩家举报裁决",
+            message: `确认对 ${item.target_nickname || `玩家 #${item.target_player_id}`} 的举报作出「${uphold ? "成立" : "驳回"}」裁决？`,
+            details: uphold
+              ? [
+                  `处置：${actionText}${action === "correct_mmr" ? `（MMR → ${payloadRes.payload.mmr}）` : ""}`,
+                  `原因：${payloadRes.payload.reason}`,
+                  "匿名化/删除/移出候选等处置不可撤销并立即生效，写入审计。",
+                ]
+              : [`原因：${payloadRes.payload.reason}`, "驳回后该举报不可再次裁决。"],
+            confirmLabel: uphold ? "确认裁决成立" : "确认驳回",
+            danger: uphold && ["anonymize", "delete", "exclude"].includes(action),
+          });
+          if (!ok) return;
           try {
             const response = await api.post(OPS_API.resolveReport(item.id), payloadRes.payload);
             ui.drafts.delete(draftKey);
@@ -3342,19 +3409,26 @@ function mountConsole(view, ctx, runtime, initialState) {
     return b;
   }
 
-  function findTeam(bracket, teamId) {
+  function currentTeams() {
+    return periodTeams(data.state, bracketForCurrent());
+  }
+
+  function findTeam(teamId) {
     const id = parsePositiveInt(teamId);
-    if (id === null || !bracket || !Array.isArray(bracket.teams)) return null;
-    return bracket.teams.find((team) => Number(team.team_id) === id) || null;
+    if (id === null) return null;
+    return currentTeams().find((team) => Number(team.team_id) === id) || null;
   }
 
   function periodFingerprint() {
     const pp = periodPayloadForCurrent();
     const b = bracketForCurrent();
+    const cp = data.state && data.state.current_period ? data.state.current_period : null;
     return JSON.stringify({
-      status: pp ? pp.status : (data.state && data.state.current_period ? data.state.current_period.status : null),
-      teams: b ? b.teams : null,
+      status: pp ? pp.status : (cp ? cp.status : null),
+      teams: currentTeams(),
       matches: b ? b.matches : null,
+      roster_seq: cp ? cp.roster_changes_seq ?? null : null,
+      roster_changes: cp ? cp.roster_changes ?? null : null,
     });
   }
 
@@ -3362,7 +3436,7 @@ function mountConsole(view, ctx, runtime, initialState) {
     periodHost.replaceChildren(
       sectionHeading(
         "本期赛务",
-        "赛果录入（半决赛 A/B → 决赛）、缺人/替补、放鸽子登记与结算。所有写操作需选人完成（drafted）、赛季未结束且本期未结算（放鸽子可从关车门起登记）。",
+        "赛果录入（半决赛 A/B → 决赛）、缺人/替补、放鸽子登记与结算。名单变更与赛果需选人完成（drafted）、赛季未结束且本期未结算；放鸽子在选人开始后（drafting/drafted）可登记。",
       ),
     );
     const summaryHost = el("div");
@@ -3376,7 +3450,7 @@ function mountConsole(view, ctx, runtime, initialState) {
       el(
         "p",
         { class: "meta" },
-        "半决赛结果会自动回填决赛队伍；修改半决赛前须先将决赛改回 pending。played_at 在已有名单变更且首次录入时必填（服务端校验）。",
+        "半决赛结果会自动回填决赛队伍；修改半决赛前须先将决赛改回 pending。played_at 在已有缺人/替补登记且首次录入时必填（服务端校验）；名单变更只作用于 played_at 晚于登记时间的场次。",
       ),
       matchesMsg.node,
       matchesHost,
@@ -3389,12 +3463,12 @@ function mountConsole(view, ctx, runtime, initialState) {
     const rTeamMembersField = el(
       "div",
       { class: "field" },
-      el("span", { class: "field-label" }, "队伍成员（选人基础名单）"),
+      el("span", { class: "field-label" }, "队伍当前成员（回放名单变更后）"),
       rTeamMembers,
       el(
         "span",
         { class: "field-hint" },
-        "仅展示选人时的基础成员；若已登记过替补/少打，换下玩家必须以服务端当前成员校验为准。",
+        "展示已回放名单变更后的当前成员（服务端重放 roster_changes）。",
       ),
     );
     const rKind = el("select", { "aria-label": "变更类型" });
@@ -3408,11 +3482,11 @@ function mountConsole(view, ctx, runtime, initialState) {
       autocomplete: "off",
     });
     const rFields = {
-      team_id: field("队伍", rTeam, { hint: "仅选人完成后出现队伍；服务端校验队伍属于本期。" }),
+      team_id: field("队伍", rTeam, { hint: "选人开始后即出现队伍（含 drafting）；服务端校验队伍属于本期。" }),
       kind: field("变更类型", rKind, { hint: "substitute 换人；less_one 仅少打一人。" }),
-      out_player_id: field("换下玩家", rOut, { hint: "从所选队伍基础成员中选择。" }),
+      out_player_id: field("换下玩家", rOut, { hint: "从所选队伍当前成员中选择（已回放名单变更）。" }),
       in_player_id: field("替补玩家", rIn, {
-        hint: "仅列出非在任话事人且不在四队基础名单中的有效报名者（被移出候选池者仍可替补）；服务端会继续校验是否重复替补/换下。",
+        hint: "仅列出非话事人且本期未在四队基础/替补名单中的有效报名者；服务端会继续校验是否曾属本队或重复换下。",
       }),
       note: field("备注（可选）", rNote, { hint: "≤500 字，写入审计。" }),
     };
@@ -3438,7 +3512,7 @@ function mountConsole(view, ctx, runtime, initialState) {
       el(
         "p",
         { class: "meta" },
-        "仅选人完成（drafted）且本期未结算、赛季未结束时登记。换下玩家每期只能登记一次；替补不能是话事人、不能已在其他队名单或曾属于本队。",
+        "仅选人完成（drafted）且本期未结算、赛季未结束时登记。换下玩家每期只能登记一次；替补不能是话事人、不能已在其他队名单或曾属于本队。名单变更仅对其登记时间之后才开打的场次生效（按 created_at <= 场次 played_at），已打完的场次不追溯。",
       ),
       rForm,
     );
@@ -3462,6 +3536,22 @@ function mountConsole(view, ctx, runtime, initialState) {
           rosterMsg.show("请检查标红的输入项。", "error");
           return;
         }
+        const kindLabel = res.payload.kind === "substitute" ? "替补" : "少打";
+        const ok = await showConfirm(runtime, {
+          title: "登记缺人/替补",
+          message: `确认登记${kindLabel}（队伍 #${res.payload.team_id}）？`,
+          details: [
+            `换下玩家 #${res.payload.out_player_id}${
+              res.payload.kind === "substitute"
+                ? `，换上玩家 #${res.payload.in_player_id}`
+                : "（少打一人）"
+            }`,
+            "名单变更登记后不可撤销；仅对登记时间之后才开打的场次生效（created_at <= 场次 played_at）。",
+          ],
+          confirmLabel: "确认登记",
+          danger: true,
+        });
+        if (!ok) return;
         try {
           const response = await api.post(
             OPS_API.rosterChange(periodId),
@@ -3506,8 +3596,8 @@ function mountConsole(view, ctx, runtime, initialState) {
       autocomplete: "off",
     });
     const nsFields = {
-      team_id: field("队伍", nsTeam, { hint: "仅显示选人后的队伍。" }),
-      player_id: field("玩家", nsPlayer, { hint: "从所选队伍基础成员中选择；服务端接受曾在该队名单中的玩家。" }),
+      team_id: field("队伍", nsTeam, { hint: "显示选人后队伍（选人开始后即存在，包含 drafting/drafted）。" }),
+      player_id: field("玩家", nsPlayer, { hint: "从所选队伍曾属成员中选择；服务端接受曾在该队名单中的玩家。" }),
       note: field("备注（可选）", nsNote, { hint: "≤500 字；在任话事人放鸽子的 -7 备注会使用或回退为「选人开始后放鸽子」。" }),
     };
     const nsHint = el("p", { class: "meta" });
@@ -3529,7 +3619,7 @@ function mountConsole(view, ctx, runtime, initialState) {
       el(
         "p",
         { class: "meta" },
-        "已关车门（closed）及之后可登记；选人开始后（drafting/drafted）在任话事人放鸽子会记临阵脱逃 -7（每季一次）。放鸽子不改变比赛成员名单。",
+        "选人开始后（drafting/drafted）可登记（关车门时尚未分队）；在任话事人放鸽子会记临阵脱逃 -7（每季一次）。放鸽子不改变比赛成员名单。",
       ),
       nsForm,
     );
@@ -3551,11 +3641,22 @@ function mountConsole(view, ctx, runtime, initialState) {
           noShowMsg.show("请检查标红的输入项。", "error");
           return;
         }
-        const team = findTeam(bracketForCurrent(), nsTeam.value);
-        const member = teamMembers(team).find(
+        const team = findTeam(nsTeam.value);
+        const member = teamEverMembers(team).find(
           (m) => m.player_id === Number(res.payload.player_id),
         );
         const name = member && member.nickname ? member.nickname : `玩家 #${res.payload.player_id}`;
+        const ok = await showConfirm(runtime, {
+          title: "登记放鸽子",
+          message: `确认登记 ${name} 放鸽子（队伍 #${res.payload.team_id}）？`,
+          details: [
+            "放鸽子不改变比赛成员名单；在任话事人在选人开始后放鸽子会记临阵脱逃 -7（每季一次）。",
+            "如需少打/换人，请另行在「缺人/替补登记」登记。",
+          ],
+          confirmLabel: "确认登记",
+          danger: true,
+        });
+        if (!ok) return;
         try {
           const response = await api.post(OPS_API.noShow(periodId), res.payload);
           nsPlayer.value = "";
@@ -3574,7 +3675,7 @@ function mountConsole(view, ctx, runtime, initialState) {
         );
         if (!controls.canNoShow) {
           noShowMsg.show(
-            "仅已关车门（closed）及之后、本期未结算且赛季未结束时可以登记放鸽子。",
+            "仅选人开始后（drafting/drafted）、本期未结算且赛季未结束时可以登记放鸽子。",
             "error",
           );
           return false;
@@ -3723,9 +3824,8 @@ function mountConsole(view, ctx, runtime, initialState) {
 
   function syncRosterMembers() {
     if (!ui.period || !ui.period.roster) return;
-    const b = bracketForCurrent();
     const teamId = ui.period.roster.teamSelect.value;
-    const team = findTeam(b, teamId);
+    const team = findTeam(teamId);
     const members = teamMembers(team);
     if (team) {
       ui.period.roster.teamMembersHost.replaceChildren(
@@ -3754,7 +3854,7 @@ function mountConsole(view, ctx, runtime, initialState) {
     ];
     fillSelect(ui.period.roster.outSelect, outOptions, ui.period.roster.outSelect.value);
 
-    const cands = substituteCandidateOptions(data.state, b, teamId);
+    const cands = substituteCandidateOptions(data.state, bracketForCurrent(), teamId);
     const inOptions = [
       {
         value: "",
@@ -3771,9 +3871,8 @@ function mountConsole(view, ctx, runtime, initialState) {
 
   function syncNoShowMembers() {
     if (!ui.period || !ui.period.noShow) return;
-    const b = bracketForCurrent();
-    const team = findTeam(b, ui.period.noShow.teamSelect.value);
-    const members = teamMembers(team);
+    const team = findTeam(ui.period.noShow.teamSelect.value);
+    const members = teamEverMembers(team);
     const options = [
       {
         value: "",
@@ -3916,6 +4015,82 @@ function mountConsole(view, ctx, runtime, initialState) {
       ),
     );
     nodes.push(...details);
+
+    const changes = periodRosterChanges(data.state);
+    const teamById = new Map(currentTeams().map((t) => [Number(t.team_id), t]));
+    const playerById = new Map(
+      (Array.isArray(data.state && data.state.players) ? data.state.players : []).map((p) => [
+        Number(p.player_id),
+        p,
+      ]),
+    );
+    const nameOf = (pid) => {
+      if (pid === null || pid === undefined) return "—";
+      const p = playerById.get(Number(pid));
+      return p && p.nickname ? p.nickname : `玩家 #${pid}`;
+    };
+    const teamNameOf = (tid) => {
+      const t = teamById.get(Number(tid));
+      return t ? teamLabel(t) : `队伍 #${tid}`;
+    };
+    const changeKindLabel = (kind) => {
+      if (kind === "substitute") return "替补";
+      if (kind === "less_one") return "少打";
+      if (kind === "no_show") return "放鸽子";
+      return kind || "未知";
+    };
+    const changesBox = el("div", { class: "ops-settlement-block" });
+    changesBox.append(
+      el("h4", { class: "ops-subhead" }, `已登记名单变更 / 放鸽子（${changes.length}）`),
+    );
+    if (!changes.length) {
+      changesBox.append(el("p", { class: "muted" }, "尚无已登记的名单变更或放鸽子。"));
+    } else {
+      const matchList = bracketForCurrent() && Array.isArray(bracketForCurrent().matches)
+        ? bracketForCurrent().matches
+        : [];
+      const list = el("ul", { class: "ops-plain-list" });
+      for (const change of changes) {
+        const kind = change.kind;
+        const outText = nameOf(change.out_player_id);
+        const inText =
+          kind === "substitute"
+            ? nameOf(change.in_player_id)
+            : kind === "less_one"
+              ? "少打一人"
+              : "";
+        const text = `#${change.seq ?? "—"} ${changeKindLabel(kind)} · ${teamNameOf(change.team_id)} · 换下 ${outText}${inText ? ` → 换上 ${inText}` : ""}${change.note ? ` · 备注：${change.note}` : ""} · 登记 ${formatDateTimeOr(change.created_at)}`;
+        list.append(el("li", null, text));
+        if (kind === "substitute" || kind === "less_one") {
+          const played = matchList.filter((m) => m && m.played_at);
+          if (
+            played.length &&
+            change.created_at &&
+            !played.some((m) => String(m.played_at) >= String(change.created_at))
+          ) {
+            list.append(
+              el(
+                "li",
+                null,
+                notice(
+                  `⚠ 该${changeKindLabel(kind)}登记时间晚于已录入场次的 played_at，未作用于这些已打场次（已打完场次不追溯）。`,
+                  "warning",
+                ),
+              ),
+            );
+          }
+        }
+      }
+      changesBox.append(list);
+      changesBox.append(
+        el(
+          "p",
+          { class: "meta" },
+          "名单变更仅对 created_at <= 场次 played_at 的场次生效；已打完场次不追溯。放鸽子不改变成员名单。",
+        ),
+      );
+    }
+    nodes.push(changesBox);
     ui.period.summaryHost.replaceChildren(...nodes);
   }
 
@@ -4106,7 +4281,7 @@ function mountConsole(view, ctx, runtime, initialState) {
       dota_match_id: field("Dota 比赛 ID（可选）", dotaInput, { hint: "≤64 字符。" }),
       note: field("备注（可选）", noteInput, { hint: "≤500 字。" }),
       played_at: field("比赛时间 played_at（可选）", playedInput, {
-        hint: "未填则保留原记录时间或使用当前时间；若本期已登记缺人/替补，首次录入结果时必须填写（服务端校验）。允许窗口：选人完成后 7 天至当前时间 +5 分钟。",
+        hint: "未填则保留原记录时间或使用当前时间；若本期已登记缺人/替补，首次录入结果时必须填写（服务端校验）。允许窗口：选人完成前 7 天至当前时间 +5 分钟。名单变更仅对 played_at 晚于登记时间的场次生效。",
       }),
     };
     const formMsg = messageArea();
@@ -4276,6 +4451,35 @@ function mountConsole(view, ctx, runtime, initialState) {
     }
     wrap.append(matchesBox);
 
+    if (Array.isArray(result.roster_changes) && result.roster_changes.length) {
+      const changesBox = el("div", { class: "ops-settlement-block" });
+      changesBox.append(
+        el("h5", { class: "ops-subhead" }, `已登记名单变更（${result.roster_changes.length}）`),
+      );
+      const list = el("ul", { class: "ops-plain-list" });
+      for (const change of result.roster_changes) {
+        const kindLabel =
+          change.kind === "substitute"
+            ? "替补"
+            : change.kind === "less_one"
+              ? "少打"
+              : change.kind === "no_show"
+                ? "放鸽子"
+                : change.kind;
+        list.append(
+          el(
+            "li",
+            null,
+            `#${change.seq ?? "—"} ${kindLabel} · 队 #${change.team_id} · 换下 #${change.out_player_id}${
+              change.kind === "substitute" ? ` → 换上 #${change.in_player_id}` : ""
+            }${change.note ? ` · 备注：${change.note}` : ""}`,
+          ),
+        );
+      }
+      changesBox.append(list);
+      wrap.append(changesBox);
+    }
+
     const membersBox = el("div", { class: "ops-settlement-block" });
     membersBox.append(el("h5", { class: "ops-subhead" }, `各场参赛成员（${s.members.length}）`));
     if (!s.members.length) {
@@ -4390,8 +4594,8 @@ function mountConsole(view, ctx, runtime, initialState) {
     syncNoShowMembers();
     ns.control.setEnabled(controls.canNoShow);
     ns.hint.textContent = controls.canNoShow
-      ? "仅已关车门及之后可登记；选人开始后在任话事人放鸽子会记 -7（每季一次）。"
-      : `仅已关车门（closed）及之后、本期未结算且赛季未结束时可登记（当前期次：${periodStatusLabel(status)}）。`;
+      ? "仅选人开始后（drafting/drafted）可登记；在任话事人放鸽子会记 -7（每季一次）。"
+      : `仅选人开始后（drafting/drafted）、本期未结算且赛季未结束时可以登记放鸽子（当前期次：${periodStatusLabel(status)}）。`;
 
     // settlement
     const settle = ui.period.settle;

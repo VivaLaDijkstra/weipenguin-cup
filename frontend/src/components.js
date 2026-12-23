@@ -310,7 +310,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
     el(
       "span",
       { class: "field-hint" },
-      "默认不勾；勾选后进入话事人候选池（可能被选为话事人或候补）。不勾 = 只当宝可梦，不会被选上。报名截止前可改。",
+      "默认不勾；勾选即愿意担任话事人（进入候选池，运营可按规则移出候选）。不勾 = 只当宝可梦，不会被选上。报名截止前可改。",
     ),
     el("div", { class: "field-error", hidden: true }),
   );

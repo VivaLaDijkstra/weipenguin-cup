@@ -183,8 +183,14 @@ export async function renderVote(view, ctx) {
         badges.append(el("label", { class: "vote-check" }, cb, el("span", null, "投一票")));
       }
       // 「我投的」只表示已保存选票；草稿变更用「待保存」徽标区分。
+      // 初始 hidden 状态按 my_votes 渲染，供只读（terminated）卡片直接使用。
+      const savedNow = new Set((data.my_votes || []).map(Number));
       badges.append(
-        el("span", { class: "badge badge-mine", "data-saved-badge": String(pid) }, "我投的"),
+        el(
+          "span",
+          { class: "badge badge-mine", "data-saved-badge": String(pid), hidden: !savedNow.has(pid) },
+          "我投的",
+        ),
         el("span", { class: "badge badge-draft", "data-draft-badge": String(pid), hidden: true }, "待保存"),
       );
       node.append(badges);
@@ -478,7 +484,8 @@ export async function renderVote(view, ctx) {
 
   function applyData(fresh) {
     data = fresh;
-    if (votePhase(fresh) === "closed") dirty = false;
+    const freshPhase = votePhase(fresh);
+    if (freshPhase === "closed" || freshPhase === "terminated") dirty = false;
     const candIds = new Set((fresh.candidates || []).map((c) => Number(c.player_id)));
     if (!dirty) {
       selected = new Set((fresh.my_votes || []).map(Number));

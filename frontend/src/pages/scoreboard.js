@@ -77,6 +77,7 @@ export async function renderScoreboard(view, ctx) {
   let noticesKey = "";
   let mineKey = "";
   let summaryLockP = null;
+  let summaryCountEl = null;
   let playersCardNode = null;
 
   function restoreFileInput(input, file) {
@@ -118,6 +119,12 @@ export async function renderScoreboard(view, ctx) {
   // -------------------------------------------------------------------------
   // 状态 + 名单 + 反馈表单
   // -------------------------------------------------------------------------
+  function summaryCountValue(p) {
+    const count = Number(p.signup_count);
+    if (Number.isFinite(count)) return count;
+    return Array.isArray(p.players) ? p.players.length : 0;
+  }
+
   function summaryLockText(p) {
     const remainingMs = Number(p.score_lock_remaining_ms);
     const remaining =
@@ -133,6 +140,39 @@ export async function renderScoreboard(view, ctx) {
     }
   }
 
+  function syncSummaryCount() {
+    if (summaryCountEl) summaryCountEl.textContent = `名单人数：${summaryCountValue(payload)}`;
+  }
+
+  function syncFormTargets() {
+    if (!forms) return;
+    const others = (payload.players || []).filter((p) => Number(p.player_id) !== myId);
+    const validIds = new Set(others.map((p) => String(p.player_id)));
+    const syncOne = (select, placeholder, fieldNode, msgArea, label) => {
+      if (!select) return;
+      const previous = select.value;
+      const options = [el("option", { value: "" }, placeholder)];
+      for (const p of others) {
+        options.push(el("option", { value: String(p.player_id) }, p.nickname || `玩家 #${p.player_id}`));
+      }
+      select.replaceChildren(...options);
+      if (previous && validIds.has(previous)) {
+        select.value = previous;
+        if (fieldNode) setFieldError(fieldNode, "");
+      } else {
+        select.value = "";
+        if (previous) {
+          if (fieldNode) setFieldError(fieldNode, "该玩家已不在公示名单，请重新选择");
+          if (msgArea) {
+            msgArea.show(`你选择的${label}目标已不在公示名单，已清空选择；备注/截图草稿已保留。`, "warning");
+          }
+        }
+      }
+    };
+    syncOne(forms.disputeSelect, "请选择要异议的玩家", forms.disputeTargetField, forms.disputeMsg, "异议");
+    syncOne(forms.reportSelect, "请选择要举报的玩家", forms.reportTargetField, forms.reportMsg, "举报");
+  }
+
   function buildSummaryCard() {
     const summary = card(null);
     summary.append(
@@ -140,7 +180,7 @@ export async function renderScoreboard(view, ctx) {
         "div",
         { class: "status-line" },
         el("span", { class: `badge status-${payload.status || "none"}` }, seasonStatusLabel(payload.status)),
-        el("span", null, `名单人数：${payload.signup_count ?? 0}`),
+        (summaryCountEl = el("span", null, `名单人数：${summaryCountValue(payload)}`)),
       ),
     );
     if (payload.score_public) {
@@ -345,7 +385,17 @@ export async function renderScoreboard(view, ctx) {
       setTimeout(() => targetCard.classList.remove("attention"), 1500);
     }
 
-    return { disputeCard, reportCard, disputeSelect, reportSelect, focusTarget };
+    return {
+      disputeCard,
+      reportCard,
+      disputeSelect,
+      reportSelect,
+      disputeTargetField,
+      reportTargetField,
+      disputeMsg,
+      reportMsg,
+      focusTarget,
+    };
   }
 
   function buildPlayersCard(formsRef) {
@@ -418,6 +468,7 @@ export async function renderScoreboard(view, ctx) {
     forms = null;
     playersCardNode = null;
     summaryLockP = null;
+    summaryCountEl = null;
     contentHost.replaceChildren();
     if (!payload.published) {
       renderUnpublished();
@@ -819,14 +870,14 @@ export async function renderScoreboard(view, ctx) {
         renderContent();
       } else {
         syncSummaryClock();
-        if (
-          payload.published &&
-          playersCardNode &&
-          JSON.stringify(payload.players || []) !== playersSig
-        ) {
+        const playersChanged =
+          JSON.stringify(payload.players || []) !== playersSig;
+        if (playersChanged) syncSummaryCount();
+        if (payload.published && playersCardNode && playersChanged) {
           const nextCard = buildPlayersCard(forms);
           playersCardNode.replaceWith(nextCard);
           playersCardNode = nextCard;
+          syncFormTargets();
         }
       }
     }

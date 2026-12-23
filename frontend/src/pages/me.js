@@ -79,7 +79,7 @@ export async function renderMe(view, ctx) {
         el("span", { class: "badge badge-muted" }, "仅本人可见"),
       ),
     ),
-    kv("愿意当话事人", me.willing_captain ? "是（进入候选池）" : "否（只当宝可梦）"),
+    kv("愿意当话事人", me.willing_captain ? "是（已勾选愿意当话事人）" : "否（只当宝可梦）"),
     kv("战友", relationText(me.allies)),
     kv("宿敌", relationText(me.rivals)),
     kv("更新时间", formatDateTimeOr(me.updated_at)),

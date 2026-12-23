@@ -197,7 +197,7 @@ export async function renderHome(view, ctx) {
             { class: "meta" },
             my.can_edit
               ? "你已勾选「愿意当话事人」，报名截止前可修改。"
-              : "你已勾选「愿意当话事人」；报名已截止，仍进入候选池。",
+              : "你已勾选「愿意当话事人」；报名已截止。",
           ),
         );
       }

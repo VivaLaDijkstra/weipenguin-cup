@@ -1125,3 +1125,33 @@ input[type="file"] {
 .countdown-hint-warn {
   color: var(--warn);
 }
+
+
+.app-toast {
+  position: fixed;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 1000;
+  max-width: calc(100vw - 24px);
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 0.95rem;
+  line-height: 1.45;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  border: 1px solid var(--border-strong);
+}
+.app-toast-ok {
+  background: #1c3528;
+  color: #b8f0cd;
+  border-color: #2f6b4a;
+}
+.app-toast-error,
+.app-toast-warning {
+  background: #3b1f23;
+  color: #ffd0d0;
+  border-color: #7a3540;
+}
+.app-toast[hidden] {
+  display: none;
+}

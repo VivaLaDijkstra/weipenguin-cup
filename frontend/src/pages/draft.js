@@ -12,6 +12,7 @@ import {
   messageArea,
   notice,
   pageHeading,
+  showToast,
 } from "../components.js";
 import { formatPositions } from "../format.js";
 import { periodStatusLabel } from "../period-utils.js";
@@ -38,7 +39,7 @@ const TICK_MS = 500;
 
 function countdownClass(phase) {
   if (phase === "normal") return "draft-countdown countdown-normal";
-  if (phase === "grace") return "draft-countdown countdown-grace";
+  if (phase === "grace" || phase === "deadline") return "draft-countdown countdown-grace";
   if (phase === "expired") return "draft-countdown countdown-expired";
   return "draft-countdown";
 }
@@ -46,6 +47,9 @@ function countdownClass(phase) {
 function countdownHintText(cd, grace) {
   if (cd.phase === "grace") {
     return `处于宽限段（${grace} ms）：仍可点选，服务端按收到请求时刻判定是否按时。`;
+  }
+  if (cd.phase === "deadline") {
+    return "已到截止时刻：到达时刻 <= 截止时刻仍算按时，仍可点选；确认是否超时以服务端收到请求时刻为准。";
   }
   if (cd.phase === "expired") {
     return "本手已超时，正在等待服务端让位并刷新最新轮次…";
@@ -77,6 +81,7 @@ export async function renderDraft(view, ctx) {
   let pollSeq = 0;
   let inFlight = false;
   let lastExpiredKey = "";
+  let swapNoticeText = "";
 
   const heading = pageHeading(
     "选人页",
@@ -117,7 +122,7 @@ export async function renderDraft(view, ctx) {
       node.textContent = countdownHintText(cd, grace);
       node.classList.toggle(
         "countdown-hint-warn",
-        cd.phase === "grace" || cd.phase === "expired",
+        cd.phase === "grace" || cd.phase === "deadline" || cd.phase === "expired",
       );
     }
     if (data && data.status === "running" && cd.phase === "expired" && !busyPick) {
@@ -288,6 +293,7 @@ export async function renderDraft(view, ctx) {
       } else {
         wrap.append(notice("仅当前轮次话事人可点卡；你可只读围观，页面自动刷新。", "info"));
       }
+      if (swapNoticeText) wrap.append(notice(swapNoticeText, "warning"));
 
       const pickedCount = (data.pool || []).filter((p) => p && p.picked).length;
       const intervalMs = draftPollIntervalMs(data, myId);
@@ -575,6 +581,7 @@ export async function renderDraft(view, ctx) {
       pollError = "";
       applyState(res, { force: true });
       msg.show(`已选择 ${name}。`, "ok");
+      showToast(`已选择 ${name}。`, "ok");
       schedule();
     } catch (err) {
       if (stopped) return;
@@ -582,6 +589,7 @@ export async function renderDraft(view, ctx) {
       busyPlayerId = null;
       const info = pickErrorInfo(err);
       msg.show(info.message, "error");
+      showToast(info.message, "error");
       if (info.refresh) {
         // 立即重新 GET（409 stale_version / voided / state_conflict）
         await fetchDraft(true);
@@ -594,6 +602,27 @@ export async function renderDraft(view, ctx) {
 
   // ---------- 状态应用与轮询 ----------
   function applyState(fresh, { force = false } = {}) {
+    const prev = data;
+    if (
+      fresh &&
+      fresh.status === "running" &&
+      prev &&
+      prev.status === "running" &&
+      Number(fresh.pick_no) === Number(prev.pick_no) &&
+      fresh.current_captain_id !== prev.current_captain_id
+    ) {
+      const prevName = currentCaptainName(prev) || "上一话事人";
+      const newName = currentCaptainName(fresh) || "当前话事人";
+      swapNoticeText = `${prevName} 超时，顺位已让给 ${newName}（第 ${fresh.pick_no} 手重新计时）。`;
+    } else if (
+      !fresh ||
+      fresh.status !== "running" ||
+      !prev ||
+      fresh.status !== prev.status ||
+      Number(fresh.pick_no) !== Number(prev.pick_no)
+    ) {
+      swapNoticeText = "";
+    }
     data = fresh;
     if (fresh && fresh.server_now_ms !== undefined && fresh.server_now_ms !== null) {
       clockOffset = serverOffset(fresh.server_now_ms, Date.now());

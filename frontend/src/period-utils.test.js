@@ -313,7 +313,7 @@ test("boardControls：上车/下车、排队、冻结与状态提示", () => {
   queued.period.status = "boarding";
   const b2 = boardControls(queued);
   assert.equal(b2.queued, true);
-  assert.equal(b2.stateLabel, "排队中（第 17 号）");
+  assert.equal(b2.stateLabel, "排队中（seq 17）");
   assert.equal(b2.canLeave, true);
 
   const frozen = baseState({
@@ -368,7 +368,7 @@ test("myRoleSummary 展示在任/顶班/候补/在车上身份", () => {
   const sub = baseState({
     my: seatedMy({ role: "substitute", seated: false, source: null, seed_no: null, present: false }),
   });
-  assert.equal(myRoleSummary(sub), "候补话事人（未发车）");
+  assert.equal(myRoleSummary(sub), "候补话事人（未点发车）");
 
   const onBoard = baseState({
     my: {
@@ -381,7 +381,7 @@ test("myRoleSummary 展示在任/顶班/候补/在车上身份", () => {
       board_seq: 5,
     },
   });
-  assert.equal(myRoleSummary(onBoard), "报名者（宝可梦）· 在车上（第 5 号）");
+  assert.equal(myRoleSummary(onBoard), "报名者（宝可梦）· 在车上（seq 5）");
 });
 
 test("actionResultMessage 映射成功文案与幂等提示，endpoint 映射正确", () => {
@@ -466,4 +466,41 @@ test("periodFingerprint 忽略 now_ms 与写响应附加字段，状态变化则
   c.status = "boarding";
   assert.notEqual(periodFingerprint(a), periodFingerprint(c));
   assert.equal(periodFingerprint(null), "");
+});
+
+test("actionResultMessage 中间态与完成态区分（state 传入）", () => {
+  const midClose = {
+    status: "boarding",
+    period: { actions: { close: { count: 1, required: 4, completed: false } } },
+  };
+  assert.equal(
+    actionResultMessage("close", true, midClose),
+    "已记录关车门（1/4），等待其他话事人",
+  );
+  const doneClose = {
+    status: "closed",
+    period: { actions: { close: { count: 4, required: 4, completed: true } } },
+  };
+  assert.equal(actionResultMessage("close", true, doneClose), "已关车门");
+  const midStart = {
+    status: "closed",
+    period: { actions: { start_draft: { count: 2, required: 4, completed: false } } },
+  };
+  assert.equal(
+    actionResultMessage("start_draft", true, midStart),
+    "已记录开始选人（2/4），等待其他话事人",
+  );
+  const midReopen = {
+    status: "closed",
+    period: { actions: { reopen: { count: 1, required: 3, completed: false } } },
+  };
+  assert.equal(
+    actionResultMessage("reopen", true, midReopen),
+    "已记录重新开门（1/3），等待其他话事人",
+  );
+  const closedDepart = {
+    status: "closed",
+    period: { actions: { depart: { count: 4, required: 4, completed: false } } },
+  };
+  assert.match(actionResultMessage("depart", true, closedDepart), /重新开门/);
 });

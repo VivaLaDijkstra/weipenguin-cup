@@ -12,6 +12,7 @@ import {
   messageArea,
   notice,
   pageHeading,
+  showToast,
 } from "../components.js";
 import { electedViaLabel, formatDateTimeOr, formatPositions, seasonStatusLabel } from "../format.js";
 import {
@@ -79,6 +80,7 @@ export async function renderPeriod(view, ctx) {
   let busyAction = null;
   let lastKey = "";
   let pollError = "";
+  let pendingConfirm = null;
 
   const heading = pageHeading(
     "本期出勤",
@@ -178,8 +180,8 @@ export async function renderPeriod(view, ctx) {
       if (my.role === "captain" || my.role === "substitute") {
         bits.push(my.present ? "已点「发车」（来）" : "尚未点「发车」");
       }
-      if (my.on_board) bits.push(`在车上（第 ${my.board_seq ?? "—"} 号）`);
-      else if (my.queued) bits.push(`排队中（第 ${my.board_seq ?? "—"} 号）`);
+      if (my.on_board) bits.push(`在车上（seq ${my.board_seq ?? "—"}）`);
+      else if (my.queued) bits.push(`排队中（seq ${my.board_seq ?? "—"}）`);
       if (my.frozen) bits.push("车位冻结中（顶班话事人）");
       if (bits.length) wrap.append(el("p", { class: "meta" }, `我的状态：${bits.join(" · ")}`));
     } else if (ctx.session.player) {
@@ -437,16 +439,46 @@ export async function renderPeriod(view, ctx) {
     if (dc) {
       const item = el("div", { class: "action-item" });
       const busy = busyAction === dc.action;
-      const btn = button(busy ? "提交中…" : dc.label, {
-        class: dc.action === "undepart" ? "btn-ghost" : "btn-primary",
-        "data-action-btn": dc.action,
-        disabled: Boolean(busyAction) || !dc.enabled,
-        onclick: () => performWrite(dc.action),
-      });
-      const line = el("div", { class: "status-line" }, btn);
-      if (dc.clicked) line.append(el("span", { class: "badge badge-mine" }, "已点"));
-      item.append(line);
-      if (dc.hint) item.append(el("span", { class: "action-hint" }, dc.hint));
+      if (dc.action === "undepart" && pendingConfirm === "undepart") {
+        const line = el(
+          "div",
+          { class: "status-line" },
+          button("确认取消来？", {
+            class: "btn-danger",
+            "data-action-btn": "confirm-undepart",
+            disabled: Boolean(busyAction),
+            onclick: () => requestAction("undepart"),
+          }),
+          button("取消", {
+            class: "btn-ghost",
+            "data-action-btn": "cancel-confirm",
+            disabled: Boolean(busyAction),
+            onclick: () => {
+              pendingConfirm = null;
+              paint();
+            },
+          }),
+        );
+        item.append(
+          line,
+          el(
+            "span",
+            { class: "action-hint action-hint-warn" },
+            "再次确认取消来：会重算在任 4 席，可能挤出顶班候补并改变车上/排队顺序。",
+          ),
+        );
+      } else {
+        const btn = button(busy ? "提交中…" : dc.label, {
+          class: dc.action === "undepart" ? "btn-ghost" : "btn-primary",
+          "data-action-btn": dc.action,
+          disabled: Boolean(busyAction) || !dc.enabled,
+          onclick: () => requestAction(dc.action),
+        });
+        const line = el("div", { class: "status-line" }, btn);
+        if (dc.clicked) line.append(el("span", { class: "badge badge-mine" }, "已点"));
+        item.append(line);
+        if (dc.hint) item.append(el("span", { class: "action-hint" }, dc.hint));
+      }
       if (my.role === "substitute" && my.present && !my.seated && period.status !== "closed") {
         item.append(
           el("span", { class: "action-hint" }, "已点「发车」但未进在任 4 席（正式优先）；有空位时按候补顺位（第 5 → 第 6）补入。"),
@@ -464,14 +496,43 @@ export async function renderPeriod(view, ctx) {
         const busy = busyAction === key;
         const cls =
           key === "clear" ? "btn-danger" : key === "reopen" ? "btn-ghost" : "btn-primary";
-        const btn = button(busy ? "提交中…" : s.buttonLabel, {
-          class: cls,
-          "data-action-btn": key,
-          disabled: Boolean(busyAction) || s.disabled,
-          onclick: () => performWrite(key),
-        });
-        const item = el("div", { class: "action-item" }, btn);
-        if (s.hint) item.append(el("span", { class: "action-hint" }, s.hint));
+        const item = el("div", { class: "action-item" });
+        if (pendingConfirm === key) {
+          const confirmBtn = button(`确认${s.label || key}？`, {
+            class: cls,
+            "data-action-btn": `confirm-${key}`,
+            disabled: Boolean(busyAction),
+            onclick: () => requestAction(key),
+          });
+          const cancelBtn = button("取消", {
+            class: "btn-ghost",
+            "data-action-btn": "cancel-confirm",
+            disabled: Boolean(busyAction),
+            onclick: () => {
+              pendingConfirm = null;
+              paint();
+            },
+          });
+          item.append(el("div", { class: "status-line" }, confirmBtn, cancelBtn));
+          item.append(
+            el(
+              "span",
+              { class: "action-hint action-hint-warn" },
+              key === "clear"
+                ? "再次确认清车：会清空上车名单与冻结快照并回到未发车状态（不可撤销）。"
+                : "再次确认开始选人：进入选人后 20 人名单冻结，不可返回修改。",
+            ),
+          );
+        } else {
+          const btn = button(busy ? "提交中…" : s.buttonLabel, {
+            class: cls,
+            "data-action-btn": key,
+            disabled: Boolean(busyAction) || s.disabled,
+            onclick: () => requestAction(key),
+          });
+          item.append(btn);
+          if (s.hint) item.append(el("span", { class: "action-hint" }, s.hint));
+        }
         grid.append(item);
       }
       controls.append(grid);
@@ -632,15 +693,16 @@ export async function renderPeriod(view, ctx) {
       wrap.append(el("p", { class: "muted" }, "暂无排队。"));
     } else {
       const list = el("div", { class: "roster-block" });
-      for (const row of queue) {
+      for (const [qIdx, row] of queue.entries()) {
         const head = el(
           "div",
           { class: "player-head" },
-          el("span", { class: "rank-badge" }, `第 ${row.seq ?? "—"} 号`),
+          el("span", { class: "rank-badge" }, `排队第 ${qIdx + 1} 位`),
           el("span", { class: "player-name" }, playerName(row)),
           isMe(row, me) || row.is_me ? el("span", { class: "badge badge-mine" }, "我") : null,
         );
         const bits = [];
+        if (row.seq !== null && row.seq !== undefined) bits.push(`seq ${row.seq}`);
         if (row.sp !== null && row.sp !== undefined) bits.push(`SP ${row.sp}`);
         if (row.mmr !== null && row.mmr !== undefined) bits.push(`MMR ${row.mmr}`);
         const item = el("div", { class: "list-item" }, head);
@@ -720,6 +782,10 @@ export async function renderPeriod(view, ctx) {
   }
 
   function applyData(fresh, { force = false } = {}) {
+    if (pendingConfirm && fresh) {
+      const keyNow = periodFingerprint(fresh);
+      if (keyNow !== lastKey) pendingConfirm = null;
+    }
     data = fresh;
     const key = periodFingerprint(fresh);
     const changed = key !== lastKey;
@@ -729,6 +795,18 @@ export async function renderPeriod(view, ctx) {
   }
 
   // ---------- 写操作 ----------
+  function requestAction(action) {
+    if (action === "clear" || action === "start_draft" || action === "undepart") {
+      if (pendingConfirm !== action) {
+        pendingConfirm = action;
+        paint();
+        return;
+      }
+      pendingConfirm = null;
+    }
+    performWrite(action);
+  }
+
   async function performWrite(action) {
     if (stopped || busyAction) return;
     const endpoint = periodActionEndpoint(action);
@@ -751,16 +829,18 @@ export async function renderPeriod(view, ctx) {
       applyData(res, { force: true });
       const changedFlag = !(res && res.changed === false);
       const messageAction = res && res.action ? res.action : action;
-      let text = actionResultMessage(messageAction, changedFlag);
-      if (action === "start_draft" && changedFlag && res && res.status === "drafting") {
+      let text = actionResultMessage(messageAction, changedFlag, res);
+      if (action === "start_draft" && res && res.status === "drafting") {
         text = `${text}，可前往选人页。`;
       }
       msg.show(text, "ok");
+      showToast(text, "ok");
       schedule();
     } catch (err) {
       if (stopped) return;
       busyAction = null;
       msg.show(errorMessage(err), "error");
+      showToast(errorMessage(err), "error");
       paint();
       await fetchState(true);
     }

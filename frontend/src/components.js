@@ -351,3 +351,24 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
     },
   };
 }
+
+
+let _appToastTimer = null;
+
+/** 视口内固定 toast（写操作结果在长页面/手机上也可见）。 */
+export function showToast(message, kind = "ok") {
+  if (typeof document === "undefined" || !document.body) return;
+  let node = document.getElementById("app-toast");
+  if (!node) {
+    node = el("div", { id: "app-toast", class: "app-toast", role: "status", "aria-live": "polite" });
+    document.body.append(node);
+  }
+  node.className = `app-toast app-toast-${kind}`;
+  node.textContent = message;
+  node.hidden = false;
+  if (_appToastTimer) clearTimeout(_appToastTimer);
+  _appToastTimer = setTimeout(() => {
+    const current = document.getElementById("app-toast");
+    if (current) current.hidden = true;
+  }, 4000);
+}

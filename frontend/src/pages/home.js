@@ -186,7 +186,7 @@ export async function renderHome(view, ctx) {
       if (period.status === "idle") {
         periodSub = `${pno} · 未发车 · 话事人来 ${Number(period.captains_present || 0)} 人`;
       } else if (period.status === "boarding") {
-        periodSub = `${pno} · 已发车 · 车上 ${Number(period.boarding_count || 0)}/16`;
+        periodSub = `${pno} · 已发车 · 已上车 ${Number(period.boarding_count || 0)} 人`;
       } else if (period.status === "closed") {
         periodSub = `${pno} · 已关车门 · 名单 ${Number(period.roster_count || 0)}/20`;
       } else if (period.status === "drafting") {

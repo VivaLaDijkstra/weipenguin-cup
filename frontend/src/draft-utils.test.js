@@ -152,9 +152,21 @@ test("countdownState：普通倒计时、宽限段、超时与 offset 校正", (
   assert.equal(graceEnd.phase, "grace");
   assert.equal(graceEnd.seconds, 1);
 
-  // 到达/超过 void_at：超时
-  const expired = countdownState({
+  // 恰好等于 void_at：仍按时，显示截止时刻可点提示（strict > 才 expired）
+  const atDeadline = countdownState({
     nowLocalMs: voidAt,
+    offsetMs: 0,
+    turnStartedAtMs: started,
+    turnVoidAtMs: voidAt,
+    graceMs: grace,
+  });
+  assert.equal(atDeadline.phase, "deadline");
+  assert.match(atDeadline.text, /仍可点选/);
+  assert.equal(atDeadline.seconds, 0);
+
+  // 超过 void_at：超时
+  const expired = countdownState({
+    nowLocalMs: voidAt + 1,
     offsetMs: 0,
     turnStartedAtMs: started,
     turnVoidAtMs: voidAt,
@@ -199,7 +211,15 @@ test("countdownState：grace_ms=0 时到 60 秒即超时", () => {
     turnVoidAtMs: voidAt,
     graceMs: 0,
   });
-  assert.equal(atVoid.phase, "expired");
+  assert.equal(atVoid.phase, "deadline");
+  const afterVoid = countdownState({
+    nowLocalMs: voidAt + 1,
+    offsetMs: 0,
+    turnStartedAtMs: started,
+    turnVoidAtMs: voidAt,
+    graceMs: 0,
+  });
+  assert.equal(afterVoid.phase, "expired");
 });
 
 test("countdownState：本机时钟偏差由 offset 抵消", () => {

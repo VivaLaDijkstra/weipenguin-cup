@@ -1138,6 +1138,7 @@ def _build_state(
                 "nickname": row.get("nickname"),
                 "sp": int(row["sp"]),
                 "positions": row.get("positions", []),
+                "intro": row.get("intro") or "",
                 "picked": is_picked,
                 "picked_by": int(pick["captain_id"]) if pick is not None else None,
                 "picked_by_seed": (

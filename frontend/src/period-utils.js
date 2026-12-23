@@ -63,10 +63,40 @@ export const PERIOD_ACTION_MESSAGES = Object.freeze({
   "start-draft": "已开始选人",
 });
 
-/** 写操作成功提示；changed=false 也给出无害提示（幂等重复点击）。 */
-export function actionResultMessage(action, changed = true) {
+const COUNTED_ACTIONS = new Set(["depart", "close", "reopen", "clear", "start_draft"]);
+
+/**
+ * 写操作成功提示；changed=false 也给出无害提示（幂等重复点击）。
+ * 传入最新 state 时，关车门/重新开门/清车/开始选人未达阈值会显示
+ * 「已记录 xx（1/4），等待其他话事人」，避免把中间态误报成完成态。
+ */
+export function actionResultMessage(action, changed = true, state = null) {
   if (changed === false) return "已记录（状态未变化）";
-  return PERIOD_ACTION_MESSAGES[action] || "操作成功";
+  const key = action === "start-draft" ? "start_draft" : action;
+  const base = PERIOD_ACTION_MESSAGES[key] || PERIOD_ACTION_MESSAGES[action] || "操作成功";
+  if (state && COUNTED_ACTIONS.has(key)) {
+    const status = state.status;
+    const periodActions = (state.period && state.period.actions) || {};
+    const info = periodActions[key] || {};
+    const count = Number.isFinite(Number(info.count)) ? Number(info.count) : 0;
+    const required = Number.isFinite(Number(info.required)) ? Number(info.required) : 0;
+    const completedNow =
+      (key === "close" && status === "closed" && info.completed === true) ||
+      (key === "reopen" && status === "boarding" && info.completed === true) ||
+      (key === "clear" && status === "idle") ||
+      (key === "start_draft" && status === "drafting") ||
+      (key === "depart" && status === "boarding" && info.completed === true) ||
+      info.completed === true;
+    if (completedNow) return base;
+    if (key === "depart" && status === "closed") {
+      return "已记录（来）；当前已关车门，需先 3/4 重新开门后才会重算在任 4 席。";
+    }
+    if (key === "depart" && status === "boarding") return base;
+    if (required > 0) {
+      return `已记录${actionLabel(key)}（${count}/${required}），等待其他话事人`;
+    }
+  }
+  return base;
 }
 
 function toPositiveInt(value, fallback) {
@@ -308,9 +338,9 @@ export function boardControls(data) {
   if (my.frozen) {
     stateLabel = `车位冻结中（顶班话事人；原 seq ${my.board_seq ?? "—"}）`;
   } else if (my.on_board) {
-    stateLabel = `我在车上（第 ${my.board_seq ?? "—"} 号）`;
+    stateLabel = `我在车上（seq ${my.board_seq ?? "—"}）`;
   } else if (my.queued) {
-    stateLabel = `排队中（第 ${my.board_seq ?? "—"} 号）`;
+    stateLabel = `排队中（seq ${my.board_seq ?? "—"}）`;
   }
   const canBoard = Boolean(my.can_board);
   const canLeave = Boolean(my.can_leave);
@@ -367,14 +397,14 @@ export function myRoleSummary(data) {
     return `在任话事人${seed ? ` · ${seed} 号种子` : ""}`;
   }
   if (my.role === "captain") {
-    return my.present ? "正式话事人（已发车，未在任）" : "正式话事人（未发车）";
+    return my.present ? "正式话事人（已发车，未在任）" : "正式话事人（未点发车）";
   }
   if (my.role === "substitute") {
-    return my.present ? "候补话事人（已发车，未在任）" : "候补话事人（未发车）";
+    return my.present ? "候补话事人（已发车，未在任）" : "候补话事人（未点发车）";
   }
   if (my.frozen) return "报名者（宝可梦）· 车位冻结";
-  if (my.on_board) return `报名者（宝可梦）· 在车上（第 ${my.board_seq ?? "—"} 号）`;
-  if (my.queued) return `报名者（宝可梦）· 排队中（第 ${my.board_seq ?? "—"} 号）`;
+  if (my.on_board) return `报名者（宝可梦）· 在车上（seq ${my.board_seq ?? "—"}）`;
+  if (my.queued) return `报名者（宝可梦）· 排队中（seq ${my.board_seq ?? "—"}）`;
   return "报名者（宝可梦）";
 }
 

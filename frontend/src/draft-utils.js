@@ -106,7 +106,7 @@ export function countdownState({
     };
   }
   const voidInMs = voidAt - serverNowMs;
-  if (serverNowMs >= voidAt) {
+  if (serverNowMs > voidAt) {
     return {
       phase: "expired",
       text: "超时，等待让位…",
@@ -117,12 +117,24 @@ export function countdownState({
       graceMs: grace,
     };
   }
+  if (serverNowMs === voidAt) {
+    // FR-5.6: now_ms == turn_void_at_ms 仍算按时；严格 > 才触发超时。
+    return {
+      phase: "deadline",
+      text: "截止时刻 · 仍可点选",
+      seconds: 0,
+      serverNowMs,
+      voidInMs: 0,
+      remainingMs: 0,
+      graceMs: grace,
+    };
+  }
   const normalEnd = started + turnMs;
   if (serverNowMs >= normalEnd && voidAt > normalEnd) {
     const seconds = Math.max(1, Math.ceil((voidAt - serverNowMs) / 1000));
     return {
       phase: "grace",
-      text: `宽限中 · 剩 ${seconds} 秒`,
+      text: "宽限中 · 仍可点选",
       seconds,
       serverNowMs,
       voidInMs,

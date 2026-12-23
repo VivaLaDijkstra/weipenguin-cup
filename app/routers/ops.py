@@ -50,7 +50,9 @@ from sqlalchemy.engine import Connection
 
 from app import clock, config, db, session
 from app.services import audit, players, queries
+from app.services import bracket as bracket_service
 from app.services import ops as ops_service
+from app.services import roster_changes as roster_changes_service
 from app.services import season as season_service
 
 router = APIRouter(tags=["ops"])
@@ -987,6 +989,70 @@ def ops_reset_password(
         session.require_ops(conn, request)
         return ops_service.reset_player_password(
             conn, player_id, data.get("new_password"), now_ms=now_ms
+        )
+
+
+# ---------------------------------------------------------------------------
+# P3: match results / roster changes / no-show
+# ---------------------------------------------------------------------------
+
+
+@router.post("/ops/matches/{match_id}/result")
+def ops_match_result(
+    match_id: int, request: Request, payload: Any = Body(default=None)
+) -> dict[str, Any]:
+    """Record/modify a match result (semi → final backfill; audit; FR-7.2)."""
+    players.enforce_same_origin(request)
+    now_ms = clock.now_ms()
+    with db.write_connect() as conn:
+        session.require_ops(conn, request)
+        data = _require_json_object(payload)
+        return bracket_service.record_match_result(
+            conn, match_id, data, now_ms=now_ms
+        )
+
+
+@router.post("/ops/periods/{period_id}/roster-change")
+def ops_roster_change(
+    period_id: int, request: Request, payload: Any = Body(default=None)
+) -> dict[str, Any]:
+    """Register a ``substitute`` / ``less_one`` roster change (FR-7.5)."""
+    players.enforce_same_origin(request)
+    now_ms = clock.now_ms()
+    with db.write_connect() as conn:
+        session.require_ops(conn, request)
+        data = _require_json_object(payload)
+        return roster_changes_service.register_roster_change(
+            conn,
+            period_id,
+            data.get("team_id"),
+            data.get("kind"),
+            data.get("out_player_id"),
+            in_player_id=data.get("in_player_id"),
+            note=data.get("note"),
+            actor="ops",
+            now_ms=now_ms,
+        )
+
+
+@router.post("/ops/periods/{period_id}/no-show")
+def ops_no_show(
+    period_id: int, request: Request, payload: Any = Body(default=None)
+) -> dict[str, Any]:
+    """Mark a no-show (``kind='no_show'``; captain penalty when drafting)."""
+    players.enforce_same_origin(request)
+    now_ms = clock.now_ms()
+    with db.write_connect() as conn:
+        session.require_ops(conn, request)
+        data = _require_json_object(payload)
+        return roster_changes_service.register_no_show(
+            conn,
+            period_id,
+            data.get("team_id"),
+            data.get("player_id"),
+            note=data.get("note"),
+            actor="ops",
+            now_ms=now_ms,
         )
 
 

@@ -80,7 +80,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from app import clock, config, db
-from app.services import audit, players as players_service, scoring
+from app.services import audit, bracket as bracket_service
+from app.services import players as players_service, scoring
 
 TOTAL_PICKS = 16
 DONE_PICK_NO = 17
@@ -950,6 +951,14 @@ def finalize_draft(
                 "title_event_keys": [event["event_key"] for event in title_events],
             },
             created_at=created_at,
+        )
+
+    # P3-A: once the period is `drafted`, create the three BT pairings and the
+    # semi/final match tree in the same transaction (idempotent on replay).
+    fresh_after = _load_period_by_id(conn, period_id)
+    if fresh_after is not None and fresh_after.get("status") == "drafted":
+        bracket_service.create_pairings_and_matches(
+            conn, period_id, computed_at=created_at
         )
 
 

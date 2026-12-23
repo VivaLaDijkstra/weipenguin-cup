@@ -1,5 +1,8 @@
-"""Public bracket/standings/grudges routes (P1-C grudge board implemented now;
-bracket/standings/report/honors routes arrive with later phases)."""
+"""Public bracket/standings/grudges routes.
+
+P1-C grudge board and P3-A/P3-B bracket read model implemented here;
+standings/report/honors routes arrive with later phases.
+"""
 from __future__ import annotations
 
 from typing import Any
@@ -8,9 +11,17 @@ from fastapi import APIRouter
 from sqlalchemy import text
 
 from app import db
+from app.services import bracket as bracket_service
 from app.services import players, relations
 
 router = APIRouter(tags=["bracket"])
+
+
+@router.get("/bracket")
+def get_bracket() -> dict[str, Any]:
+    """Public bracket: teams + SP, three BT pairing schemes, matches/results."""
+    with db.connect() as conn:
+        return bracket_service.get_bracket_payload(conn)
 
 
 @router.get("/grudges")

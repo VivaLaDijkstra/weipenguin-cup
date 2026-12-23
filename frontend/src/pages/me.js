@@ -6,6 +6,7 @@ import {
   buildProfileFields,
   button,
   card,
+  clearFieldError,
   link,
   loadErrorNode,
   loadingView,
@@ -118,6 +119,17 @@ export async function renderMe(view, ctx) {
     );
     const editCard = card("修改报名资料", form);
     nodes.push(editCard);
+
+    const clearOnEdit = (ev) => {
+      const holder =
+        ev.target && typeof ev.target.closest === "function"
+          ? ev.target.closest(".field")
+          : null;
+      if (holder) clearFieldError(holder);
+      msg.clear();
+    };
+    form.addEventListener("input", clearOnEdit);
+    form.addEventListener("change", clearOnEdit);
 
     let submitting = false;
     form.addEventListener("submit", async (ev) => {

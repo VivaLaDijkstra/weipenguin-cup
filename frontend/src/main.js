@@ -156,6 +156,11 @@ export async function render(root, pathname) {
   await refreshSession().catch(() => {});
   if (token !== renderToken) return;
 
+  // SPA 路由切换回到页面顶部，避免沿用上一页滚动位置（成功横幅/标题被卷走）。
+  if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+    window.scrollTo(0, 0);
+  }
+
   const matched = matchRoute(path);
   const header = buildHeader(path);
   const main = el("main");

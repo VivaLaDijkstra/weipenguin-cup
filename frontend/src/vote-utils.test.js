@@ -47,8 +47,9 @@ test("votePhase 判定阶段", () => {
   assert.equal(votePhase({ status: "captain_vote", round_status: "closed" }), "closed");
   assert.equal(votePhase({ status: "captains_set", round_status: "closed" }), "closed");
   assert.equal(votePhase({ status: "ongoing", round_status: "closed" }), "closed");
-  assert.equal(votePhase({ status: "ended_early", round_status: null }), "closed");
-  assert.equal(votePhase({ status: "ended_early", round_status: "open" }), "closed");
+  assert.equal(votePhase({ status: "ended_early", round_status: null }), "terminated");
+  assert.equal(votePhase({ status: "ended_early", round_status: "open" }), "terminated");
+  assert.equal(votePhase({ status: "ended_early", round_status: "closed" }), "closed");
   assert.equal(votePhase({ status: "captains_set", round_status: null, ranking: [] }), "pending");
   assert.equal(
     votePhase({ status: "captains_set", round_status: null, ranking: [{ rank: 1 }] }),

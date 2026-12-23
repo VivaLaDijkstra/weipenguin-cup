@@ -6,6 +6,7 @@ import {
   buildProfileFields,
   button,
   card,
+  clearFieldError,
   field,
   link,
   loadErrorNode,
@@ -76,6 +77,18 @@ export async function renderSignup(view, ctx) {
     form.append(inviteField);
   }
 
+  // 输入/勾选时清除该字段的旧校验错误与顶部旧提示（避免已填合法值仍显示红字）。
+  const clearOnEdit = (ev) => {
+    const holder =
+      ev.target && typeof ev.target.closest === "function"
+        ? ev.target.closest(".field")
+        : null;
+    if (holder) clearFieldError(holder);
+    msg.clear();
+  };
+  form.addEventListener("input", clearOnEdit);
+  form.addEventListener("change", clearOnEdit);
+
   const submitBtn = button("提交报名", { type: "submit", class: "btn-primary btn-block" });
   form.append(
     el("div", { class: "form-actions" }, submitBtn),
@@ -102,11 +115,19 @@ export async function renderSignup(view, ctx) {
     msg.clear();
     const raw = fields.read();
     const check = validateSignupForm(raw);
-    fields.setErrors(check.errors);
     const invite = inviteInput ? inviteInput.value.trim() : "";
-    if (inviteField) setFieldError(inviteField, "");
-    if (!check.ok) {
-      msg.show(firstErrorMessage(check.errors), "error");
+    const inviteError = inviteField && !invite ? "请填写邀请码" : "";
+    fields.setErrors(check.errors);
+    if (inviteField) setFieldError(inviteField, inviteError);
+    if (!check.ok || inviteError) {
+      if (inviteError && check.ok) {
+        inviteField.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (typeof inviteInput.focus === "function") inviteInput.focus({ preventScroll: true });
+      }
+      msg.show(
+        inviteError && check.ok ? inviteError : firstErrorMessage(check.errors),
+        "error",
+      );
       return;
     }
 
@@ -126,7 +147,15 @@ export async function renderSignup(view, ctx) {
       ctx.navigate("/me", { replace: true });
       return;
     } catch (err) {
-      msg.show(errorMessage(err), "error");
+      const message = errorMessage(err);
+      msg.show(message, "error");
+      if (inviteField && /邀请码/.test(message)) {
+        setFieldError(inviteField, message);
+        inviteField.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (typeof inviteInput.focus === "function") inviteInput.focus({ preventScroll: true });
+      } else if (msg.node && typeof msg.node.scrollIntoView === "function") {
+        msg.node.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
       submitting = false;
       submitBtn.disabled = false;
       submitBtn.textContent = "提交报名";

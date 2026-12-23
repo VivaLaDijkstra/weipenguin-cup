@@ -281,6 +281,16 @@ footer p {
   color: #b8f0cd;
 }
 
+.badge-mine.badge-pending-remove {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.badge-draft {
+  background: #3a2f16;
+  color: #ffe1a8;
+}
+
 .badge-elected {
   background: #3a3116;
   color: #ffe08a;
@@ -720,6 +730,11 @@ input[type="file"] {
   border-radius: 8px;
   background: #11161e;
   cursor: pointer;
+}
+
+.vote-check.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .ballot-bar {

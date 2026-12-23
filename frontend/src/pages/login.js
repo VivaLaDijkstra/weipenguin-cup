@@ -51,7 +51,7 @@ export function renderLogin(view, ctx) {
 
   const cardNode = card(
     null,
-    notice("忘记密码请联系运营重置。登录状态在浏览器中保持 7 天（remaining < 3 天时写操作会自动续期）。", "info"),
+    notice("忘记密码请联系运营重置。登录状态在浏览器中保持 7 天，使用中会自动续期。", "info"),
     msg.node,
     form,
     el("p", { class: "meta" }, "还没报名？", link("/signup", "去报名")),

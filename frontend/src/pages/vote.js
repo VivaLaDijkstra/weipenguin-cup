@@ -59,7 +59,7 @@ export async function renderVote(view, ctx) {
 
   const heading = pageHeading(
     "投票选话事人",
-    `每人最多投 ${MAX_BALLOT} 位候选人，可少投、可投自己；投票期内可整张选票覆盖改票。票数与排名实时公开。`,
+    `每人最多投 ${MAX_BALLOT} 位候选人，可少投、可投自己；投票期内可随时改票：取消/更换勾选后重新点「保存选票」，以最后一次保存为准。票数与排名实时公开。`,
   );
   const msg = messageArea();
   const statusHost = el("div");
@@ -82,13 +82,24 @@ export async function renderVote(view, ctx) {
       el("span", { class: `badge status-${data.status || "none"}` }, seasonStatusLabel(data.status)),
       phase === "open" ? el("span", { class: "badge badge-strong" }, "投票进行中") : null,
       phase === "closed" ? el("span", { class: "badge" }, "投票已结束") : null,
+      phase === "terminated" ? el("span", { class: "badge badge-warn" }, "投票提前终止") : null,
     );
     wrap.append(line);
 
     const bits = [];
     if (data.opened_at) bits.push(`开启：${formatDateTimeOr(data.opened_at)}`);
     if (data.closed_at) bits.push(`关闭：${formatDateTimeOr(data.closed_at)}`);
-    bits.push(`话事人 ${maxSlots()} 席 + 候补 2 位（第 5、6 名）`);
+    const slots = maxSlots();
+    const totalCandidates =
+      Number(data.candidate_count) || (Array.isArray(data.candidates) ? data.candidates.length : 0);
+    const subCount = Math.max(0, Math.min(2, totalCandidates - slots));
+    let slotText = `话事人 ${slots} 席`;
+    if (subCount > 0) {
+      const subRanks = [];
+      for (let i = 1; i <= subCount; i += 1) subRanks.push(String(slots + i));
+      slotText += ` + 候补 ${subCount} 位（第 ${subRanks.join("、")} 名）`;
+    }
+    bits.push(slotText);
     if (data.candidate_count) bits.push(`候选人 ${data.candidate_count} 位`);
     wrap.append(el("p", { class: "meta" }, bits.join(" · ")));
 
@@ -108,19 +119,21 @@ export async function renderVote(view, ctx) {
         const names = tiedCandidateNames(data);
         wrap.append(
           notice(
-            `当前第 4 名出现边界并列${names.length ? `（${names.join("、")}）` : ""}：关闭投票时将按「成立恩怨对数 → 成立羁绊对数 → 抽签」自动裁决，不加投轮。`,
+            `当前第 4 名出现边界并列${names.length ? `（${names.join("、")}）` : ""}：关闭投票时将按「成立恩怨对数（宿敌） → 成立羁绊对数（战友） → 抽签」自动裁决，不加投轮（不会加赛）。`,
             "warning",
           ),
         );
       }
     } else if (phase === "closed") {
       if (Array.isArray(data.ranking) && data.ranking.length) {
-        wrap.append(notice("投票已关闭，话事人已产生；下方为完整名次（含第 5、6 名候补话事人）。", "ok"));
+        wrap.append(notice("投票已关闭，话事人已产生；下方为完整名次（含候补话事人）。", "ok"));
       } else if (data.status === "ended_early") {
         wrap.append(notice("赛季已提前结束，未产生投票结果。", "warning"));
       } else {
         wrap.append(notice("投票已结束。", "info"));
       }
+    } else if (phase === "terminated") {
+      wrap.append(notice("赛季已提前结束，投票未结票，未产生话事人（下方仅显示候选人列表）。", "warning"));
     }
     statusHost.append(wrap);
   }
@@ -169,7 +182,11 @@ export async function renderVote(view, ctx) {
         });
         badges.append(el("label", { class: "vote-check" }, cb, el("span", null, "投一票")));
       }
-      badges.append(el("span", { class: "badge badge-mine", "data-mine-badge": String(pid) }, "我投的"));
+      // 「我投的」只表示已保存选票；草稿变更用「待保存」徽标区分。
+      badges.append(
+        el("span", { class: "badge badge-mine", "data-saved-badge": String(pid) }, "我投的"),
+        el("span", { class: "badge badge-draft", "data-draft-badge": String(pid), hidden: true }, "待保存"),
+      );
       node.append(badges);
     }
     return node;
@@ -187,7 +204,7 @@ export async function renderVote(view, ctx) {
         "section",
         { class: "card" },
         el("h3", { class: "card-title" }, "最终名次"),
-        el("p", { class: "muted" }, "前 4 名当选话事人；第 5、6 名为候补话事人；其余为未当选。"),
+        el("p", { class: "muted" }, "前 4 名当选话事人；候补话事人按实际候选人数顺位（第 5、6 名）；其余为未当选。"),
         el("div", { class: "candidate-list" }, rows.map((c) => candidateCard(c, { mode: "closed" }))),
       ),
     );
@@ -231,7 +248,7 @@ export async function renderVote(view, ctx) {
           el(
             "p",
             { class: "meta" },
-            `边界票数：${boundary.votes ?? "—"} 票 · 待决胜席位：${boundary.slots ?? "—"} 个 · 规则：成立恩怨对数 → 成立羁绊对数 → 抽签`,
+            `边界票数：${boundary.votes ?? "—"} 票 · 待决胜席位：${boundary.slots ?? "—"} 个 · 规则：成立恩怨对数（宿敌） → 成立羁绊对数（战友） → 抽签`,
           ),
           el("ul", { class: "tie-list" }, ...items),
         ),
@@ -269,7 +286,24 @@ export async function renderVote(view, ctx) {
     const candidates = Array.isArray(data.candidates) ? data.candidates : [];
 
     if (phase === "closed") {
-      renderClosed(candidates);
+      // 只有已经结票且后端给出完整 ranking 才渲染最终名次。
+      if (Array.isArray(data.ranking) && data.ranking.length) renderClosed(candidates);
+      return;
+    }
+    if (phase === "terminated") {
+      if (candidates.length) {
+        bodyHost.append(
+          card(
+            "候选人（投票提前终止）",
+            el("p", { class: "muted" }, "赛季提前结束，以下候选人未产生话事人/候补结果；票数仅供参考。"),
+            el(
+              "div",
+              { class: "candidate-list" },
+              candidates.map((c) => candidateCard(c, { mode: "open", canVote: false })),
+            ),
+          ),
+        );
+      }
       return;
     }
     if (phase === "signup") return;
@@ -321,13 +355,32 @@ export async function renderVote(view, ctx) {
     for (const cardNode of bodyHost.querySelectorAll(".candidate-card")) {
       const pid = Number(cardNode.getAttribute("data-player-id"));
       const cb = cardNode.querySelector("input[type='checkbox'][data-candidate-id]");
-      const badge = cardNode.querySelector("[data-mine-badge]");
+      const savedBadge = cardNode.querySelector("[data-saved-badge]");
+      const draftBadge = cardNode.querySelector("[data-draft-badge]");
+      const saved = new Set((data.my_votes || []).map(Number));
       const isSelected = selected.has(pid);
+      const isSaved = saved.has(pid);
       if (cb) {
         cb.checked = isSelected;
         cb.disabled = submitting || (!isSelected && selected.size >= max);
+        const checkLabel =
+          typeof cb.closest === "function" ? cb.closest(".vote-check") : null;
+        if (checkLabel) {
+          checkLabel.classList.toggle("disabled", Boolean(cb.disabled));
+          checkLabel.title = cb.disabled
+            ? `已达 ${max} 票上限，取消一位后可改选`
+            : "";
+        }
       }
-      if (badge) badge.hidden = !isSelected;
+      if (savedBadge) {
+        savedBadge.hidden = !isSaved;
+        savedBadge.classList.toggle("badge-pending-remove", isSaved && !isSelected);
+      }
+      if (draftBadge) {
+        const changed = isSelected !== isSaved;
+        draftBadge.hidden = !changed;
+        draftBadge.textContent = isSelected ? "新增 · 待保存" : "移除 · 待保存";
+      }
       cardNode.classList.toggle("selected", isSelected);
     }
     if (ballotEls) {
@@ -449,6 +502,10 @@ export async function renderVote(view, ctx) {
   async function fetchVote(manual = false) {
     if (stopped) return;
     if (!manual && inFlight) return;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
     const seq = ++pollSeq;
     inFlight = true;
     try {
@@ -464,10 +521,12 @@ export async function renderVote(view, ctx) {
       }
       pollError = errorMessage(err);
     } finally {
-      if (seq === pollSeq) {
+      // 最后一个有效请求（含手动保存后的 GET）统一续排下一轮；
+      // 避免手动 GET 顶掉 pollSeq 后旧请求失去调度权导致永久停刷。
+      if (!stopped && seq === pollSeq) {
         inFlight = false;
         updatePollError();
-        if (!manual) schedule();
+        schedule();
       }
     }
   }
@@ -479,7 +538,8 @@ export async function renderVote(view, ctx) {
       timer = null;
     }
     if (typeof document !== "undefined" && document.hidden) return;
-    if (votePhase(data) === "closed") return; // 关闭后名次不再变化
+    const phase = votePhase(data);
+    if (phase === "closed" || phase === "terminated") return; // 结票/终止后不再变化
     timer = setTimeout(() => {
       timer = null;
       fetchVote(false);
@@ -502,8 +562,18 @@ export async function renderVote(view, ctx) {
     fetchVote(false);
   }
 
+  function onBeforeUnload(ev) {
+    if (stopped || submitting || !dirty) return undefined;
+    ev.preventDefault();
+    ev.returnValue = "";
+    return "";
+  }
+
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeunload", onBeforeUnload);
   }
 
   applyData(initial);
@@ -517,6 +587,9 @@ export async function renderVote(view, ctx) {
     }
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("beforeunload", onBeforeUnload);
     }
   };
 }

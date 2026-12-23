@@ -38,14 +38,21 @@ export function sameBallot(a, b) {
   return true;
 }
 
-/** Map GET /api/vote payload to a UI phase: empty | signup | pending | open | closed. */
+/**
+ * Map GET /api/vote payload to a UI phase:
+ * empty | signup | pending | open | closed | terminated.
+ * ended_early 只有在此前已关票（round_status=closed）时才显示最终名次；
+ * 若投票进行中提前结束，round_status 仍为 open，显示 terminated（仅终止提示，不渲染名次）。
+ */
 export function votePhase(data) {
   if (!data || typeof data !== "object") return "empty";
-  if (data.status === "ended_early") return "closed";
   if (data.round_status === "closed") return "closed";
   if (data.round_status === "open") {
-    return data.status === "captain_vote" ? "open" : "pending";
+    if (data.status === "captain_vote") return "open";
+    if (data.status === "ended_early") return "terminated";
+    return "pending";
   }
+  if (data.status === "ended_early") return "terminated";
   if (data.status === "signup") return "signup";
   if (data.status === "captains_set" || data.status === "ongoing" || data.status === "finished") {
     // 理论上关闭投票后 round_status 为 closed；兜底仍按已结束展示。

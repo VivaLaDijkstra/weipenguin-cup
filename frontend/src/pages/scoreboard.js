@@ -71,7 +71,40 @@ export async function renderScoreboard(view, ctx) {
 
   const statedLocally = new Set();
   const appealedLocally = new Set();
+  const statementDrafts = new Map();
+  const appealDrafts = new Map();
   let forms = null;
+  let noticesKey = "";
+  let mineKey = "";
+  let summaryLockP = null;
+  let playersCardNode = null;
+
+  function restoreFileInput(input, file) {
+    if (!file) return;
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+    } catch (_err) {
+      /* 浏览器不支持时保留文字草稿即可 */
+    }
+  }
+
+  function wireDraft(map, id, noteInput, fileInput) {
+    let draft = map.get(id);
+    if (!draft) {
+      draft = { note: "", file: null };
+      map.set(id, draft);
+    }
+    noteInput.value = draft.note || "";
+    if (draft.file) restoreFileInput(fileInput, draft.file);
+    noteInput.addEventListener("input", () => {
+      draft.note = noteInput.value;
+    });
+    fileInput.addEventListener("change", () => {
+      draft.file = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+    });
+  }
 
   const heading = pageHeading(
     "分数公示与异议",
@@ -85,6 +118,21 @@ export async function renderScoreboard(view, ctx) {
   // -------------------------------------------------------------------------
   // 状态 + 名单 + 反馈表单
   // -------------------------------------------------------------------------
+  function summaryLockText(p) {
+    const remainingMs = Number(p.score_lock_remaining_ms);
+    const remaining =
+      Number.isFinite(remainingMs) && remainingMs > 0
+        ? `（剩余 ${formatRemaining(remainingMs)}）`
+        : "（即将锁定）";
+    return `分数公示中：截止 ${formatDateTimeOr(p.score_lock_at)}${remaining}`;
+  }
+
+  function syncSummaryClock() {
+    if (summaryLockP && payload.score_public === true) {
+      summaryLockP.textContent = summaryLockText(payload);
+    }
+  }
+
   function buildSummaryCard() {
     const summary = card(null);
     summary.append(
@@ -96,18 +144,12 @@ export async function renderScoreboard(view, ctx) {
       ),
     );
     if (payload.score_public) {
-      const remainingMs = Number(payload.score_lock_remaining_ms);
-      const remaining =
-        Number.isFinite(remainingMs) && remainingMs > 0
-          ? `（剩余 ${formatRemaining(remainingMs)}）`
-          : "（即将锁定）";
-      summary.append(
-        el("p", null, `分数公示中：截止 ${formatDateTimeOr(payload.score_lock_at)}${remaining}`),
-      );
+      summaryLockP = el("p", null, summaryLockText(payload));
+      summary.append(summaryLockP);
       if (payload.new_feedback_open === true) {
         summary.append(
           notice(
-            "公示期内，报名者可对任一报名者提交分数异议（需上传天梯分截图，运营确认后才更正）或举报违规（疑似小号 / 借号、冒充他人等，转运营人工核实）。每人每天最多 3 条，同一目标每天只受理第一条；不能对自己提交。",
+            "公示期内，报名者可对任一报名者提交分数异议（需上传天梯分截图，运营确认后才更正）或举报违规（疑似小号 / 借号、冒充他人等，转运营人工核实）。分数异议与举报分别计算：各自每人每天最多 3 条，同一目标每天只受理第一条；不能对自己提交。",
             "info",
           ),
         );
@@ -145,7 +187,7 @@ export async function renderScoreboard(view, ctx) {
       );
     }
     const disputeFile = el("input", { id: "dispute-image", type: "file", name: "image", accept: "image/jpeg,image/png" });
-    const disputeNote = el("textarea", { id: "dispute-note", name: "note", rows: "2", placeholder: "补充说明（可选，≤200 字）" });
+    const disputeNote = el("textarea", { id: "dispute-note", name: "note", rows: "2", maxlength: "200", placeholder: "补充说明（可选，≤200 字）" });
     const disputeTargetField = field("目标玩家", disputeSelect);
     const disputeImageField = field("天梯分截图（必填）", disputeFile, {
       hint: "仅支持 jpg / png，≤2MB；截图仅你与运营可见，不入任何公开接口。",
@@ -221,7 +263,7 @@ export async function renderScoreboard(view, ctx) {
     for (const item of REPORT_KINDS) {
       reportKind.append(el("option", { value: item.value }, item.label));
     }
-    const reportNote = el("textarea", { id: "report-note", name: "note", rows: "3", placeholder: "请描述具体情况（必填，≤200 字）" });
+    const reportNote = el("textarea", { id: "report-note", name: "note", rows: "3", maxlength: "200", placeholder: "请描述具体情况（必填，≤200 字）" });
     const reportFile = el("input", { id: "report-image", type: "file", name: "image", accept: "image/jpeg,image/png" });
     const reportTargetField = field("目标玩家", reportSelect);
     const reportKindField = field("举报类型", reportKind);
@@ -374,6 +416,8 @@ export async function renderScoreboard(view, ctx) {
 
   function renderContent() {
     forms = null;
+    playersCardNode = null;
+    summaryLockP = null;
     contentHost.replaceChildren();
     if (!payload.published) {
       renderUnpublished();
@@ -383,6 +427,7 @@ export async function renderScoreboard(view, ctx) {
     const canFeedback = loggedIn && payload.score_public === true && payload.new_feedback_open === true;
     if (canFeedback) forms = buildFeedbackForms();
     const playersCard = buildPlayersCard(forms);
+    playersCardNode = playersCard;
     contentHost.append(summary, playersCard);
     if (forms) {
       contentHost.append(forms.disputeCard, forms.reportCard);
@@ -391,7 +436,7 @@ export async function renderScoreboard(view, ctx) {
         card(
           "参与公示期反馈",
           notice("公示期内，登录报名账号后可提交分数异议或举报。", "info"),
-          el("p", { class: "actions-row" }, link("/login", "去登录"), link("/signup", "去报名")),
+          el("p", { class: "actions-row" }, link("/login", "去登录")),
         ),
       );
     } else if (loggedIn && payload.score_public === true && payload.new_feedback_open !== true) {
@@ -431,9 +476,14 @@ export async function renderScoreboard(view, ctx) {
       block.append(notice("你已提交说明。", "ok"));
       return block;
     }
+    if (payload.score_public !== true) {
+      block.append(el("p", { class: "meta" }, "当前不在分数公示期，不能再提交说明。"));
+      return block;
+    }
     const msg = messageArea();
-    const noteInput = el("textarea", { id: `statement-note-${rid}`, name: "note", rows: "3", placeholder: "你的说明（可选，≤200 字）" });
+    const noteInput = el("textarea", { id: `statement-note-${rid}`, name: "note", rows: "3", maxlength: "200", placeholder: "你的说明（可选，≤200 字）" });
     const fileInput = el("input", { id: `statement-image-${rid}`, type: "file", name: "image", accept: "image/jpeg,image/png" });
+    wireDraft(statementDrafts, rid, noteInput, fileInput);
     const noteField = field("我的说明（可选）", noteInput, {
       hint: "每条举报仅可提交一次说明；可附 jpg / png 截图，≤2MB。",
     });
@@ -452,8 +502,12 @@ export async function renderScoreboard(view, ctx) {
         msg.show(errors.note || errors.image, "error");
         return;
       }
-      const fd = new FormData();
       const cleaned = clean(raw.note);
+      if (!cleaned && !file) {
+        msg.show("请填写说明或上传截图（至少一项）；不提交不会消耗唯一一次说明机会。", "error");
+        return;
+      }
+      const fd = new FormData();
       if (cleaned) fd.append("note", cleaned);
       if (file) fd.append("image", file);
       busy = true;
@@ -461,10 +515,12 @@ export async function renderScoreboard(view, ctx) {
       submit.textContent = "提交中…";
       try {
         await api.postForm(`/api/player-reports/${rid}/statement`, fd);
+        statementDrafts.delete(rid);
         statedLocally.add(rid);
         await refreshLists();
       } catch (err) {
         if (err instanceof ApiError && err.status === 409 && /已提交过说明/.test(err.message)) {
+          statementDrafts.delete(rid);
           statedLocally.add(rid);
           await refreshLists();
           return;
@@ -482,8 +538,9 @@ export async function renderScoreboard(view, ctx) {
   function buildAppealBlock(disputeId) {
     const block = el("div", { class: "appeal-block" });
     const msg = messageArea();
-    const noteInput = el("textarea", { id: `appeal-note-${disputeId}`, name: "note", rows: "2", placeholder: "申诉说明（可选，≤200 字）" });
+    const noteInput = el("textarea", { id: `appeal-note-${disputeId}`, name: "note", rows: "2", maxlength: "200", placeholder: "申诉说明（可选，≤200 字）" });
     const fileInput = el("input", { id: `appeal-image-${disputeId}`, type: "file", name: "image", accept: "image/jpeg,image/png" });
+    wireDraft(appealDrafts, disputeId, noteInput, fileInput);
     const noteField = field("申诉说明（可选）", noteInput, { hint: "≤200 字。" });
     const imageField = field("自己的天梯截图（可选）", fileInput, { hint: "jpg / png，≤2MB。" });
     const submit = button("提交申诉", { class: "btn-primary" });
@@ -500,8 +557,12 @@ export async function renderScoreboard(view, ctx) {
         msg.show(errors.note || errors.image, "error");
         return;
       }
-      const fd = new FormData();
       const cleaned = clean(raw.note);
+      if (!cleaned && !file) {
+        msg.show("请填写申诉说明或上传截图（至少一项）；不提交不会消耗唯一一次申诉机会。", "error");
+        return;
+      }
+      const fd = new FormData();
       if (cleaned) fd.append("note", cleaned);
       if (file) fd.append("image", file);
       busy = true;
@@ -509,10 +570,12 @@ export async function renderScoreboard(view, ctx) {
       submit.textContent = "提交中…";
       try {
         await api.postForm(`/api/score-disputes/${disputeId}/appeal`, fd);
+        appealDrafts.delete(disputeId);
         appealedLocally.add(disputeId);
         await refreshLists();
       } catch (err) {
         if (err instanceof ApiError && err.status === 409 && /已申诉过/.test(err.message)) {
+          appealDrafts.delete(disputeId);
           appealedLocally.add(disputeId);
           await refreshLists();
           return;
@@ -528,6 +591,18 @@ export async function renderScoreboard(view, ctx) {
   }
 
   function renderNotices() {
+    const noticeKey = JSON.stringify([
+      payload.published,
+      payload.score_public,
+      payload.new_feedback_open,
+      payload.report_against_me || [],
+      payload.score_disputes_against_me || [],
+      statedLocally.size,
+      appealedLocally.size,
+      loggedIn,
+    ]);
+    if (noticeKey === noticesKey) return;
+    noticesKey = noticeKey;
     noticesHost.replaceChildren();
     if (!payload.published || !loggedIn) return;
     const against = Array.isArray(payload.report_against_me) ? payload.report_against_me : [];
@@ -571,7 +646,7 @@ export async function renderScoreboard(view, ctx) {
         if (item.note) {
           block.append(el("div", { class: "meta" }, `举报说明：${item.note}`));
         }
-        if (item.resolution_action) {
+        if (item.resolution_action && item.resolution_action !== "none") {
           block.append(el("div", { class: "meta" }, `处理方式：${resolutionActionLabel(item.resolution_action)}`));
         }
         if (item.resolution_reason) {
@@ -586,13 +661,19 @@ export async function renderScoreboard(view, ctx) {
     if (disputesAgainst.length) {
       const section = card("有人对你的分数提了异议");
       for (const item of disputesAgainst) {
+        const terminal = ["resolved_correct", "resolved_reject", "auto_rejected"].includes(item.status);
+        const shownStatus = terminal
+          ? item.status
+          : item.appealed || appealedLocally.has(item.id)
+            ? "appealed"
+            : item.status;
         const block = el("div", { class: "list-item" });
         block.append(
           el(
             "div",
             { class: "list-item-head" },
             el("strong", null, `异议 #${item.id}`),
-            el("span", { class: "badge" }, disputeStatusLabel(item.appealed ? "appealed" : item.status)),
+            el("span", { class: "badge" }, disputeStatusLabel(shownStatus)),
           ),
         );
         if (item.created_at || item.resolved_at) {
@@ -605,12 +686,16 @@ export async function renderScoreboard(view, ctx) {
         if (item.resolution_reason) {
           block.append(el("div", { class: "meta" }, `处理说明：${item.resolution_reason}`));
         }
-        if (item.appealed || appealedLocally.has(item.id)) {
+        if (terminal) {
+          if (item.status === "auto_rejected") {
+            block.append(el("p", { class: "meta" }, "截图分数与公示一致，已自动驳回。"));
+          }
+        } else if (item.appealed || appealedLocally.has(item.id)) {
           block.append(notice("你已提交申诉，等待人工复核。", "ok"));
         } else if (item.appealable) {
           block.append(
             notice(
-              "有人对你的分数提了异议（待确认）。你可以申诉一次（可附自己的天梯截图说明），申诉与原异议一并转人工复核。",
+              "有人对你的分数提了异议。异议人匿名（不显示异议人）；你可以申诉一次（可附自己的天梯截图说明），申诉与原异议一并转人工复核。",
               "warning",
             ),
           );
@@ -628,6 +713,16 @@ export async function renderScoreboard(view, ctx) {
   // 我提的异议 / 举报
   // -------------------------------------------------------------------------
   function renderMine() {
+    const mineSignature = JSON.stringify([
+      payload.published,
+      payload.score_public,
+      payload.my_reports || [],
+      myDisputes,
+      disputesError,
+      loggedIn,
+    ]);
+    if (mineSignature === mineKey) return;
+    mineKey = mineSignature;
     mineHost.replaceChildren();
     if (!payload.published || !loggedIn) return;
 
@@ -645,7 +740,11 @@ export async function renderScoreboard(view, ctx) {
             el("strong", null, d.target_nickname || `玩家 #${d.target_player_id}`),
             el("span", { class: "badge" }, disputeStatusLabel(d.status)),
           ),
-          el("div", { class: "meta" }, `提交时间：${formatDateTimeOr(d.created_at)}`),
+          el(
+            "div",
+            { class: "meta" },
+            `提交时间：${formatDateTimeOr(d.created_at)} · ${d.has_image ? "已附截图" : "未附截图"}`,
+          ),
         );
         if (d.note) item.append(el("div", { class: "meta" }, `备注：${d.note}`));
         const sim = extractedSummary(d.extracted);
@@ -714,8 +813,22 @@ export async function renderScoreboard(view, ctx) {
         fresh.score_public !== payload.score_public ||
         fresh.published !== payload.published ||
         fresh.new_feedback_open !== payload.new_feedback_open;
+      const playersSig = JSON.stringify(payload.players || []);
       payload = fresh;
-      if (phaseChanged) renderContent();
+      if (phaseChanged) {
+        renderContent();
+      } else {
+        syncSummaryClock();
+        if (
+          payload.published &&
+          playersCardNode &&
+          JSON.stringify(payload.players || []) !== playersSig
+        ) {
+          const nextCard = buildPlayersCard(forms);
+          playersCardNode.replaceWith(nextCard);
+          playersCardNode = nextCard;
+        }
+      }
     }
     if (loggedIn) {
       try {
@@ -735,4 +848,53 @@ export async function renderScoreboard(view, ctx) {
   renderContent();
   renderNotices();
   renderMine();
+
+  // 页面可见时每 5 秒同步大厅/公示状态（暂停于后台标签页；切页清理）。
+  let stopped = false;
+  let timer = null;
+  let inFlight = false;
+  function schedule() {
+    if (stopped || typeof document === "undefined" || document.hidden) return;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      pollOnce();
+    }, 5000);
+  }
+  async function pollOnce() {
+    if (stopped || inFlight) return;
+    inFlight = true;
+    try {
+      await refreshLists();
+    } finally {
+      inFlight = false;
+      if (!stopped) schedule();
+    }
+  }
+  function onVisibilityChange() {
+    if (stopped) return;
+    if (typeof document !== "undefined" && document.hidden) {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      return;
+    }
+    pollOnce();
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+  schedule();
+
+  return () => {
+    stopped = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+  };
 }

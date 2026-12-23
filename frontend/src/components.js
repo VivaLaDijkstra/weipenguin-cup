@@ -95,6 +95,10 @@ export function setFieldError(fieldNode, message) {
     errNode.hidden = !message;
   }
   fieldNode.classList.toggle("has-error", Boolean(message));
+  for (const control of fieldNode.querySelectorAll("input, textarea, select")) {
+    if (message) control.setAttribute("aria-invalid", "true");
+    else control.removeAttribute("aria-invalid");
+  }
 }
 
 export function clearFieldError(fieldNode) {
@@ -251,7 +255,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
     placeholder: "5–20 位数字",
     value: v.steam_friend_code || "",
   });
-  const steamField = field("Steam 好友代码", steamInput, {
+  const steamField = field("Steam 好友代码（必填）", steamInput, {
     hint: "5–20 位纯数字；仅本人与运营可见，任何公开页面都不会展示。只填好友代码，不用给密码或验证码。",
   });
   errorMap.steam_friend_code = steamField;

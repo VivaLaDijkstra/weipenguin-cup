@@ -1,103 +1,259 @@
-// 微企鹅杯 S1 · 前端骨架（Vite + 原生 JS 单页，无框架）
-// 页面模块、轮询与服务器时钟工具在后续阶段接入；这里先提供路由表与最小渲染。
+// 微企鹅杯 S1 · 前端单页（Vite + 原生 JS，无框架、无外部依赖）
+// 路由表在 router.js；页面渲染器在 pages/；这里负责外壳（导航/页脚/login 状态）、
+// 会话刷新、SPA 导航与页面清理（轮询定时器等）。
 
-export const APP_TITLE = "微企鹅杯";
-export const FOOTER_NOTICE = "群友自己玩的，纯图个乐 · 不收费 · 不发奖";
+import {
+  APP_TITLE,
+  FOOTER_NOTICE,
+  NAV_ITEMS,
+  ROUTES,
+  matchRoute,
+  normalizePath,
+} from "./router.js";
+import { el } from "./dom.js";
+import { api, ApiError, errorMessage } from "./api.js";
+import { loadErrorNode } from "./components.js";
+import { PAGES } from "./pages/index.js";
 
-// SPA 路由表：精确匹配；带 prefix: true 的条目匹配其子路径（如 /report/:id、/ops/*）。
-export const ROUTES = {
-  "/": { title: "赛事大厅" },
-  "/signup": { title: "报名" },
-  "/login": { title: "登录" },
-  "/me": { title: "我的报名" },
-  "/scoreboard": { title: "分数公示与异议" },
-  "/vote": { title: "投票选话事人" },
-  "/period": { title: "本期出勤" },
-  "/draft": { title: "选人页" },
-  "/bracket": { title: "分组与对阵" },
-  "/standings": { title: "排行榜" },
-  "/report": { title: "单局战报", prefix: true },
-  "/grudges": { title: "恩怨板" },
-  "/honors": { title: "荣誉与名人堂" },
-  "/ops": { title: "运营台", prefix: true },
-};
+export { APP_TITLE, FOOTER_NOTICE, ROUTES, matchRoute, normalizePath };
 
-const NAV_ITEMS = [
-  ["/", "大厅"],
-  ["/vote", "投票"],
-  ["/period", "本期"],
-  ["/draft", "选人"],
-  ["/bracket", "对阵"],
-  ["/standings", "排行榜"],
-  ["/grudges", "恩怨板"],
-];
+// 当前玩家会话（GET /api/me 的响应；未登录为 null）。nav 与页面共享。
+export const session = { player: null };
 
-export function normalizePath(pathname) {
-  if (!pathname) return "/";
-  const raw = String(pathname).split("?")[0].split("#")[0];
-  const trimmed = raw.replace(/\/+$/, "");
-  return trimmed === "" ? "/" : trimmed;
+let appRoot = null;
+let activeCleanup = null;
+let pendingFlash = null;
+let renderToken = 0;
+
+export async function refreshSession() {
+  try {
+    const me = await api.get("/api/me");
+    session.player = me && typeof me === "object" ? me : null;
+    return session.player;
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      session.player = null;
+      return null;
+    }
+    throw err;
+  }
 }
 
-export function matchRoute(pathname, table = ROUTES) {
-  const path = normalizePath(pathname);
-  if (Object.prototype.hasOwnProperty.call(table, path)) {
-    return { pattern: path, route: table[path], params: {} };
-  }
-  let best = null;
-  for (const [pattern, route] of Object.entries(table)) {
-    if (route.prefix && path.startsWith(`${pattern}/`)) {
-      if (!best || pattern.length > best.pattern.length) {
-        best = { pattern, route, params: { rest: path.slice(pattern.length + 1) } };
-      }
+export function flash(message, kind = "ok") {
+  pendingFlash = { message, kind };
+}
+
+export function navigate(path, { replace = false } = {}) {
+  if (typeof window === "undefined") return Promise.resolve();
+  const target = normalizePath(path);
+  if (replace) window.history.replaceState({}, "", target);
+  else window.history.pushState({}, "", target);
+  return render(appRoot, target);
+}
+
+export function reload() {
+  const path =
+    typeof window !== "undefined" ? normalizePath(window.location.pathname) : "/";
+  return render(appRoot, path);
+}
+
+async function handleLogout() {
+  try {
+    await api.post("/api/logout");
+  } catch (err) {
+    if (!(err instanceof ApiError && err.status === 401)) {
+      flash(errorMessage(err), "error");
+      await navigate("/");
+      return;
     }
   }
-  return best;
+  session.player = null;
+  flash("已退出登录。", "ok");
+  await navigate("/", { replace: true });
 }
 
-function makeLink(href, label) {
-  const a = document.createElement("a");
-  a.href = href;
-  a.textContent = label;
-  return a;
-}
+function buildHeader(path) {
+  const header = el("header");
+  header.append(el("h1", { class: "brand" }, el("a", { href: "/" }, `${APP_TITLE} · S1`)));
 
-export function render(root, pathname) {
-  const matched = matchRoute(pathname);
-  root.replaceChildren();
-
-  const header = document.createElement("header");
-  const h1 = document.createElement("h1");
-  h1.textContent = `${APP_TITLE} · S1`;
-  header.append(h1);
-
-  const nav = document.createElement("nav");
+  const nav = el("nav", { "aria-label": "主导航" });
   for (const [href, label] of NAV_ITEMS) {
-    nav.append(makeLink(href, label));
+    const active = path === href || (href !== "/" && path.startsWith(`${href}/`));
+    nav.append(
+      el(
+        "a",
+        {
+          href,
+          class: active ? "active" : undefined,
+          "aria-current": active ? "page" : undefined,
+        },
+        label,
+      ),
+    );
+  }
+  if (session.player) {
+    nav.append(
+      el(
+        "button",
+        { type: "button", class: "nav-auth", onclick: handleLogout },
+        "退出",
+      ),
+    );
+  } else {
+    const active = path === "/login";
+    nav.append(
+      el(
+        "a",
+        {
+          href: "/login",
+          class: active ? "active" : undefined,
+          "aria-current": active ? "page" : undefined,
+        },
+        "登录",
+      ),
+    );
   }
   header.append(nav);
+  return header;
+}
 
-  const main = document.createElement("main");
-  const h2 = document.createElement("h2");
-  h2.textContent = matched ? matched.route.title : "页面不存在";
-  main.append(h2);
-  if (!matched) {
-    main.append(makeLink("/", "返回赛事大厅"));
-  } else {
-    const p = document.createElement("p");
-    p.textContent = "页面建设中。";
-    main.append(p);
+function showNotFound(view) {
+  view.replaceChildren(
+    el("h2", null, "页面不存在"),
+    el("p", null, "你访问的页面不存在。"),
+    el("p", null, el("a", { href: "/" }, "返回赛事大厅")),
+  );
+}
+
+function showPlaceholder(view, title) {
+  view.replaceChildren(
+    el("h2", null, title),
+    el("p", { class: "loading" }, "页面建设中，请稍后再来。"),
+    el("p", null, el("a", { href: "/" }, "返回赛事大厅")),
+  );
+}
+
+/**
+ * Render a full page for `pathname` into `root`.
+ * Stops the previous page's cleanup (poll timers / listeners) first.
+ */
+export async function render(root, pathname) {
+  if (!root) return;
+  appRoot = root;
+  const token = ++renderToken;
+
+  if (activeCleanup) {
+    const cleanup = activeCleanup;
+    activeCleanup = null;
+    try {
+      cleanup();
+    } catch (_err) {
+      /* ignore cleanup errors */
+    }
   }
 
-  const footer = document.createElement("footer");
-  footer.textContent = FOOTER_NOTICE;
+  const path = normalizePath(pathname);
+  await refreshSession().catch(() => {});
+  if (token !== renderToken) return;
 
-  root.append(header, main, footer);
+  const matched = matchRoute(path);
+  const header = buildHeader(path);
+  const main = el("main");
+
+  if (pendingFlash) {
+    const { message, kind } = pendingFlash;
+    pendingFlash = null;
+    main.append(
+      el(
+        "div",
+        { class: `notice notice-${kind}`, role: kind === "error" ? "alert" : "status" },
+        message,
+      ),
+    );
+  }
+
+  const view = el("div", { class: "page" });
+  main.append(view);
+  const footer = el("footer", null, el("p", { class: "footer-notice" }, FOOTER_NOTICE));
+  root.replaceChildren(header, main, footer);
+
+  if (typeof document !== "undefined") {
+    document.title = matched
+      ? `${matched.route.title} · ${APP_TITLE} · S1`
+      : `页面不存在 · ${APP_TITLE} · S1`;
+  }
+
+  if (!matched) {
+    showNotFound(view);
+    return;
+  }
+  const renderer = matched.route.page ? PAGES[matched.route.page] : null;
+  if (!renderer) {
+    showPlaceholder(view, matched.route.title);
+    return;
+  }
+
+  const ctx = {
+    pathname: path,
+    params: matched.params,
+    session,
+    navigate,
+    reload,
+    flash,
+    refreshSession,
+  };
+
+  let result;
+  try {
+    result = renderer(view, ctx);
+  } catch (err) {
+    view.replaceChildren(loadErrorNode(err, () => reload()));
+    return;
+  }
+
+  Promise.resolve(result)
+    .then((cleanup) => {
+      if (typeof cleanup !== "function") return;
+      if (token !== renderToken) {
+        try {
+          cleanup();
+        } catch (_err) {
+          /* ignore */
+        }
+      } else {
+        activeCleanup = cleanup;
+      }
+    })
+    .catch((err) => {
+      if (token === renderToken) {
+        view.replaceChildren(loadErrorNode(err, () => reload()));
+      }
+    });
+}
+
+function onLinkClick(ev) {
+  if (ev.defaultPrevented || ev.button !== 0) return;
+  if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+  const target = ev.target;
+  const anchor = target && typeof target.closest === "function" ? target.closest("a[href]") : null;
+  if (!anchor) return;
+  if (anchor.target && anchor.target !== "_self") return;
+  if (anchor.hasAttribute("download")) return;
+  const href = anchor.getAttribute("href");
+  if (!href || !href.startsWith("/") || href.startsWith("//")) return;
+  ev.preventDefault();
+  navigate(href);
 }
 
 function boot() {
   const root = document.getElementById("app");
-  if (root) render(root, window.location.pathname);
+  if (!root) return;
+  appRoot = root;
+  root.addEventListener("click", onLinkClick);
+  window.addEventListener("popstate", () => {
+    render(root, window.location.pathname);
+  });
+  render(root, window.location.pathname);
 }
 
 if (typeof document !== "undefined") {
@@ -106,5 +262,4 @@ if (typeof document !== "undefined") {
   } else {
     boot();
   }
-  window.addEventListener("popstate", boot);
 }

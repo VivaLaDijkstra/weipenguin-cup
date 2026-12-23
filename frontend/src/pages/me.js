@@ -1,0 +1,196 @@
+// 我的报名 `/me`：查看本人资料（含私密 Steam 好友代码与关系），截止前可修改、改密、退出登录。
+
+import { el } from "../dom.js";
+import { api, ApiError, errorMessage } from "../api.js";
+import {
+  buildProfileFields,
+  button,
+  card,
+  link,
+  loadErrorNode,
+  loadingView,
+  messageArea,
+  notice,
+  pageHeading,
+} from "../components.js";
+import {
+  formatDateTimeOr,
+  formatPositions,
+  roleLabel,
+  seasonStatusLabel,
+} from "../format.js";
+import { firstErrorMessage, validateMeForm } from "../validation.js";
+
+function kv(label, value) {
+  return el(
+    "div",
+    { class: "kv" },
+    el("span", { class: "kv-key" }, label),
+    el("span", { class: "kv-value" }, value),
+  );
+}
+
+function relationText(list) {
+  if (!Array.isArray(list) || !list.length) return "未填写";
+  return list.join("、");
+}
+
+export async function renderMe(view, ctx) {
+  view.replaceChildren(loadingView("加载我的报名…"));
+  let me;
+  try {
+    me = await api.get("/api/me");
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      view.replaceChildren(
+        pageHeading("我的报名"),
+        card(
+          "请先登录",
+          notice("登录后才能查看和修改报名资料。", "info"),
+          el("p", { class: "actions-row" }, link("/login", "去登录"), link("/signup", "去报名")),
+        ),
+      );
+      return;
+    }
+    view.replaceChildren(loadErrorNode(err, () => ctx.reload()));
+    return;
+  }
+
+  const heading = pageHeading("我的报名", "这里显示你的报名资料与关系；Steam 好友代码仅本人与运营可见。");
+  const msg = messageArea();
+
+  // ---- 资料总览 ----
+  const profileCard = card("报名资料");
+  profileCard.append(
+    kv("参赛昵称", el("strong", null, me.nickname || "—")),
+    kv("身份", roleLabel(me.role, me.willing_captain)),
+    kv("赛季阶段", seasonStatusLabel(me.season_status)),
+    kv("天梯分（MMR）", me.mmr !== null && me.mmr !== undefined ? String(me.mmr) : "—"),
+    kv("SP", me.sp !== null && me.sp !== undefined ? String(me.sp) : "—"),
+    kv("常打位置", formatPositions(me.positions)),
+    kv("自我介绍", me.intro || "未填写"),
+    kv(
+      "Steam 好友代码",
+      el(
+        "span",
+        { class: "kv-inline" },
+        el("span", { class: "mono" }, me.steam_friend_code || "未填写"),
+        el("span", { class: "badge badge-muted" }, "仅本人可见"),
+      ),
+    ),
+    kv("愿意当话事人", me.willing_captain ? "是（进入候选池）" : "否（只当宝可梦）"),
+    kv("战友", relationText(me.allies)),
+    kv("宿敌", relationText(me.rivals)),
+    kv("更新时间", formatDateTimeOr(me.updated_at)),
+  );
+  profileCard.append(
+    el(
+      "p",
+      { class: "meta" },
+      "战友 / 宿敌在报名截止时统一全表匹配：填了尚未报名的昵称会先暂存，截止时仍未匹配到的仅存档、不成立、不公开。",
+    ),
+  );
+
+  const nodes = [heading, msg.node, profileCard];
+
+  // ---- 修改表单（仅报名开放期）----
+  if (me.can_edit) {
+    const fields = buildProfileFields({
+      mode: "edit",
+      values: {
+        nickname: me.nickname,
+        mmr: me.mmr,
+        steam_friend_code: me.steam_friend_code,
+        positions: me.positions,
+        allies: me.allies,
+        rivals: me.rivals,
+        intro: me.intro,
+        willing_captain: me.willing_captain,
+      },
+    });
+    const submitBtn = button("保存修改", { type: "submit", class: "btn-primary btn-block" });
+    const form = el(
+      "form",
+      { class: "form", novalidate: true },
+      el("p", { class: "meta" }, `参赛昵称（${me.nickname}）不可修改；其余资料在报名截止前均可修改。`),
+      fields.node,
+      el("div", { class: "form-actions" }, submitBtn),
+    );
+    const editCard = card("修改报名资料", form);
+    nodes.push(editCard);
+
+    let submitting = false;
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (submitting) return;
+      msg.clear();
+      const check = validateMeForm(fields.read(), { ownNickname: me.nickname });
+      fields.setErrors(check.errors);
+      if (!check.ok) {
+        msg.show(firstErrorMessage(check.errors), "error");
+        return;
+      }
+      const payload = {
+        mmr: check.payload.mmr,
+        steam_friend_code: check.payload.steam_friend_code,
+        positions: check.payload.positions,
+        intro: check.payload.intro,
+        willing_captain: check.payload.willing_captain,
+        allies: check.payload.allies,
+        rivals: check.payload.rivals,
+      };
+      if (check.payload.password !== undefined) payload.password = check.payload.password;
+
+      submitting = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = "保存中…";
+      try {
+        await api.put("/api/me", payload);
+        ctx.flash("资料已保存。", "ok");
+        await ctx.reload();
+        return;
+      } catch (err) {
+        msg.show(errorMessage(err), "error");
+        submitting = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = "保存修改";
+      }
+    });
+  } else {
+    nodes.push(
+      card(
+        "报名资料已锁定",
+        notice(
+          "报名已截止，报名资料已锁定；公示期内仅运营可按流程更正 MMR（分数异议确认后）。",
+          "info",
+        ),
+      ),
+    );
+  }
+
+  // ---- 退出登录 ----
+  const logoutBtn = button("退出登录", { class: "btn-danger" });
+  const logoutMsg = messageArea();
+  logoutBtn.addEventListener("click", async () => {
+    if (logoutBtn.disabled) return;
+    logoutBtn.disabled = true;
+    logoutBtn.textContent = "退出中…";
+    logoutMsg.clear();
+    try {
+      await api.post("/api/logout");
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        logoutMsg.show(errorMessage(err), "error");
+        logoutBtn.disabled = false;
+        logoutBtn.textContent = "退出登录";
+        return;
+      }
+    }
+    await ctx.refreshSession().catch(() => {});
+    ctx.flash("已退出登录。", "ok");
+    ctx.navigate("/", { replace: true });
+  });
+  nodes.push(card("账号", logoutMsg.node, el("div", { class: "form-actions" }, logoutBtn)));
+
+  view.replaceChildren(...nodes);
+}

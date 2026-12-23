@@ -1,0 +1,522 @@
+// 投票选话事人 `/vote`：
+// - 报名阶段：候选人名单不公开（API 固定返回 []）；
+// - 公示 / 锁定阶段：显示候选人（只读，未开启投票）；
+// - 投票中：实时票数 + 排名，报名者可勾选 0–4 位并保存（整张选票覆盖），
+//   每 2 秒轮询（document.hidden 暂停，页面可见时恢复；切页清理定时器）；
+// - 关闭后：完整名次（前 4 话事人 + 第 5、6 名候补话事人）与边界并列裁决结果。
+
+import { el } from "../dom.js";
+import { api, ApiError, errorMessage } from "../api.js";
+import {
+  button,
+  card,
+  link,
+  loadErrorNode,
+  loadingView,
+  messageArea,
+  notice,
+  pageHeading,
+} from "../components.js";
+import {
+  electedViaLabel,
+  formatDateTimeOr,
+  formatPositions,
+  seasonStatusLabel,
+} from "../format.js";
+import {
+  MAX_BALLOT,
+  sameBallot,
+  tiedCandidateNames,
+  toggleBallot,
+  votePhase,
+} from "../vote-utils.js";
+
+const POLL_MS = 2000;
+
+export async function renderVote(view, ctx) {
+  view.replaceChildren(loadingView("加载投票信息…"));
+  let initial;
+  try {
+    initial = await api.get("/api/vote");
+  } catch (err) {
+    view.replaceChildren(loadErrorNode(err, () => ctx.reload()));
+    return;
+  }
+
+  const myId = ctx.session.player ? Number(ctx.session.player.player_id) : null;
+
+  let data = initial;
+  let selected = new Set((data.my_votes || []).map(Number));
+  let dirty = false;
+  let submitting = false;
+  let stopped = false;
+  let timer = null;
+  let pollSeq = 0;
+  let inFlight = false;
+  let lastKey = "";
+  let pollError = "";
+  let ballotEls = null;
+
+  const heading = pageHeading(
+    "投票选话事人",
+    `每人最多投 ${MAX_BALLOT} 位候选人，可少投、可投自己；投票期内可整张选票覆盖改票。票数与排名实时公开。`,
+  );
+  const msg = messageArea();
+  const statusHost = el("div");
+  const bodyHost = el("div", { class: "vote-body" });
+  const pollHost = el("div", { class: "poll-status", "aria-live": "polite" });
+  view.replaceChildren(heading, msg.node, statusHost, bodyHost, pollHost);
+
+  function maxSlots() {
+    const n = Number(data && data.slots);
+    return Number.isFinite(n) && n > 0 ? n : MAX_BALLOT;
+  }
+
+  function renderStatus() {
+    const phase = votePhase(data);
+    statusHost.replaceChildren();
+    const wrap = card(null);
+    const line = el(
+      "div",
+      { class: "status-line" },
+      el("span", { class: `badge status-${data.status || "none"}` }, seasonStatusLabel(data.status)),
+      phase === "open" ? el("span", { class: "badge badge-strong" }, "投票进行中") : null,
+      phase === "closed" ? el("span", { class: "badge" }, "投票已结束") : null,
+    );
+    wrap.append(line);
+
+    const bits = [];
+    if (data.opened_at) bits.push(`开启：${formatDateTimeOr(data.opened_at)}`);
+    if (data.closed_at) bits.push(`关闭：${formatDateTimeOr(data.closed_at)}`);
+    bits.push(`话事人 ${maxSlots()} 席 + 候补 2 位（第 5、6 名）`);
+    if (data.candidate_count) bits.push(`候选人 ${data.candidate_count} 位`);
+    wrap.append(el("p", { class: "meta" }, bits.join(" · ")));
+
+    if (phase === "signup") {
+      wrap.append(notice("报名阶段，候选人名单暂不公开；报名截止并完成分数公示后，由运营开启投票。", "info"));
+    } else if (phase === "pending") {
+      if (data.status === "score_public") {
+        wrap.append(notice("分数公示中，投票尚未开启（公示结束后由运营手动开启）。", "info"));
+      } else if (data.status === "score_locked") {
+        wrap.append(notice("分数已锁定，等待运营开启投票。", "info"));
+      } else {
+        wrap.append(notice(`当前阶段：${seasonStatusLabel(data.status)}；投票尚未开启。`, "info"));
+      }
+      wrap.append(el("p", { class: "meta" }, "票数、排名始终公开；投票开启后本页每 2 秒自动刷新。"));
+    } else if (phase === "open") {
+      if (data.tied) {
+        const names = tiedCandidateNames(data);
+        wrap.append(
+          notice(
+            `当前第 4 名出现边界并列${names.length ? `（${names.join("、")}）` : ""}：关闭投票时将按「成立恩怨对数 → 成立羁绊对数 → 抽签」自动裁决，不加投轮。`,
+            "warning",
+          ),
+        );
+      }
+    } else if (phase === "closed") {
+      if (Array.isArray(data.ranking) && data.ranking.length) {
+        wrap.append(notice("投票已关闭，话事人已产生；下方为完整名次（含第 5、6 名候补话事人）。", "ok"));
+      } else if (data.status === "ended_early") {
+        wrap.append(notice("赛季已提前结束，未产生投票结果。", "warning"));
+      } else {
+        wrap.append(notice("投票已结束。", "info"));
+      }
+    }
+    statusHost.append(wrap);
+  }
+
+  function candidateCard(c, { mode, canVote = false } = {}) {
+    const pid = Number(c.player_id);
+    const node = el("div", { class: "candidate-card", "data-player-id": String(pid) });
+    const head = el("div", { class: "candidate-head" });
+    if (mode !== "pending" && c.rank !== null && c.rank !== undefined) {
+      head.append(el("span", { class: "rank-badge" }, `第 ${c.rank} 名`));
+    }
+    head.append(el("span", { class: "candidate-name" }, c.nickname || `玩家 #${pid}`));
+    if (myId !== null && myId === pid) head.append(el("span", { class: "badge" }, "自己"));
+    if (mode !== "pending") head.append(el("span", { class: "votes" }, `${c.votes ?? 0} 票`));
+    node.append(head);
+
+    const metaBits = [];
+    if (c.sp !== null && c.sp !== undefined) metaBits.push(`SP ${c.sp}`);
+    metaBits.push(`位置 ${formatPositions(c.positions)}`);
+    node.append(el("div", { class: "meta" }, metaBits.join(" · ")));
+    if (c.intro) node.append(el("p", { class: "intro" }, c.intro));
+
+    if (mode === "closed") {
+      const badges = el("div", { class: "badge-row" });
+      if (c.elected) {
+        badges.append(
+          el("span", { class: "badge badge-elected" }, `话事人${c.seed_no ? ` · ${c.seed_no} 号种子` : ""}`),
+        );
+        if (c.elected_via) badges.append(el("span", { class: "badge" }, electedViaLabel(c.elected_via)));
+      } else if (c.substitute) {
+        badges.append(el("span", { class: "badge badge-substitute" }, "候补话事人"));
+      } else {
+        badges.append(el("span", { class: "badge badge-muted" }, "未当选"));
+      }
+      const saved = new Set((data.my_votes || []).map(Number));
+      if (saved.has(pid)) badges.append(el("span", { class: "badge badge-mine" }, "我投的"));
+      node.append(badges);
+    } else if (mode === "open") {
+      const badges = el("div", { class: "badge-row" });
+      if (canVote) {
+        const cb = el("input", {
+          type: "checkbox",
+          "data-candidate-id": String(pid),
+          checked: selected.has(pid),
+          "aria-label": `投 ${c.nickname || "候选人"} 一票`,
+        });
+        badges.append(el("label", { class: "vote-check" }, cb, el("span", null, "投一票")));
+      }
+      badges.append(el("span", { class: "badge badge-mine", "data-mine-badge": String(pid) }, "我投的"));
+      node.append(badges);
+    }
+    return node;
+  }
+
+  function renderClosed(candidates) {
+    const ranking = Array.isArray(data.ranking) ? data.ranking : [];
+    const rows = candidates.length
+      ? candidates
+      : ranking.map((r) => ({ ...r, sp: null, positions: [] }));
+    if (!rows.length) return;
+
+    bodyHost.append(
+      el(
+        "section",
+        { class: "card" },
+        el("h3", { class: "card-title" }, "最终名次"),
+        el("p", { class: "muted" }, "前 4 名当选话事人；第 5、6 名为候补话事人；其余为未当选。"),
+        el("div", { class: "candidate-list" }, rows.map((c) => candidateCard(c, { mode: "closed" }))),
+      ),
+    );
+
+    const saved = new Set((data.my_votes || []).map(Number));
+    if (saved.size) {
+      const nameById = new Map(rows.map((c) => [Number(c.player_id), c.nickname]));
+      const names = [...saved].sort((a, b) => a - b).map((id) => nameById.get(id) || `玩家 #${id}`);
+      bodyHost.append(el("p", { class: "meta" }, `我的选票：${names.join("、")}（投票已关闭，不可修改）`));
+    }
+
+    const boundary = data.boundary;
+    if (boundary && typeof boundary === "object" && Array.isArray(boundary.tied_player_ids) && boundary.tied_player_ids.length) {
+      const rankById = new Map(ranking.map((r) => [Number(r.player_id), r]));
+      const candById = new Map(rows.map((c) => [Number(c.player_id), c]));
+      const fallbackElected = rows.filter((c) => c.elected).map((c) => Number(c.player_id));
+      const electedSet = new Set(
+        (Array.isArray(boundary.elected_player_ids) && boundary.elected_player_ids.length
+          ? boundary.elected_player_ids
+          : fallbackElected
+        ).map(Number),
+      );
+      const items = boundary.tied_player_ids.map((rawId) => {
+        const id = Number(rawId);
+        const name = (candById.get(id) || {}).nickname || `玩家 #${id}`;
+        const r = rankById.get(id) || {};
+        const grudge = boundary.grudge && boundary.grudge[String(id)] !== undefined ? boundary.grudge[String(id)] : r.grudge;
+        const bond = boundary.bond && boundary.bond[String(id)] !== undefined ? boundary.bond[String(id)] : r.bond;
+        const lot = boundary.lot && boundary.lot[String(id)] !== undefined ? boundary.lot[String(id)] : r.lot;
+        const via = boundary.elected_via && boundary.elected_via[String(id)] ? boundary.elected_via[String(id)] : r.elected_via;
+        const parts = [];
+        if (grudge !== null && grudge !== undefined) parts.push(`成立恩怨 ${grudge}`);
+        if (bond !== null && bond !== undefined) parts.push(`成立羁绊 ${bond}`);
+        if (lot !== null && lot !== undefined) parts.push(`抽签值 ${lot}`);
+        if (electedSet.has(id) && via) parts.push(electedViaLabel(via));
+        return el("li", null, `${name}（${parts.join("，") || "—"}）→ ${electedSet.has(id) ? "当选" : "未当选"}`);
+      });
+      bodyHost.append(
+        card(
+          "第 4 名边界并列裁决",
+          el(
+            "p",
+            { class: "meta" },
+            `边界票数：${boundary.votes ?? "—"} 票 · 待决胜席位：${boundary.slots ?? "—"} 个 · 规则：成立恩怨对数 → 成立羁绊对数 → 抽签`,
+          ),
+          el("ul", { class: "tie-list" }, ...items),
+        ),
+      );
+    }
+  }
+
+  function ballotBar() {
+    const countEl = el("span", { class: "ballot-count" });
+    const dirtyEl = el("span", { class: "ballot-dirty muted" });
+    const saveBtn = button("保存选票", { class: "btn-primary" });
+    const clearBtn = button("清空已选", { class: "btn-ghost" });
+    saveBtn.addEventListener("click", onSave);
+    clearBtn.addEventListener("click", () => {
+      if (submitting) return;
+      msg.clear();
+      selected = new Set();
+      dirty = !sameBallot(selected, data.my_votes || []);
+      syncSelectionUI();
+    });
+    const bar = el(
+      "div",
+      { class: "card ballot-bar" },
+      el("div", { class: "ballot-info" }, countEl, dirtyEl),
+      el("div", { class: "ballot-actions" }, saveBtn, clearBtn),
+    );
+    ballotEls = { bar, countEl, dirtyEl, saveBtn, clearBtn };
+    return bar;
+  }
+
+  function renderBody() {
+    const phase = votePhase(data);
+    ballotEls = null;
+    bodyHost.replaceChildren();
+    const candidates = Array.isArray(data.candidates) ? data.candidates : [];
+
+    if (phase === "closed") {
+      renderClosed(candidates);
+      return;
+    }
+    if (phase === "signup") return;
+
+    if (phase === "pending") {
+      if (candidates.length) {
+        bodyHost.append(
+          el(
+            "section",
+            { class: "card" },
+            el("h3", { class: "card-title" }, "候选人（投票尚未开启）"),
+            el("p", { class: "muted" }, "以下为愿意当话事人的候选人；投票开启后在此显示实时票数与排名。"),
+            el("div", { class: "candidate-list" }, candidates.map((c) => candidateCard(c, { mode: "pending" }))),
+          ),
+        );
+      }
+      return;
+    }
+
+    // phase === "open"
+    const canVote = Boolean(data.can_vote);
+    if (canVote) {
+      bodyHost.append(ballotBar());
+    } else if (myId === null) {
+      bodyHost.append(
+        card(
+          null,
+          notice("仅报名者可投票；游客可围观实时票数。", "info"),
+          el("p", null, link("/login", "登录后投票")),
+        ),
+      );
+    } else {
+      bodyHost.append(notice("你当前没有投票资格（仅有效报名者可投票）；可围观实时票数。", "info"));
+    }
+
+    if (!candidates.length) {
+      bodyHost.append(notice("暂无候选人。", "info"));
+      return;
+    }
+    const list = el("div", { class: "candidate-list" });
+    for (const c of candidates) list.append(candidateCard(c, { mode: "open", canVote }));
+    bodyHost.append(list);
+    syncSelectionUI();
+  }
+
+  function syncSelectionUI() {
+    if (!bodyHost) return;
+    const max = maxSlots();
+    for (const cardNode of bodyHost.querySelectorAll(".candidate-card")) {
+      const pid = Number(cardNode.getAttribute("data-player-id"));
+      const cb = cardNode.querySelector("input[type='checkbox'][data-candidate-id]");
+      const badge = cardNode.querySelector("[data-mine-badge]");
+      const isSelected = selected.has(pid);
+      if (cb) {
+        cb.checked = isSelected;
+        cb.disabled = submitting || (!isSelected && selected.size >= max);
+      }
+      if (badge) badge.hidden = !isSelected;
+      cardNode.classList.toggle("selected", isSelected);
+    }
+    if (ballotEls) {
+      ballotEls.countEl.textContent = `已选 ${selected.size} / ${max} 位`;
+      if (dirty) ballotEls.dirtyEl.textContent = "有未保存的改动";
+      else if (selected.size === 0) ballotEls.dirtyEl.textContent = `未选择候选人（可投 0–${max} 票）`;
+      else ballotEls.dirtyEl.textContent = "已保存";
+      ballotEls.saveBtn.disabled = submitting || !dirty;
+      ballotEls.saveBtn.textContent = submitting ? "保存中…" : "保存选票";
+      ballotEls.clearBtn.disabled = submitting || (selected.size === 0 && !dirty);
+    }
+  }
+
+  async function onSave() {
+    if (submitting || !data.can_vote) return;
+    const max = maxSlots();
+    if (selected.size > max) {
+      msg.show(`最多投 ${max} 位候选人`, "error");
+      return;
+    }
+    submitting = true;
+    msg.clear();
+    syncSelectionUI();
+    const payloadIds = [...selected].sort((a, b) => a - b);
+    try {
+      const res = await api.put("/api/vote", { candidate_ids: payloadIds });
+      submitting = false;
+      data.my_votes = Array.isArray(res && res.votes) ? res.votes.map(Number) : payloadIds;
+      selected = new Set(data.my_votes);
+      dirty = false;
+      msg.show(res && res.changed === false ? "选票已保存（未变化）。" : "选票已保存。", "ok");
+      syncSelectionUI();
+      await fetchVote(true);
+    } catch (err) {
+      submitting = false;
+      msg.show(errorMessage(err), "error");
+      syncSelectionUI();
+      if (err instanceof ApiError && (err.status === 401 || err.status === 409)) {
+        await fetchVote(true);
+      }
+    }
+  }
+
+  bodyHost.addEventListener("change", (ev) => {
+    const input = ev.target;
+    if (!input || input.type !== "checkbox" || !input.dataset || input.dataset.candidateId === undefined) return;
+    const pid = Number(input.dataset.candidateId);
+    if (submitting) {
+      input.checked = selected.has(pid);
+      return;
+    }
+    const res = toggleBallot([...selected], pid, maxSlots());
+    if (res.error) {
+      input.checked = selected.has(pid);
+      msg.show(res.error, "error");
+      syncSelectionUI();
+      return;
+    }
+    msg.clear();
+    selected = new Set(res.selected);
+    const saved = new Set((data.my_votes || []).map(Number));
+    dirty = !sameBallot(selected, saved);
+    syncSelectionUI();
+  });
+
+  function fingerprint(d) {
+    return JSON.stringify({
+      status: d.status,
+      round_status: d.round_status,
+      can_vote: d.can_vote,
+      slots: d.slots,
+      candidate_count: d.candidate_count,
+      opened_at: d.opened_at,
+      closed_at: d.closed_at,
+      my_votes: d.my_votes || [],
+      tied: d.tied,
+      tied_candidate_ids: d.tied_candidate_ids || [],
+      candidates: (d.candidates || []).map((c) => [
+        c.player_id,
+        c.nickname,
+        c.sp,
+        c.positions,
+        c.intro,
+        c.votes,
+        c.rank,
+        c.elected,
+        c.elected_via,
+        c.seed_no,
+        c.substitute,
+      ]),
+      ranking: d.ranking || [],
+      boundary: d.boundary || null,
+    });
+  }
+
+  function applyData(fresh) {
+    data = fresh;
+    if (votePhase(fresh) === "closed") dirty = false;
+    const candIds = new Set((fresh.candidates || []).map((c) => Number(c.player_id)));
+    if (!dirty) {
+      selected = new Set((fresh.my_votes || []).map(Number));
+    } else {
+      selected = new Set([...selected].filter((id) => candIds.has(id)));
+    }
+    const key = fingerprint(fresh);
+    if (key !== lastKey) {
+      lastKey = key;
+      renderStatus();
+      renderBody();
+    } else {
+      syncSelectionUI();
+    }
+  }
+
+  function updatePollError() {
+    pollHost.textContent = pollError ? `状态刷新失败：${pollError}（正在自动重试）` : "";
+  }
+
+  async function fetchVote(manual = false) {
+    if (stopped) return;
+    if (!manual && inFlight) return;
+    const seq = ++pollSeq;
+    inFlight = true;
+    try {
+      const fresh = await api.get("/api/vote");
+      if (stopped || seq !== pollSeq) return;
+      if (!manual && submitting) return;
+      pollError = "";
+      applyData(fresh);
+    } catch (err) {
+      if (stopped || seq !== pollSeq) return;
+      if (err instanceof ApiError && err.status === 401) {
+        // 游客视角仍可读取公开票数；保持页面并重试。
+      }
+      pollError = errorMessage(err);
+    } finally {
+      if (seq === pollSeq) {
+        inFlight = false;
+        updatePollError();
+        if (!manual) schedule();
+      }
+    }
+  }
+
+  function schedule() {
+    if (stopped) return;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (votePhase(data) === "closed") return; // 关闭后名次不再变化
+    timer = setTimeout(() => {
+      timer = null;
+      fetchVote(false);
+    }, POLL_MS);
+  }
+
+  function onVisibilityChange() {
+    if (stopped) return;
+    if (typeof document !== "undefined" && document.hidden) {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      return;
+    }
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    fetchVote(false);
+  }
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+
+  applyData(initial);
+  schedule();
+
+  return () => {
+    stopped = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+  };
+}

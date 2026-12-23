@@ -1,0 +1,349 @@
+// 共享 UI 构件：所有文本通过 textContent 渲染（见 dom.js），触控目标 ≥44px 由 style.css 保证。
+
+import { el } from "./dom.js";
+import { errorMessage } from "./api.js";
+import { clean, charLength, INTRO_MAX_LEN, PASSWORD_MIN_LEN, PASSWORD_MAX_LEN } from "./validation.js";
+import { spFromMmr } from "./format.js";
+
+export function notice(text, kind = "info") {
+  return el(
+    "div",
+    { class: `notice notice-${kind}`, role: kind === "error" ? "alert" : undefined },
+    text,
+  );
+}
+
+export function card(title, ...children) {
+  const node = el("section", { class: "card" });
+  if (title) node.append(el("h3", { class: "card-title" }, title));
+  for (const child of children) {
+    if (child === null || child === undefined || child === false || child === true) continue;
+    if (Array.isArray(child)) node.append(...child);
+    else node.append(child);
+  }
+  return node;
+}
+
+export function pageHeading(title, subtitle) {
+  const node = el("div", { class: "page-heading" });
+  node.append(el("h2", null, title));
+  if (subtitle) node.append(el("p", { class: "subtitle" }, subtitle));
+  return node;
+}
+
+export function link(href, label, attrs = {}) {
+  return el("a", { href, ...attrs }, label);
+}
+
+export function button(label, attrs = {}) {
+  const { class: extraClass = "", type = "button", ...rest } = attrs;
+  return el("button", { type, ...rest, class: `btn ${extraClass}`.trim() }, label);
+}
+
+export function messageArea() {
+  const node = el("div", { class: "message-area", "aria-live": "polite" });
+  return {
+    node,
+    clear() {
+      node.replaceChildren();
+    },
+    show(text, kind = "info") {
+      node.replaceChildren(notice(text, kind));
+    },
+  };
+}
+
+export function loadingView(text = "加载中…") {
+  return el("p", { class: "loading", role: "status" }, text);
+}
+
+export function loadErrorNode(err, onRetry) {
+  const children = [notice(errorMessage(err), "error")];
+  if (onRetry) children.push(button("重试", { class: "btn-primary", onclick: onRetry }));
+  return card("加载失败", ...children);
+}
+
+/** A labelled form field (<label class="field">) with hint + hidden error slot. */
+export function field(labelText, control, { hint = "" } = {}) {
+  return el(
+    "label",
+    { class: "field" },
+    el("span", { class: "field-label" }, labelText),
+    control,
+    hint ? el("span", { class: "field-hint" }, hint) : null,
+    el("div", { class: "field-error", hidden: true }),
+  );
+}
+
+/** A <fieldset> field group (checkboxes / multiple inputs) with legend + error slot. */
+export function groupField(legendText, control, { hint = "" } = {}) {
+  return el(
+    "fieldset",
+    { class: "field" },
+    el("legend", { class: "field-label" }, legendText),
+    control,
+    hint ? el("span", { class: "field-hint" }, hint) : null,
+    el("div", { class: "field-error", hidden: true }),
+  );
+}
+
+export function setFieldError(fieldNode, message) {
+  if (!fieldNode) return;
+  const errNode = fieldNode.querySelector(".field-error");
+  if (errNode) {
+    errNode.textContent = message || "";
+    errNode.hidden = !message;
+  }
+  fieldNode.classList.toggle("has-error", Boolean(message));
+}
+
+export function clearFieldError(fieldNode) {
+  setFieldError(fieldNode, "");
+}
+
+export function passwordControl({ name = "password", placeholder = "", autocomplete = "new-password", label = "登录密码" } = {}) {
+  const input = el("input", {
+    type: "password",
+    name,
+    placeholder,
+    autocomplete,
+    "aria-label": label,
+  });
+  const toggle = el("button", {
+    type: "button",
+    class: "btn btn-ghost toggle-password",
+    "aria-label": "显示密码",
+  }, "显示");
+  toggle.addEventListener("click", () => {
+    const showing = input.type === "text";
+    input.type = showing ? "password" : "text";
+    toggle.textContent = showing ? "显示" : "隐藏";
+    toggle.setAttribute("aria-label", showing ? "显示密码" : "隐藏密码");
+  });
+  return { node: el("div", { class: "password-wrap" }, input, toggle), input };
+}
+
+export function positionsPicker(selected = []) {
+  const chosen = new Set((selected || []).map(Number));
+  const boxes = [];
+  const grid = el("div", { class: "check-grid" });
+  for (const pos of [1, 2, 3, 4, 5]) {
+    const input = el("input", { type: "checkbox", value: String(pos), checked: chosen.has(pos) });
+    boxes.push(input);
+    grid.append(el("label", { class: "check-option" }, input, el("span", null, `${pos} 号位`)));
+  }
+  const node = groupField("常打位置（多选，至少 1 项）", grid, {
+    hint: "只作参考，不设任何位置约束。",
+  });
+  return {
+    node,
+    getValue() {
+      return boxes.filter((box) => box.checked).map((box) => Number(box.value));
+    },
+    setValue(values) {
+      const set = new Set((values || []).map(Number));
+      for (const box of boxes) box.checked = set.has(Number(box.value));
+    },
+  };
+}
+
+export function relationKindInputs(label, values = [], hint = "") {
+  const inputs = [0, 1].map((idx) =>
+    el("input", {
+      type: "text",
+      placeholder: "对方参赛昵称（可留空）",
+      maxlength: "64",
+      autocomplete: "off",
+      "aria-label": `${label} 第 ${idx + 1} 位`,
+      value: (values && values[idx]) || "",
+    }),
+  );
+  const row = el("div", { class: "inputs-row" }, inputs);
+  const node = groupField(label, row, { hint });
+  return {
+    node,
+    getValue() {
+      return inputs.map((input) => input.value);
+    },
+    setValue(vals) {
+      inputs.forEach((input, idx) => {
+        input.value = (vals && vals[idx]) || "";
+      });
+    },
+  };
+}
+
+/**
+ * Shared signup / edit-profile field set.
+ * mode: "signup" (nickname editable, password required) or "edit" (nickname read-only, password optional).
+ * Returns { node, read(), setErrors(errors) }.
+ */
+export function buildProfileFields({ mode = "signup", values = {} } = {}) {
+  const v = values || {};
+  const container = el("div", { class: "profile-fields" });
+  const errorMap = {};
+
+  let nicknameInput = null;
+  if (mode === "signup") {
+    nicknameInput = el("input", {
+      type: "text",
+      name: "nickname",
+      autocomplete: "username",
+      placeholder: "游戏内常用昵称（1–32 字）",
+      value: v.nickname || "",
+    });
+    const nicknameField = field("参赛昵称", nicknameInput, {
+      hint: "1–32 字，同时作为登录名；请不要填真实姓名 / 公司 / 职位。",
+    });
+    errorMap.nickname = nicknameField;
+    container.append(nicknameField);
+  }
+
+  const pw = passwordControl({
+    placeholder: mode === "signup" ? `${PASSWORD_MIN_LEN}–${PASSWORD_MAX_LEN} 位登录密码` : "留空则不修改密码",
+    label: mode === "signup" ? "登录密码" : "修改密码",
+  });
+  const pwField = el(
+    "div",
+    { class: "field" },
+    el("span", { class: "field-label" }, mode === "signup" ? "登录密码" : "修改密码（可选）"),
+    pw.node,
+    el(
+      "span",
+      { class: "field-hint" },
+      mode === "signup"
+        ? `${PASSWORD_MIN_LEN}–${PASSWORD_MAX_LEN} 位；用于换设备或会话过期时登录。请自行记住，忘记可找运营重置。`
+        : "留空不修改；修改后请使用新密码登录（当前会话保持）。",
+    ),
+    el("div", { class: "field-error", hidden: true }),
+  );
+  errorMap.password = pwField;
+  container.append(pwField);
+
+  const mmrInput = el("input", {
+    type: "text",
+    name: "mmr",
+    inputmode: "numeric",
+    autocomplete: "off",
+    placeholder: "例如 4850",
+    value: v.mmr !== null && v.mmr !== undefined ? String(v.mmr) : "",
+  });
+  const spPreview = el("span", { class: "field-hint sp-preview" });
+  const updateSp = () => {
+    const raw = mmrInput.value.trim();
+    const sp = /^[0-9]+$/.test(raw) ? spFromMmr(Number(raw)) : null;
+    spPreview.textContent = sp === null ? "" : `对应 SP：${sp}（按 MMR 估算，以服务端为准）`;
+  };
+  mmrInput.addEventListener("input", updateSp);
+  updateSp();
+  const mmrField = field("当前天梯分（MMR）", mmrInput, {
+    hint: "必填整数；须为本人主账号（大号）当前天梯分，必须已出分（不接受小号 / 借号）。",
+  });
+  mmrField.append(spPreview);
+  errorMap.mmr = mmrField;
+  container.append(mmrField);
+
+  const steamInput = el("input", {
+    type: "text",
+    name: "steam_friend_code",
+    inputmode: "numeric",
+    autocomplete: "off",
+    placeholder: "5–20 位数字",
+    value: v.steam_friend_code || "",
+  });
+  const steamField = field("Steam 好友代码", steamInput, {
+    hint: "5–20 位纯数字；仅本人与运营可见，任何公开页面都不会展示。只填好友代码，不用给密码或验证码。",
+  });
+  errorMap.steam_friend_code = steamField;
+  container.append(steamField);
+
+  const positions = positionsPicker(v.positions || []);
+  errorMap.positions = positions.node;
+  container.append(positions.node);
+
+  const allies = relationKindInputs(
+    "战友（最多 2 位，可选）",
+    v.allies || [],
+    "填对方参赛昵称；可填尚未报名者，截止时统一匹配；不能填自己。",
+  );
+  errorMap.allies = allies.node;
+  container.append(allies.node);
+
+  const rivals = relationKindInputs(
+    "宿敌（最多 2 位，可选）",
+    v.rivals || [],
+    "填对方参赛昵称；同一人不能同时填为战友和宿敌。",
+  );
+  errorMap.rivals = rivals.node;
+  container.append(rivals.node);
+
+  const introInput = el("textarea", {
+    name: "intro",
+    rows: "3",
+    placeholder: "一句话介绍自己（可选，≤120 字）",
+    value: v.intro || "",
+  });
+  const introCount = el("span", { class: "field-hint intro-count" });
+  const updateIntroCount = () => {
+    introCount.textContent = `已填 ${charLength(clean(introInput.value))} / ${INTRO_MAX_LEN} 字`;
+  };
+  introInput.addEventListener("input", updateIntroCount);
+  updateIntroCount();
+  const introField = field("自我介绍（可选）", introInput, { hint: `≤${INTRO_MAX_LEN} 字。` });
+  introField.append(introCount);
+  errorMap.intro = introField;
+  container.append(introField);
+
+  const willingInput = el("input", {
+    type: "checkbox",
+    name: "willing_captain",
+    checked: Boolean(v.willing_captain),
+  });
+  const willingField = el(
+    "div",
+    { class: "field checkbox-field" },
+    el("label", { class: "check-option" }, willingInput, el("span", null, "我愿意当话事人")),
+    el(
+      "span",
+      { class: "field-hint" },
+      "默认不勾；勾选后进入话事人候选池（可能被选为话事人或候补）。不勾 = 只当宝可梦，不会被选上。报名截止前可改。",
+    ),
+    el("div", { class: "field-error", hidden: true }),
+  );
+  errorMap.willing_captain = willingField;
+  container.append(willingField);
+
+  return {
+    node: container,
+    read() {
+      return {
+        nickname: mode === "signup" ? nicknameInput.value : v.nickname || "",
+        password: pw.input.value,
+        mmr: mmrInput.value,
+        steam_friend_code: steamInput.value,
+        positions: positions.getValue(),
+        allies: allies.getValue(),
+        rivals: rivals.getValue(),
+        intro: introInput.value,
+        willing_captain: willingInput.checked,
+      };
+    },
+    setErrors(errors = {}) {
+      let firstNode = null;
+      for (const key of Object.keys(errorMap)) {
+        const msg = errors[key] || "";
+        setFieldError(errorMap[key], msg);
+        if (msg && !firstNode) firstNode = errorMap[key];
+      }
+      if (firstNode) {
+        if (typeof firstNode.scrollIntoView === "function") {
+          firstNode.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+        const control = firstNode.querySelector("input, textarea, select");
+        if (control && typeof control.focus === "function") {
+          control.focus({ preventScroll: true });
+        }
+      }
+    },
+  };
+}

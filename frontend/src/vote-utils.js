@@ -1,0 +1,64 @@
+// 投票页纯函数：选票勾选上限、整张选票比较、投票阶段判定、并列候选名。
+
+export const MAX_BALLOT = 4;
+
+function sortedIds(ids) {
+  const list = ids && typeof ids !== "string" && typeof ids[Symbol.iterator] === "function" ? Array.from(ids) : ids || [];
+  return [...new Set(list.map(Number).filter(Number.isFinite))].sort((a, b) => a - b);
+}
+
+/**
+ * Toggle one candidate in a ballot of at most `max` distinct ids.
+ * Returns {selected, error}; on error the previous selection is unchanged.
+ */
+export function toggleBallot(selectedIds, candidateId, max = MAX_BALLOT) {
+  const selected = new Set(sortedIds(selectedIds));
+  const id = Number(candidateId);
+  if (!Number.isFinite(id)) {
+    return { selected: [...selected].sort((a, b) => a - b), error: "候选人参数不合法" };
+  }
+  if (selected.has(id)) {
+    selected.delete(id);
+    return { selected: [...selected].sort((a, b) => a - b), error: "" };
+  }
+  if (selected.size >= max) {
+    return { selected: [...selected].sort((a, b) => a - b), error: `最多投 ${max} 位候选人` };
+  }
+  selected.add(id);
+  return { selected: [...selected].sort((a, b) => a - b), error: "" };
+}
+
+export function sameBallot(a, b) {
+  const sa = new Set(sortedIds(a));
+  const sb = new Set(sortedIds(b));
+  if (sa.size !== sb.size) return false;
+  for (const id of sa) {
+    if (!sb.has(id)) return false;
+  }
+  return true;
+}
+
+/** Map GET /api/vote payload to a UI phase: empty | signup | pending | open | closed. */
+export function votePhase(data) {
+  if (!data || typeof data !== "object") return "empty";
+  if (data.status === "ended_early") return "closed";
+  if (data.round_status === "closed") return "closed";
+  if (data.round_status === "open") {
+    return data.status === "captain_vote" ? "open" : "pending";
+  }
+  if (data.status === "signup") return "signup";
+  if (data.status === "captains_set" || data.status === "ongoing" || data.status === "finished") {
+    // 理论上关闭投票后 round_status 为 closed；兜底仍按已结束展示。
+    return data.ranking && data.ranking.length ? "closed" : "pending";
+  }
+  return "pending";
+}
+
+export function tiedCandidateNames(data) {
+  if (!data) return [];
+  const byId = new Map((data.candidates || []).map((c) => [Number(c.player_id), c.nickname]));
+  return (data.tied_candidate_ids || []).map((rawId) => {
+    const id = Number(rawId);
+    return byId.get(id) || `玩家 #${id}`;
+  });
+}

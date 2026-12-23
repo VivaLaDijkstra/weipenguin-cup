@@ -108,7 +108,9 @@ export async function renderBracket(view, ctx) {
   );
 
   function updatePollError() {
-    pollHost.textContent = pollError ? `状态刷新失败：${pollError}（正在自动重试）` : "";
+    pollHost.textContent = pollError
+      ? `状态刷新中…（网络异常，将自动重试：${pollError}）`
+      : "";
   }
 
   function updatePollNote() {
@@ -186,7 +188,11 @@ export async function renderBracket(view, ctx) {
     const wrap = card("下一场已确定对阵");
     wrap.append(
       el("p", { class: "bracket-next" }, nextMatchText(next)),
-      el("p", { class: "meta" }, "已确定双方的下一个待进行场次；半决赛胜者会自动回填到决赛。"),
+      el(
+        "p",
+        { class: "meta" },
+        "已确定双方的下一个待进行场次；半决赛胜者会自动回填到决赛。比赛时间待定（以群内通知为准）。",
+      ),
     );
     nextHost.append(wrap);
   }
@@ -204,7 +210,7 @@ export async function renderBracket(view, ctx) {
       el(
         "p",
         { class: "meta" },
-        "按种子排序；队伍总 SP 以服务端为准，并展示成员 SP 明细与合计校验（不一致时不覆盖服务端值）。",
+        "按种子排序；队伍总 SP 为选人完成时冻结值，下方列出每位成员与各自 SP。",
       ),
     );
     const grid = el("div", { class: "bracket-teams" });
@@ -232,14 +238,14 @@ export async function renderBracket(view, ctx) {
         spLine.append(`队伍总 SP：${sp.total}`);
         if (sp.consistent) {
           spLine.append(
-            el("span", { class: "badge badge-mine" }, `成员 SP 合计一致（${sp.memberSum}）`),
+            el("span", { class: "meta" }, `（成员 SP 合计一致：${sp.memberSum}）`),
           );
         } else if (sp.allKnown) {
           spLine.append(
             el(
               "span",
               { class: "badge badge-warn" },
-              `成员明细合计 ${sp.memberSum}（以服务端为准）`,
+              `成员明细合计 ${sp.memberSum}（暂以队伍总 SP 为准）`,
             ),
           );
         } else if (sp.memberCount > 0) {
@@ -312,7 +318,19 @@ export async function renderBracket(view, ctx) {
       ),
     );
     if (chosenNo !== null) {
-      wrap.append(el("p", { class: "meta" }, `已选中：方案 ${chosenNo}（开打前公示）。`));
+      const chosenScheme = schemes.find((s) => isSchemeChosen(s, chosenNo));
+      const chosenLot = chosenScheme ? chosenScheme.random_lot : null;
+      wrap.append(
+        el(
+          "p",
+          { class: "meta" },
+          `已选中：方案 ${chosenNo}（开打前公示）。${
+            isRandomLot(chosenLot)
+              ? ""
+              : "未触发抽签：选中方案期望严格最大（其余方案也有唯一最大时直接选中；仅完全并列才抽签）。"
+          }`,
+        ),
+      );
     }
     const list = el("div", { class: "bracket-schemes" });
     for (const scheme of schemes) {
@@ -357,11 +375,14 @@ export async function renderBracket(view, ctx) {
   // ---------- 半决赛与决赛 ----------
   function sideRow(match, side, winSide) {
     const isWinner = winSide === side;
+    const isForfeitLoser =
+      match && match.status === "forfeit" && winSide !== null && !isWinner;
     return el(
       "div",
       { class: `bracket-side${isWinner ? " winner" : ""}`, "data-side": side },
       el("span", { class: "bracket-side-label" }, matchSideLabel(match, side)),
       isWinner ? el("span", { class: "badge badge-mine" }, "胜者") : null,
+      isForfeitLoser ? el("span", { class: "badge badge-warn" }, "负方（判负/弃权）") : null,
     );
   }
 
@@ -419,7 +440,7 @@ export async function renderBracket(view, ctx) {
       el(
         "p",
         { class: "meta" },
-        "4 队单败：半决赛 BO1 ×2 → 决赛 BO1；半决赛胜者自动回填决赛，判负/弃权按结果记录，重赛占位不计分。",
+        "4 队单败：半决赛 BO1 ×2 → 决赛 BO1；半决赛胜者自动进入决赛；判负/弃权按记录结果处理，重赛占位场次不计分。",
       ),
     );
     const list = el("div", { class: "bracket-matches" });

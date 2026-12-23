@@ -379,7 +379,9 @@ test("matchScoreText 与 matchDetailLines", () => {
   assert.ok(forfeit.some((line) => line.includes("判负")));
   const voidLines = matchDetailLines(makeMatch({ status: "void" }));
   assert.ok(voidLines.some((line) => line.includes("重赛占位（不计分）")));
-  assert.deepEqual(matchDetailLines(makeMatch({ status: "pending" })), []);
+  assert.deepEqual(matchDetailLines(makeMatch({ status: "pending" })), [
+    "比赛时间：待定（以群内通知为准）",
+  ]);
   assert.deepEqual(matchDetailLines(null), []);
 });
 

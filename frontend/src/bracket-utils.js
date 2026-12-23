@@ -449,9 +449,12 @@ export function matchDetailLines(match) {
     lines.push(`备注：${String(match.note)}`);
   }
   const played = formatDateTime(match.played_at);
-  if (played) lines.push(`比赛时间：${played}`);
   const recorded = formatDateTime(match.recorded_at);
-  if (recorded) lines.push(`录入时间：${recorded}`);
+  if (played) lines.push(`比赛时间：${played}`);
+  if (recorded && recorded !== played) lines.push(`录入时间：${recorded}`);
+  if (!played && match.status === "pending") {
+    lines.push("比赛时间：待定（以群内通知为准）");
+  }
   return lines;
 }
 

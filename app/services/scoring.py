@@ -516,3 +516,333 @@ def bt_expected(
                 ) * p_win(sp_by_seed[seed_v], sp_by_seed[opponent[seed_v]])
         results.append(expected)
     return results
+
+
+# ---------------------------------------------------------------------------
+# Draft titles (P2-C, FR-8.2 #8/#9/#10/#11/#18/#19, FR-5.4 hints)
+# ---------------------------------------------------------------------------
+
+#: Points of the six draft-time captain titles (matches ``title_defs`` seed).
+DRAFT_TITLE_POINTS: dict[str, int] = {
+    "nuofu": -3,
+    "mianzi": -3,
+    "tuojiadaikou": 1,
+    "baobanhunyin": 3,
+    "meiyingguo": 0,
+    "dajiehe": 0,
+}
+
+#: Canonical hint code order returned by :func:`draft_pick_hints`.
+DRAFT_HINT_ORDER: tuple[str, ...] = (
+    "nuofu",
+    "mianzi",
+    "tuojiadaikou",
+    "baobanhunyin",
+    "dajiehe",
+)
+
+
+def _normalized_pair(a: Any, b: Any) -> tuple[int, int] | None:
+    """Normalise two player ids into ``(small, large)``; ``None`` if equal/invalid."""
+    if a is None or b is None:
+        return None
+    try:
+        ai, bi = int(a), int(b)
+    except (TypeError, ValueError):
+        return None
+    if ai == bi:
+        return None
+    return (ai, bi) if ai < bi else (bi, ai)
+
+
+def _relation_pair_sets(
+    relations: Any,
+) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
+    """Split ``season_relations`` rows (established only) into grudge/bond pairs.
+
+    ``season_relations`` already encodes mixed fills as ``kind='grudge'`` so
+    they participate automatically. Single-way relations never appear there.
+    """
+    grudge: set[tuple[int, int]] = set()
+    bond: set[tuple[int, int]] = set()
+    for row in relations or ():
+        kind = _get(row, "kind")
+        if kind not in ("grudge", "bond"):
+            continue
+        pair = _normalized_pair(_get(row, "player_a"), _get(row, "player_b"))
+        if pair is None:
+            continue
+        (grudge if kind == "grudge" else bond).add(pair)
+    return grudge, bond
+
+
+def draft_pick_hints(
+    captain_id: Any,
+    player_id: Any,
+    picked_player_ids: Any = (),
+    relations: Any = (),
+    *,
+    remaining_count: int | None = None,
+) -> list[str]:
+    """Hints shown on a candidate card for the current captain (FR-5.4).
+
+    Returns the draft title codes selecting ``player_id`` would trigger for
+    ``captain_id`` (preview only; the server decides at completion):
+
+    - ``nuofu`` / ``tuojiadaikou``: candidate is the captain's own grudge/bond;
+    - ``mianzi`` / ``baobanhunyin``: candidate would complete a grudge/bond
+      pair with one of the captain's already picked pokemon (``picked_player_ids``);
+    - ``dajiehe``: the pool's last remaining card is the captain's own grudge —
+      replaces ``nuofu`` (FR-5.4 / FR-8.2 #19).
+
+    ``remaining_count`` is the number of still-unpicked cards in the pool
+    (``1`` means this is the last card).
+    """
+    if captain_id is None or player_id is None:
+        return []
+    captain = int(captain_id)
+    candidate = int(player_id)
+    if captain == candidate:
+        return []
+    grudge_pairs, bond_pairs = _relation_pair_sets(relations)
+    own_grudge = _normalized_pair(captain, candidate) in grudge_pairs
+    own_bond = _normalized_pair(captain, candidate) in bond_pairs
+    picked = {
+        int(pid)
+        for pid in (picked_player_ids or ())
+        if pid is not None and int(pid) != captain and int(pid) != candidate
+    }
+    pair_grudge = any(
+        _normalized_pair(candidate, other) in grudge_pairs for other in picked
+    )
+    pair_bond = any(
+        _normalized_pair(candidate, other) in bond_pairs for other in picked
+    )
+    last_one = remaining_count is not None and int(remaining_count) <= 1
+
+    hints: list[str] = []
+    if own_grudge and not last_one:
+        hints.append("nuofu")
+    if pair_grudge:
+        hints.append("mianzi")
+    if own_bond:
+        hints.append("tuojiadaikou")
+    if pair_bond:
+        hints.append("baobanhunyin")
+    if own_grudge and last_one:
+        hints.append("dajiehe")
+    return hints
+
+
+def _normalize_draft_pick(
+    item: Any, sp_by_player: Any = None
+) -> dict[str, Any]:
+    pick_no = _get(item, "pick_no")
+    captain_id = _get(item, "captain_id")
+    player_id = _get(item, "player_id")
+    if pick_no is None or captain_id is None or player_id is None:
+        raise ValueError(
+            f"draft pick must carry pick_no/captain_id/player_id: {item!r}"
+        )
+    sp_value = _get(item, "sp")
+    if sp_value is None and sp_by_player is not None:
+        sp_value = _lookup_sp(sp_by_player, player_id)
+    if sp_value is None:
+        raise KeyError(f"missing SP for draft pick player {player_id!r}")
+    return {
+        "pick_no": int(pick_no),
+        "captain_id": int(captain_id),
+        "player_id": int(player_id),
+        "sp": int(sp_value),
+    }
+
+
+def draft_title_events(
+    period_no: int,
+    picks: Any,
+    relations: Any = (),
+    *,
+    sp_by_player: Any = None,
+) -> list[dict[str, Any]]:
+    """Compute all six draft-time title ledger events for one completed draft.
+
+    Pure function (no DB writes) shared by P2-C completion and later settlement
+    replays. ``picks`` is the complete ``draft_picks`` set for the period
+    (16 rows: ``pick_no, captain_id, player_id, sp`` — rows/mappings accepted).
+    ``relations`` are the season's established ``season_relations`` rows.
+
+    Rules (FR-8.2 / dev-plan §5.5):
+
+    - 懦夫 ``nuofu`` −3: captain picked own grudge while other cards remained
+      (``pick_no < last``); one event per such pick.
+    - 拖家带口 ``tuojiadaikou`` +1: captain picked own bond; one per pick.
+    - 都给我个面子 ``mianzi`` −3 / 包办婚姻 ``baobanhunyin`` +3: among the
+      captain's picked pokemon, every established grudge/bond pair counts once,
+      regardless of adjacency/order; the event is booked on the later pick.
+    - 没赢过？ ``meiyingguo`` 0: sum of the captain's 4 picked pokemon SP
+      vs the average of the four teams' picked-pokemon SP sums; triggers iff
+      ``4 * team_sum > total + 20`` (strictly greater than avg + 5).
+    - 世纪特么大和解 ``dajiehe`` 0: the last hand's pick (pool had one card
+      left) is the owner's own grudge → replaces 懦夫 for that hand.
+
+    Event keys follow contract §7 (``p{n}:{title}:{captain}:{pick_no}`` /
+    ``p{n}:{title}:{captain}``). When several grudge/bond pairs complete on
+    the same pick (e.g. a 3-person pairwise triangle, where FR-8.6/TC-22 still
+    require one event per pair), the first pair (smallest earlier pick_no) uses
+    the plain key and additional pairs append ``:{earlier_player_id}`` so each
+    pair gets its own ledger row.
+    """
+    normalized = [_normalize_draft_pick(item, sp_by_player) for item in picks or ()]
+    if not normalized:
+        return []
+    normalized.sort(key=lambda entry: entry["pick_no"])
+    for prev, cur in zip(normalized, normalized[1:]):
+        if prev["pick_no"] == cur["pick_no"]:
+            raise ValueError(f"duplicate pick_no: {cur['pick_no']}")
+    grudge_pairs, bond_pairs = _relation_pair_sets(relations)
+    last_pick_no = normalized[-1]["pick_no"]
+
+    events: list[dict[str, Any]] = []
+    dajiehe_captains: set[int] = set()
+
+    # 1) Per-pick own-relation titles (nuofu / tuojiadaikou / dajiehe).
+    for pick in normalized:
+        captain = pick["captain_id"]
+        player = pick["player_id"]
+        pick_no = pick["pick_no"]
+        if captain == player:
+            continue
+        pair = _normalized_pair(captain, player)
+        own_grudge = pair in grudge_pairs
+        own_bond = pair in bond_pairs
+        if own_grudge and pick_no == last_pick_no:
+            if captain not in dajiehe_captains:
+                dajiehe_captains.add(captain)
+                events.append(
+                    {
+                        "title_code": "dajiehe",
+                        "player_id": captain,
+                        "delta": DRAFT_TITLE_POINTS["dajiehe"],
+                        "board": "captain",
+                        "pick_no": pick_no,
+                        "counterpart_id": player,
+                        "event_key": period_event_key(period_no, "dajiehe", captain),
+                        "note": f"最后一手（第{pick_no}手）选中自己的宿敌，不记懦夫",
+                    }
+                )
+        elif own_grudge and pick_no < last_pick_no:
+            events.append(
+                {
+                    "title_code": "nuofu",
+                    "player_id": captain,
+                    "delta": DRAFT_TITLE_POINTS["nuofu"],
+                    "board": "captain",
+                    "pick_no": pick_no,
+                    "counterpart_id": player,
+                    "event_key": pick_event_key(period_no, "nuofu", captain, pick_no),
+                    "note": f"第{pick_no}手主动选中自己的宿敌",
+                }
+            )
+        if own_bond:
+            events.append(
+                {
+                    "title_code": "tuojiadaikou",
+                    "player_id": captain,
+                    "delta": DRAFT_TITLE_POINTS["tuojiadaikou"],
+                    "board": "captain",
+                    "pick_no": pick_no,
+                    "counterpart_id": player,
+                    "event_key": pick_event_key(
+                        period_no, "tuojiadaikou", captain, pick_no
+                    ),
+                    "note": f"第{pick_no}手选中自己的羁绊",
+                }
+            )
+
+    # 2) Pair titles among each captain's picked pokemon (unordered pairs).
+    by_captain: dict[int, list[dict[str, Any]]] = {}
+    for pick in normalized:
+        by_captain.setdefault(pick["captain_id"], []).append(pick)
+    for captain in sorted(by_captain):
+        picked = by_captain[captain]
+        completed: dict[tuple[str, int], list[tuple[int, int, int]]] = {}
+        for i in range(len(picked)):
+            earlier = picked[i]
+            for j in range(i + 1, len(picked)):
+                later = picked[j]
+                pair = _normalized_pair(earlier["player_id"], later["player_id"])
+                if pair is None:
+                    continue
+                if pair in grudge_pairs:
+                    completed.setdefault(("mianzi", later["pick_no"]), []).append(
+                        (earlier["pick_no"], earlier["player_id"], later["pick_no"])
+                    )
+                if pair in bond_pairs:
+                    completed.setdefault(
+                        ("baobanhunyin", later["pick_no"]), []
+                    ).append(
+                        (earlier["pick_no"], earlier["player_id"], later["pick_no"])
+                    )
+        for title_code, label in (
+            ("mianzi", "宿敌"),
+            ("baobanhunyin", "羁绊"),
+        ):
+            for later_pick_no in sorted(
+                later for (kind, later) in completed if kind == title_code
+            ):
+                pairs = sorted(completed[(title_code, later_pick_no)])
+                for index, (earlier_pick_no, earlier_player, later_pick) in enumerate(pairs):
+                    if index == 0:
+                        key = pick_event_key(
+                            period_no, title_code, captain, later_pick_no
+                        )
+                    else:
+                        # Same later pick completes multiple pairs (3-person
+                        # pairwise / 4-person ring): keep every pair idempotent
+                        # by appending the earlier member's id.
+                        key = event_key(
+                            f"p{period_no}",
+                            title_code,
+                            captain,
+                            later_pick_no,
+                            earlier_player,
+                        )
+                    events.append(
+                        {
+                            "title_code": title_code,
+                            "player_id": captain,
+                            "delta": DRAFT_TITLE_POINTS[title_code],
+                            "board": "captain",
+                            "pick_no": later_pick_no,
+                            "counterpart_id": earlier_player,
+                            "event_key": key,
+                            "note": (
+                                f"第{later_pick_no}手凑成{label}对"
+                                f"（第{earlier_pick_no}手与第{later_pick}手）"
+                            ),
+                        }
+                    )
+
+    # 3) 没赢过？: captain's picked pokemon SP sum vs average of all four
+    # teams' picked pokemon SP sums (captain SP is excluded; 4 * sum > total + 20).
+    captains = sorted(by_captain)
+    team_sums = {
+        captain: sum(p["sp"] for p in by_captain[captain]) for captain in captains
+    }
+    total = sum(p["sp"] for p in normalized)
+    for captain in captains:
+        team_sum = team_sums[captain]
+        if 4 * team_sum > total + 20:
+            events.append(
+                {
+                    "title_code": "meiyingguo",
+                    "player_id": captain,
+                    "delta": DRAFT_TITLE_POINTS["meiyingguo"],
+                    "board": "captain",
+                    "pick_no": None,
+                    "counterpart_id": None,
+                    "event_key": period_event_key(period_no, "meiyingguo", captain),
+                    "note": f"4 位宝可梦 SP 之和 {team_sum} > 四队平均 + 5",
+                }
+            )
+    return events

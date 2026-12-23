@@ -11,6 +11,7 @@
 | [`docs/dev-plan.md`](docs/dev-plan.md) | 开发方案（数据模型、API、前端、算法、测试、部署） |
 | [`docs/memo.md`](docs/memo.md) | 内部备忘录（已拍板决策与理由） |
 | [`docs/title-sim.md`](docs/title-sim.md) | 称号系统数值模拟报告 |
+| [`docs/implementation-plan.md`](docs/implementation-plan.md) | 开发计划（P0–P5 里程碑、任务边界、并行分工、验收与用户测试） |
 | [`docs/honors.md`](docs/honors.md) | 荣誉与传播系统提案（评审稿） |
 | [`docs/announcement.md`](docs/announcement.md) | 群公告 / 宣传稿草稿 |
 | [`sim/`](sim/) | 数值模拟脚本（`titlesim.py`、`hacks.py`、`eventsim.py`）与结果 JSON；复现命令见 `docs/title-sim.md` §8 |

@@ -48,6 +48,12 @@ import {
   normalizePlayerId,
   titleChipText,
 } from "../standings-utils.js";
+import {
+  buildReportViewModel,
+  createShareModal,
+  renderSharePages,
+  reportIsOfficial,
+} from "../share-image.js";
 
 function errorStateKey(err) {
   const info = reportErrorInfo(err);
@@ -96,6 +102,11 @@ export async function renderReport(view, ctx) {
   let timer = null;
   let inFlight = false;
   let pollSeq = 0;
+  let shareBusy = false;
+  let shareModal = null;
+  let shareErrorText = "";
+  let shareBtn = null;
+  let shareMsgHost = null;
 
   try {
     data = await api.get(endpoint);
@@ -115,6 +126,7 @@ export async function renderReport(view, ctx) {
     "单场对局的称号得分明细、总榜名次变化与下一场已确定对阵；录入结果后即可查看，暂定/正式自动更新。",
   );
   const statusHost = el("div");
+  const shareHost = el("div");
   const sidesHost = el("div");
   const eventsHost = el("div");
   const rankHost = el("div");
@@ -125,6 +137,7 @@ export async function renderReport(view, ctx) {
   view.replaceChildren(
     heading,
     statusHost,
+    shareHost,
     sidesHost,
     eventsHost,
     rankHost,
@@ -325,6 +338,88 @@ export async function renderReport(view, ctx) {
     rankHost.append(wrap);
   }
 
+  // ---------- 分享战报图片（FR-13.5） ----------
+  function renderShare() {
+    shareHost.replaceChildren();
+    shareBtn = null;
+    shareMsgHost = null;
+    if (!data) return;
+    const official = reportIsOfficial(data);
+    const statusLabel = official ? "正式" : "暂定";
+    shareBtn = button("生成战报图片", {
+      class: "btn-primary",
+      onclick: () => generateReportImage(),
+    });
+    const hint = el(
+      "p",
+      { class: "meta" },
+      `将生成${statusLabel}战报竖图（1080×1920，长标题/名次列表自动分页）；可长按保存。`,
+    );
+    shareMsgHost = el("div");
+    shareHost.append(card("分享战报", el("div", { class: "actions-row" }, shareBtn), hint, shareMsgHost));
+    updateShareUi();
+  }
+
+  function updateShareUi() {
+    if (!shareBtn || !shareMsgHost) return;
+    shareBtn.disabled = shareBusy;
+    shareBtn.textContent = shareBusy ? "生成中…" : "生成战报图片";
+    if (shareErrorText) {
+      shareMsgHost.replaceChildren(
+        el(
+          "div",
+          { class: "share-msg" },
+          notice(shareErrorText, "error"),
+          button("重试", { class: "btn-small", onclick: () => generateReportImage() }),
+        ),
+      );
+    } else {
+      shareMsgHost.replaceChildren();
+    }
+  }
+
+  function generateReportImage() {
+    if (stopped || shareBusy) return;
+    if (!data) {
+      if (shareModal && shareModal.isOpen()) {
+        shareModal.setError("当前战报暂不可用，请关闭后刷新页面。");
+      }
+      return;
+    }
+    const snapshot = data;
+    shareBusy = true;
+    shareErrorText = "";
+    updateShareUi();
+    if (!shareModal) {
+      shareModal = createShareModal({
+        title: "单局战报",
+        onRegenerate: () => {
+          generateReportImage();
+        },
+        onClose: () => {
+          shareModal = null;
+          updateShareUi();
+        },
+      });
+    }
+    const modal = shareModal;
+    const official = reportIsOfficial(snapshot);
+    modal.open({ subtitle: `${reportHeadline(snapshot)} · ${official ? "正式" : "暂定"}` });
+    modal.setLoading("正在生成战报图片…");
+    try {
+      const model = buildReportViewModel(snapshot, { now: new Date() });
+      const images = renderSharePages(model);
+      modal.setImages(images, { subtitle: `${model.meta.subtitle} · ${model.meta.statusLabel}` });
+    } catch (err) {
+      const text = errorMessage(err) || "图片生成失败，请重试";
+      modal.setError(text);
+      shareErrorText = `战报图片生成失败：${text}`;
+    } finally {
+      shareBusy = false;
+      updateShareUi();
+    }
+  }
+
   function renderNextMatch() {
     const wrap = card("下一场已确定对阵");
     const info = nextMatchInfo(data.next_match);
@@ -382,6 +477,9 @@ export async function renderReport(view, ctx) {
 
   function paintError() {
     statusHost.replaceChildren();
+    shareHost.replaceChildren();
+    shareBtn = null;
+    shareMsgHost = null;
     sidesHost.replaceChildren();
     eventsHost.replaceChildren();
     rankHost.replaceChildren();
@@ -425,6 +523,7 @@ export async function renderReport(view, ctx) {
 
   function paintReport() {
     statusHost.replaceChildren();
+    shareHost.replaceChildren();
     sidesHost.replaceChildren();
     eventsHost.replaceChildren();
     rankHost.replaceChildren();
@@ -435,6 +534,7 @@ export async function renderReport(view, ctx) {
       return;
     }
     renderStatus();
+    renderShare();
     renderSides();
     renderEvents();
     renderRankChanges();
@@ -541,6 +641,11 @@ export async function renderReport(view, ctx) {
   return () => {
     stopped = true;
     pollSeq += 1;
+    if (shareModal) {
+      const modal = shareModal;
+      shareModal = null;
+      modal.close();
+    }
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;

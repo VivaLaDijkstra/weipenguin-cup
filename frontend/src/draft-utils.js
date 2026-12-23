@@ -2,6 +2,14 @@
 // 关系提示中文映射、队伍与候选池排序、轮询间隔、错误处理建议、状态指纹。
 // 不依赖 DOM，可在 node --test 中直接导入。
 
+// 荣誉标识 helper 与 /period 共用同一实现，保证两页标识口径一致。
+export {
+  buildHonorMap,
+  honorBadgeText,
+  honorMapFingerprint,
+  honorNamesFor,
+} from "./period-utils.js";
+
 export const DRAFT_TOTAL_PICKS = 16;
 export const DRAFT_TURN_MS = 60_000;
 export const DRAFT_GRACE_DEFAULT_MS = 1500;

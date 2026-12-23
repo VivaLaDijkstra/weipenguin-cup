@@ -21,6 +21,12 @@ import {
   seasonStatusLabel,
 } from "../format.js";
 import { firstErrorMessage, validateMeForm } from "../validation.js";
+import {
+  buildCardViewModel,
+  createShareModal,
+  normalizeCardPlayerId,
+  renderSharePages,
+} from "../share-image.js";
 
 function kv(label, value) {
   return el(
@@ -93,6 +99,160 @@ export async function renderMe(view, ctx) {
   );
 
   const nodes = [heading, msg.node, profileCard];
+
+  // ---- 个人战绩卡（FR-13.5）----
+  let stopped = false;
+  let cardBusy = false;
+  let cardModal = null;
+  let cardSeq = 0;
+  let optionsLoading = false;
+  let optionValuesKey = "";
+  const playerId = normalizeCardPlayerId(
+    me.player_id,
+    ctx && ctx.session && ctx.session.player ? ctx.session.player.player_id : null,
+  );
+  const scopeSelect = el(
+    "select",
+    { "aria-label": "个人战绩卡范围", id: "share-card-scope" },
+    el("option", { value: "all" }, "全部（截至最近结算）"),
+  );
+  const cardBtn = button("生成个人战绩卡", {
+    class: "btn-primary",
+    disabled: cardBusy || playerId === null,
+    onclick: () => generateCard(),
+  });
+  const cardHint = el(
+    "p",
+    { class: "meta" },
+    playerId === null
+      ? "无法确定玩家编号，暂不能生成个人战绩卡。"
+      : "生成竖版个人战绩卡（1080×1920）；支持长按保存。",
+  );
+  const cardMsg = el("div");
+  const shareCard = card(
+    "个人战绩卡",
+    el(
+      "div",
+      { class: "filter-bar" },
+      el(
+        "label",
+        { class: "filter-group" },
+        el("span", { class: "field-label" }, "范围"),
+        scopeSelect,
+      ),
+    ),
+    el("div", { class: "share-actions" }, cardBtn),
+    cardHint,
+    cardMsg,
+  );
+  nodes.push(shareCard);
+
+  function updateCardButton() {
+    cardBtn.disabled = cardBusy || playerId === null;
+    cardBtn.textContent = cardBusy ? "生成中…" : "生成个人战绩卡";
+    scopeSelect.disabled = cardBusy;
+  }
+
+  function applyCardOptions(payload) {
+    const rawPeriods =
+      payload && Array.isArray(payload.available_periods) ? payload.available_periods : [];
+    const periods = [...new Set(rawPeriods.map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort(
+      (a, b) => a - b,
+    );
+    const options = [{ value: "all", label: "全部（截至最近结算）" }].concat(
+      periods.map((n) => ({ value: String(n), label: `第 ${n} 期` })),
+    );
+    const key = options.map((item) => `${item.value}\u0000${item.label}`).join("\u0001");
+    const previous = scopeSelect.value || "all";
+    if (key !== optionValuesKey) {
+      optionValuesKey = key;
+      scopeSelect.replaceChildren(
+        ...options.map((item) => el("option", { value: item.value }, item.label)),
+      );
+    }
+    scopeSelect.value = options.some((item) => item.value === previous) ? previous : "all";
+    const latestRaw =
+      payload && payload.latest_settled_period ? payload.latest_settled_period.period_no : null;
+    const latestNo = Number(latestRaw);
+    if (Number.isInteger(latestNo) && latestNo > 0) {
+      cardHint.textContent = `已结算至第 ${latestNo} 期；选择范围后生成竖版战绩卡（1080×1920），支持长按保存。`;
+    } else {
+      cardHint.textContent = "生成竖版战绩卡（1080×1920），支持长按保存。";
+    }
+  }
+
+  function showCardError(text, retryFn) {
+    cardMsg.replaceChildren(
+      el(
+        "div",
+        { class: "share-msg" },
+        notice(text, "error"),
+        button("重试", { class: "btn-small", onclick: retryFn }),
+      ),
+    );
+  }
+
+  async function loadCardOptions() {
+    if (stopped || optionsLoading || playerId === null) return;
+    optionsLoading = true;
+    cardMsg.replaceChildren();
+    try {
+      const payload = await api.get(`/api/share/card/${playerId}?period=all`);
+      if (stopped) return;
+      applyCardOptions(payload);
+    } catch (err) {
+      if (stopped || cardBusy) return;
+      cardHint.textContent = "未能加载可选期次；仍可选择「全部（截至最近结算）」生成。";
+      showCardError(`加载可选期次失败：${errorMessage(err)}`, () => loadCardOptions());
+    } finally {
+      optionsLoading = false;
+    }
+  }
+
+  async function generateCard() {
+    if (stopped || cardBusy || playerId === null) return;
+    const rawScope = scopeSelect.value;
+    const scope = rawScope === "all" || !rawScope ? "all" : Number(rawScope);
+    if (scope !== "all" && (!Number.isInteger(scope) || scope <= 0)) return;
+    cardBusy = true;
+    cardMsg.replaceChildren();
+    updateCardButton();
+    if (!cardModal) {
+      cardModal = createShareModal({
+        title: "个人战绩卡",
+        onRegenerate: () => {
+          generateCard();
+        },
+        onClose: () => {
+          cardModal = null;
+          updateCardButton();
+        },
+      });
+    }
+    const modal = cardModal;
+    modal.open({ subtitle: scope === "all" ? "全部（截至最近结算）" : `第 ${scope} 期` });
+    modal.setLoading("正在生成个人战绩卡…");
+    const seq = ++cardSeq;
+    try {
+      const payload = await api.get(
+        `/api/share/card/${playerId}?period=${scope === "all" ? "all" : scope}`,
+      );
+      if (stopped || seq !== cardSeq) return;
+      applyCardOptions(payload);
+      const model = buildCardViewModel(payload, { now: new Date() });
+      const images = renderSharePages(model);
+      if (stopped || seq !== cardSeq) return;
+      modal.setImages(images, { subtitle: `${model.meta.subtitle} · ${model.meta.statusLabel}` });
+    } catch (err) {
+      if (stopped || seq !== cardSeq) return;
+      const text = errorMessage(err) || "图片生成失败，请重试";
+      modal.setError(text);
+      showCardError(`战绩卡生成失败：${text}`, () => generateCard());
+    } finally {
+      cardBusy = false;
+      updateCardButton();
+    }
+  }
 
   // ---- 修改表单（仅报名开放期）----
   if (me.can_edit) {
@@ -205,4 +365,17 @@ export async function renderMe(view, ctx) {
   nodes.push(card("账号", logoutMsg.node, el("div", { class: "form-actions" }, logoutBtn)));
 
   view.replaceChildren(...nodes);
+  if (playerId !== null) {
+    void loadCardOptions();
+  }
+
+  return () => {
+    stopped = true;
+    cardSeq += 1;
+    if (cardModal) {
+      const modal = cardModal;
+      cardModal = null;
+      modal.close();
+    }
+  };
 }

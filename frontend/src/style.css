@@ -2697,3 +2697,167 @@ main p a,
   font-size: 0.85rem;
   overflow-wrap: anywhere;
 }
+
+/* ---------- FR-13.5: share image generation & preview modal ---------- */
+.share-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+
+.share-actions .meta,
+.share-post-hint {
+  margin: 0;
+  flex: 1 1 220px;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.share-msg {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.share-msg .notice {
+  flex: 1 1 220px;
+  margin: 4px 0;
+}
+
+.share-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(4, 7, 12, 0.82);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.share-modal {
+  width: 100%;
+  max-width: 560px;
+  max-height: 92vh;
+  max-height: 92dvh;
+  overflow-y: auto;
+  padding: 14px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.share-modal-title {
+  margin: 0;
+  font-size: 1.08rem;
+}
+
+.share-modal-subtitle {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.share-modal-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.share-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.share-modal-loading {
+  margin: 4px 0;
+}
+
+.share-modal-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.share-page {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.share-page-img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #0b0e13;
+}
+
+.share-page-caption {
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.share-modal-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.share-modal-actions {
+  position: sticky;
+  bottom: -14px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 0 4px;
+  margin-top: 2px;
+  background: var(--bg-elev);
+  border-top: 1px solid var(--border);
+}
+
+.share-modal-actions .btn {
+  flex: 1 1 auto;
+}
+
+@media (min-width: 420px) {
+  .share-modal-actions .btn {
+    flex: 0 0 auto;
+  }
+}
+
+@media (max-width: 639px) {
+  .share-modal-overlay {
+    align-items: flex-start;
+    padding: 8px;
+  }
+  .share-modal {
+    max-height: 96vh;
+    max-height: 96dvh;
+    padding: 12px;
+  }
+  .share-actions .btn {
+    flex: 1 1 auto;
+  }
+}

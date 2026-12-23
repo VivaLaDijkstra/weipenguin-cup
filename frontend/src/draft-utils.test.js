@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   DRAFT_GRACE_DEFAULT_MS,
   DRAFT_TURN_MS,
+  buildHonorMap,
   captainNickname,
   countdownState,
   currentCaptainName,
@@ -14,6 +15,9 @@ import {
   formatTurnProgress,
   hintInfo,
   hintLabels,
+  honorBadgeText,
+  honorMapFingerprint,
+  honorNamesFor,
   pickErrorInfo,
   pickedByLabel,
   selectionModeLabel,
@@ -329,4 +333,23 @@ test("draftFingerprint 忽略 server_now_ms 与写响应附加字段", () => {
   const c = sampleDraft({ version: 4 });
   assert.notEqual(draftFingerprint(a), draftFingerprint(c));
   assert.equal(draftFingerprint(null), "");
+});
+
+test("draft-utils 复用荣誉标识 helper（与 /period 同口径）", () => {
+  const payload = {
+    status: "official",
+    honors: [
+      { name: "领头鹅", vacant: false, players: [{ player_id: 101 }, { player_id: 102 }] },
+      { name: "当期 MVP", vacant: false, players: [{ player_id: 101 }] },
+      { name: "复仇者", vacant: true, players: [{ player_id: 102 }] },
+    ],
+  };
+  const map = buildHonorMap(payload);
+  assert.deepEqual(honorNamesFor(map, 101), ["领头鹅", "当期 MVP"]);
+  assert.deepEqual(honorNamesFor(map, 102), ["领头鹅"]);
+  assert.equal(honorBadgeText("领头鹅"), "荣誉 · 领头鹅");
+  assert.equal(honorMapFingerprint(map), "101:领头鹅/当期 MVP|102:领头鹅");
+
+  assert.equal(buildHonorMap({ status: "pending", honors: [{ name: "领头鹅", vacant: false, players: [{ player_id: 101 }] }] }).size, 0);
+  assert.equal(buildHonorMap(null).size, 0);
 });

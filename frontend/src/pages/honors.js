@@ -20,6 +20,12 @@ import {
 import { formatDateTimeOr, seasonStatusLabel } from "../format.js";
 import { normalizePlayerId } from "../standings-utils.js";
 import {
+  buildPosterViewModel,
+  createShareModal,
+  posterTargetForHonors,
+  renderSharePages,
+} from "../share-image.js";
+import {
   HALL_OF_FAME_DEFS,
   HONOR_DEFS,
   HONORS_POLL_MS,
@@ -107,6 +113,10 @@ export async function renderHonors(view, ctx) {
   let timer = null;
   let inFlight = false;
   let requestSeq = 0;
+  let posterBusy = false;
+  let posterModal = null;
+  let posterSeq = 0;
+  let posterTarget = { available: false, period: null, label: "", reason: "加载中…" };
 
   const heading = pageHeading(
     "荣誉与名人堂",
@@ -114,6 +124,13 @@ export async function renderHonors(view, ctx) {
   );
 
   const periodSelect = el("select", { "aria-label": "期次筛选" });
+  const posterBtn = button("生成当期海报", {
+    class: "btn-primary",
+    disabled: true,
+    onclick: () => generatePoster(),
+  });
+  const posterHint = el("p", { class: "meta share-post-hint" }, "加载中…");
+  const posterMsg = el("div");
   const controlsCard = card(
     null,
     el(
@@ -126,6 +143,8 @@ export async function renderHonors(view, ctx) {
         periodSelect,
       ),
     ),
+    el("div", { class: "share-actions" }, posterBtn, posterHint),
+    posterMsg,
   );
 
   const feedbackHost = el("div");
@@ -172,6 +191,95 @@ export async function renderHonors(view, ctx) {
     const current = String(period);
     periodSelect.value = values.includes(current) ? current : "all";
     periodSelect.disabled = loading || !season;
+    updatePosterButton();
+  }
+
+  // ---------- 分享海报（FR-13.5） ----------
+  function updatePosterButton() {
+    if (filterMissing !== null) {
+      posterTarget = {
+        available: false,
+        period: null,
+        label: "",
+        reason: `第 ${filterMissing} 期不存在或尚未创建，暂不能生成海报。`,
+      };
+    } else if (loading || !data) {
+      posterTarget = { available: false, period: null, label: "", reason: "加载中…" };
+    } else {
+      posterTarget = posterTargetForHonors(data, period);
+    }
+    posterBtn.disabled = !posterTarget.available || posterBusy || loading;
+    posterBtn.textContent = posterBusy ? "生成中…" : "生成当期海报";
+    if (posterTarget.available) {
+      posterHint.textContent = `将生成${posterTarget.label}正式海报并弹出预览；长按图片即可保存。`;
+    } else {
+      posterHint.textContent = posterTarget.reason || "暂无可生成海报的已结算期次。";
+    }
+  }
+
+  function ensurePosterModal() {
+    if (!posterModal) {
+      posterModal = createShareModal({
+        title: "当期海报",
+        onRegenerate: () => {
+          generatePoster();
+        },
+        onClose: () => {
+          posterModal = null;
+          updatePosterButton();
+        },
+      });
+    }
+    return posterModal;
+  }
+
+  async function generatePoster() {
+    if (stopped || posterBusy) return;
+    updatePosterButton();
+    const target = posterTarget;
+    if (!target || !target.available || target.period === null || target.period === undefined) {
+      posterMsg.replaceChildren(
+        notice(target && target.reason ? target.reason : "暂无可生成海报的已结算期次。", "info"),
+      );
+      return;
+    }
+    posterBusy = true;
+    posterMsg.replaceChildren();
+    updatePosterButton();
+    const modal = ensurePosterModal();
+    modal.open({ subtitle: target.label || `第 ${target.period} 期` });
+    modal.setLoading("正在生成当期海报…");
+    const seq = ++posterSeq;
+    try {
+      const payload = await api.get(`/api/share/poster?period=${target.period}`);
+      if (stopped || seq !== posterSeq) return;
+      if (!payload || payload.available === false) {
+        const detail =
+          payload && typeof payload.detail === "string" && payload.detail
+            ? payload.detail
+            : "该期次暂无可生成的正式海报";
+        throw new Error(detail);
+      }
+      const model = buildPosterViewModel(payload, { now: new Date() });
+      const images = renderSharePages(model);
+      if (stopped || seq !== posterSeq) return;
+      modal.setImages(images, { subtitle: `${model.meta.subtitle} · ${model.meta.statusLabel}` });
+    } catch (err) {
+      if (stopped || seq !== posterSeq) return;
+      const text = errorMessage(err) || "图片生成失败，请重试";
+      modal.setError(text);
+      posterMsg.replaceChildren(
+        el(
+          "div",
+          { class: "share-msg" },
+          notice(`海报生成失败：${text}`, "error"),
+          button("重试", { class: "btn-small", onclick: () => generatePoster() }),
+        ),
+      );
+    } finally {
+      posterBusy = false;
+      updatePosterButton();
+    }
   }
 
   function updateUrl() {
@@ -432,6 +540,13 @@ export async function renderHonors(view, ctx) {
           }),
         );
       }
+      head.append(
+        link(
+          `/bracket?period=${encodeURIComponent(record.period_no)}`,
+          "查看该期对阵/战报 →",
+          { class: "btn btn-small btn-ghost", "aria-label": `查看第 ${record.period_no} 期对阵与战报` },
+        ),
+      );
       item.append(head);
       const lines = historyRecordSummary(record);
       if (lines.length) {
@@ -692,6 +807,12 @@ export async function renderHonors(view, ctx) {
   return () => {
     stopped = true;
     requestSeq += 1;
+    posterSeq += 1;
+    if (posterModal) {
+      const modal = posterModal;
+      posterModal = null;
+      modal.close();
+    }
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;

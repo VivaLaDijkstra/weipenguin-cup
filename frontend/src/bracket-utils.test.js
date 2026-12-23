@@ -2,18 +2,29 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  ARCHIVED_BRACKET_LABEL,
   BRACKET_POLL_MS,
+  bracketApiPath,
   bracketFingerprint,
   bracketLeagueUrl,
+  bracketPageUrl,
+  bracketPeriodErrorMessage,
+  bracketPeriodLabel,
+  bracketPeriodOptions,
+  bracketPollNote,
+  bracketSelectedPeriodValue,
   effectiveChosenSchemeNo,
   emptyStateInfo,
   expectedInfo,
   formatPairingPair,
   formatPairingPairs,
   hasBracketContent,
+  isArchived,
+  isBracketArchived,
   isBracketTerminal,
   isRandomLot,
   isSchemeChosen,
+  latestBracketPeriod,
   matchDetailLines,
   matchScoreText,
   matchSideLabel,
@@ -24,9 +35,13 @@ import {
   memberName,
   memberRoleLabel,
   nextMatchText,
+  normalizeBracketPeriod,
   orderedMatches,
+  parseBracketQuery,
+  periodOptions,
   randomLotLines,
   seedTeamLabel,
+  shouldPollBracket,
   sortMatches,
   sortSchemes,
   sortTeams,
@@ -496,4 +511,216 @@ test("hasBracketContent / emptyStateInfo 空态说明与入口链接", () => {
     teams: [{ seed_no: 1 }],
   });
   assert.deepEqual(withContent, { empty: false, title: "", text: "", links: [] });
+});
+
+test("normalizeBracketPeriod / parseBracketQuery 解析期次 query", () => {
+  assert.equal(normalizeBracketPeriod(null), "all");
+  assert.equal(normalizeBracketPeriod(undefined), "all");
+  assert.equal(normalizeBracketPeriod(""), "");
+  assert.equal(normalizeBracketPeriod("all"), "all");
+  assert.equal(normalizeBracketPeriod("ALL"), "all");
+  assert.equal(normalizeBracketPeriod(" 1 "), 1);
+  assert.equal(normalizeBracketPeriod("01"), 1);
+  assert.equal(normalizeBracketPeriod(2), 2);
+  assert.equal(normalizeBracketPeriod("0"), "0");
+  assert.equal(normalizeBracketPeriod(0), "0");
+  assert.equal(normalizeBracketPeriod("-1"), "-1");
+  assert.equal(normalizeBracketPeriod(-1), "-1");
+  assert.equal(normalizeBracketPeriod("1.5"), "1.5");
+  assert.equal(normalizeBracketPeriod("abc"), "abc");
+
+  assert.deepEqual(parseBracketQuery(""), { period: "all" });
+  assert.deepEqual(parseBracketQuery("?period=1"), { period: 1 });
+  assert.deepEqual(parseBracketQuery("?period=all"), { period: "all" });
+  assert.deepEqual(parseBracketQuery("?period=ALL"), { period: "all" });
+  assert.deepEqual(parseBracketQuery("period=2&x=3"), { period: 2 });
+  assert.deepEqual(parseBracketQuery("?x=3&period=1&y=4"), { period: 1 });
+  assert.deepEqual(parseBracketQuery("?period=abc"), { period: "abc" });
+  assert.deepEqual(parseBracketQuery("?period=-1"), { period: "-1" });
+  assert.deepEqual(parseBracketQuery("?period=0"), { period: "0" });
+  assert.deepEqual(parseBracketQuery("?period="), { period: "" });
+  assert.deepEqual(parseBracketQuery("?period"), { period: "" });
+});
+
+test("bracketApiPath / bracketPageUrl 生成 API 与页面 URL", () => {
+  assert.equal(bracketApiPath("all"), "/api/bracket");
+  assert.equal(bracketApiPath(null), "/api/bracket");
+  assert.equal(bracketApiPath(1), "/api/bracket?period=1");
+  assert.equal(bracketApiPath("2"), "/api/bracket?period=2");
+  assert.equal(bracketApiPath("abc"), "/api/bracket?period=abc");
+  assert.equal(bracketApiPath(""), "/api/bracket?period=");
+  assert.equal(bracketApiPath("a b"), "/api/bracket?period=a%20b");
+
+  assert.equal(bracketPageUrl("all"), "/bracket");
+  assert.equal(bracketPageUrl(1), "/bracket?period=1");
+  assert.equal(bracketPageUrl("abc"), "/bracket?period=abc");
+  assert.equal(bracketPageUrl(""), "/bracket?period=");
+});
+
+test("bracketPeriodLabel / periodOptions / bracketSelectedPeriodValue", () => {
+  assert.equal(bracketPeriodLabel({ period_no: 1, status: "settled" }), "第 1 期（已结算）");
+  assert.equal(bracketPeriodLabel({ period_no: 2, status: "drafted" }), "第 2 期（选人完成）");
+  assert.equal(bracketPeriodLabel({ period_no: 3, status: "idle" }), "第 3 期（未发车）");
+  assert.equal(bracketPeriodLabel({ period_no: 1 }), "第 1 期");
+  assert.equal(bracketPeriodLabel(null), "期次");
+
+  const data = {
+    period: { id: 12, period_no: 2, status: "drafted" },
+    periods: [
+      { id: 12, period_no: 2, status: "drafted" },
+      { id: 11, period_no: 1, status: "settled" },
+    ],
+  };
+  assert.deepEqual(periodOptions(data), [
+    { value: "all", label: "当前期" },
+    { value: "1", label: "第 1 期（已结算）" },
+    { value: "2", label: "第 2 期（选人完成）" },
+  ]);
+  assert.deepEqual(bracketPeriodOptions(data), periodOptions(data));
+
+  // 旧载荷缺 periods 时以当前 period 兜底；未匹配的当前期追加为选项。
+  assert.deepEqual(periodOptions({ period: { period_no: 2, status: "drafted" } }), [
+    { value: "all", label: "当前期" },
+    { value: "2", label: "第 2 期（选人完成）" },
+  ]);
+  assert.deepEqual(periodOptions(data, "9"), [
+    { value: "all", label: "当前期" },
+    { value: "1", label: "第 1 期（已结算）" },
+    { value: "2", label: "第 2 期（选人完成）" },
+    { value: "9", label: "第 9 期" },
+  ]);
+  assert.deepEqual(periodOptions({}), [{ value: "all", label: "当前期" }]);
+
+  assert.equal(bracketSelectedPeriodValue(data, "all"), "all");
+  assert.equal(bracketSelectedPeriodValue(data, null), "all");
+  assert.equal(bracketSelectedPeriodValue(data, 1), "1");
+  assert.equal(bracketSelectedPeriodValue(data, "2"), "2");
+  assert.equal(bracketSelectedPeriodValue(data, "abc"), "abc");
+});
+
+test("latestBracketPeriod 取 period_no 最大（同号取 id 较大）", () => {
+  const periods = [
+    { id: 11, period_no: 1, status: "settled" },
+    { id: 12, period_no: 2, status: "idle" },
+    { id: 13, period_no: 2, status: "drafted" },
+  ];
+  assert.deepEqual(latestBracketPeriod({ periods }), periods[2]);
+  assert.deepEqual(latestBracketPeriod({ periods: [periods[0], periods[1]] }), periods[1]);
+  assert.deepEqual(
+    latestBracketPeriod({ period: { id: 5, period_no: 1, status: "drafted" } }),
+    { id: 5, period_no: 1, status: "drafted" },
+  );
+  assert.equal(latestBracketPeriod(null), null);
+  assert.equal(latestBracketPeriod({}), null);
+});
+
+test("isBracketArchived / shouldPollBracket / bracketPollNote 归档判定与轮询", () => {
+  assert.equal(ARCHIVED_BRACKET_LABEL, "往期归档 · 只读");
+  assert.equal(isArchived, isBracketArchived);
+
+  assert.equal(isBracketArchived(null), false);
+  assert.equal(isBracketArchived({ archived: false, period: { period_no: 1 } }), false);
+  assert.equal(isBracketArchived({ archived: true, period: { period_no: 1 } }), true);
+  assert.equal(
+    isBracketArchived({ is_current: false, period: { id: 1, period_no: 1 } }),
+    true,
+  );
+  assert.equal(
+    isBracketArchived({ is_current: true, period: { id: 2, period_no: 2 } }),
+    false,
+  );
+  // 无后端标记时按 periods 最新期次兜底。
+  assert.equal(
+    isBracketArchived({
+      period: { id: 1, period_no: 1 },
+      periods: [
+        { id: 1, period_no: 1 },
+        { id: 2, period_no: 2 },
+      ],
+    }),
+    true,
+  );
+  assert.equal(
+    isBracketArchived({
+      period: { id: 2, period_no: 2 },
+      periods: [
+        { id: 1, period_no: 1 },
+        { id: 2, period_no: 2 },
+      ],
+    }),
+    false,
+  );
+
+  const currentDrafted = {
+    season: { status: "ongoing" },
+    period: { period_no: 2, status: "drafted" },
+    archived: false,
+  };
+  const archivedDrafted = {
+    season: { status: "ongoing" },
+    period: { period_no: 1, status: "drafted" },
+    archived: true,
+  };
+  assert.equal(shouldPollBracket(currentDrafted), true);
+  assert.equal(shouldPollBracket(archivedDrafted), false);
+  assert.equal(
+    shouldPollBracket({
+      season: { status: "ongoing" },
+      period: { period_no: 2, status: "settled" },
+      archived: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldPollBracket({ season: { status: "finished" }, period: null, archived: false }),
+    false,
+  );
+
+  assert.ok(bracketPollNote(archivedDrafted).includes("往期归档不自动刷新"));
+  assert.ok(bracketPollNote(archivedDrafted).includes("本页只读"));
+  assert.ok(
+    bracketPollNote({
+      season: { status: "ongoing" },
+      period: { status: "settled" },
+      archived: false,
+    }).includes("不再自动刷新"),
+  );
+  assert.ok(bracketPollNote(currentDrafted).includes("每 5 秒自动刷新"));
+});
+
+test("归档期次空态与期次错误文案", () => {
+  const base = {
+    season: { id: 1, name: "S1", status: "ongoing" },
+    teams: [],
+    schemes: [],
+    matches: [],
+    final: null,
+    next_match: null,
+  };
+  const archivedIdle = emptyStateInfo({
+    ...base,
+    period: { period_no: 2, status: "idle" },
+    archived: true,
+  });
+  assert.equal(archivedIdle.empty, true);
+  assert.equal(archivedIdle.title, "该期尚无对阵数据");
+  assert.ok(archivedIdle.text.includes("第 2 期"));
+  assert.ok(archivedIdle.text.includes("未发车"));
+  assert.deepEqual(archivedIdle.links, []);
+
+  const archivedDrafted = emptyStateInfo({
+    ...base,
+    period: { period_no: 1, status: "drafted" },
+    archived: true,
+  });
+  assert.equal(archivedDrafted.empty, true);
+  assert.equal(archivedDrafted.title, "该期暂无对阵记录");
+  assert.ok(archivedDrafted.text.includes("第 1 期"));
+  assert.deepEqual(archivedDrafted.links, []);
+
+  assert.ok(bracketPeriodErrorMessage(99, 404).includes("第 99 期不存在"));
+  assert.ok(bracketPeriodErrorMessage("abc", 400).includes("不合法"));
+  assert.ok(bracketPeriodErrorMessage("abc", 400).includes("abc"));
+  assert.ok(bracketPeriodErrorMessage("", 400).includes("空值"));
+  assert.ok(bracketPeriodErrorMessage(1, 500).includes("查看当前期"));
 });

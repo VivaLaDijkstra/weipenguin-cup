@@ -469,6 +469,72 @@ export function sortRoster(roster) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// 荣誉标识（/period、/draft 复用；来源 `GET /api/honors?period=all`）
+// ---------------------------------------------------------------------------
+
+function normalizePlayerId(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string" && value.trim() === "") return null;
+  const id = Number(value);
+  return Number.isFinite(id) ? id : null;
+}
+
+/**
+ * 把 `GET /api/honors?period=all` payload 归一化为 player_id -> 荣誉名数组。
+ * - 仅接受正式（status === "official"）且非空缺（vacant !== true）的荣誉；
+ *   pending / empty / 异常 payload 返回空 Map（页面不显示标识、不报错）。
+ * - 按 honors 顺序保留荣誉名，同一玩家同一荣誉去重。
+ */
+export function buildHonorMap(honorsPayload) {
+  const map = new Map();
+  if (!honorsPayload || typeof honorsPayload !== "object") return map;
+  const status = honorsPayload.status;
+  if (status !== undefined && status !== null && status !== "" && status !== "official") {
+    return map;
+  }
+  const honors = Array.isArray(honorsPayload.honors) ? honorsPayload.honors : [];
+  for (const honor of honors) {
+    if (!honor || typeof honor !== "object" || honor.vacant === true) continue;
+    const name = typeof honor.name === "string" ? honor.name.trim() : "";
+    if (!name) continue;
+    const players = Array.isArray(honor.players) ? honor.players : [];
+    for (const player of players) {
+      if (!player || typeof player !== "object") continue;
+      const id = normalizePlayerId(player.player_id);
+      if (id === null) continue;
+      const names = map.get(id) || [];
+      if (!names.includes(name)) names.push(name);
+      map.set(id, names);
+    }
+  }
+  return map;
+}
+
+/** 取某玩家的荣誉名数组（按荣誉顺序）；无标识/非法入参返回空数组。 */
+export function honorNamesFor(map, playerId) {
+  if (!map || typeof map.get !== "function") return [];
+  const id = normalizePlayerId(playerId);
+  if (id === null) return [];
+  const names = map.get(id);
+  return Array.isArray(names) ? [...names] : [];
+}
+
+/** 荣誉徽章文案：`荣誉 · 领头鹅`。 */
+export function honorBadgeText(name) {
+  const text = typeof name === "string" ? name.trim() : "";
+  return text ? `荣誉 · ${text}` : "";
+}
+
+/** 荣誉映射指纹：仅玩家/荣誉内容变化时变化（用于判断是否需要重绘）。 */
+export function honorMapFingerprint(map) {
+  if (!map || typeof map.entries !== "function") return "";
+  return Array.from(map.entries())
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([id, names]) => `${id}:${Array.isArray(names) ? names.join("/") : ""}`)
+    .join("|");
+}
+
 /**
  * 状态指纹：忽略服务端时钟与写响应附加字段，仅状态变化时重绘 DOM。
  */

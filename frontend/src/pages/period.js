@@ -20,9 +20,13 @@ import {
   actionResultMessage,
   boardControls,
   buildActionSummaries,
+  buildHonorMap,
   captainSourceLabel,
   clickerLabel,
   departControls,
+  honorBadgeText,
+  honorMapFingerprint,
+  honorNamesFor,
   isPeriodTerminal,
   myRoleSummary,
   periodActionEndpoint,
@@ -38,8 +42,10 @@ import {
 } from "../period-utils.js";
 
 const POLL_MS = 2000;
+const HONORS_POLL_MS = 15000;
 const FROZEN_STATUSES = new Set(["closed", "drafting", "drafted", "settled"]);
 const ACTION_BUTTON_KEYS = ["close", "reopen", "clear", "start_draft"];
+const HONOR_NOTE_TEXT = "荣誉标识来自最近一次正式结算；结算后自动更新。";
 
 function playerName(row, fallbackId) {
   if (row && row.nickname) return row.nickname;
@@ -81,6 +87,14 @@ export async function renderPeriod(view, ctx) {
   let lastKey = "";
   let pollError = "";
   let pendingConfirm = null;
+  let honorMap = new Map();
+  let honorStatus = "";
+  let honorKey = "";
+  let honorLoaded = false;
+  let honorError = "";
+  let honorSeq = 0;
+  let honorTimer = null;
+  let honorSignature = "";
 
   const heading = pageHeading(
     "本期出勤",
@@ -88,6 +102,7 @@ export async function renderPeriod(view, ctx) {
   );
   const msg = messageArea();
   const statusHost = el("div");
+  const honorNoteHost = el("div");
   const captainsHost = el("div");
   const actionsHost = el("div");
   const boardingHost = el("div");
@@ -97,12 +112,106 @@ export async function renderPeriod(view, ctx) {
     heading,
     msg.node,
     statusHost,
+    honorNoteHost,
     captainsHost,
     actionsHost,
     boardingHost,
     rosterHost,
     pollHost,
   );
+
+  // ---------- 荣誉标识 ----------
+  function honorBadges(playerId) {
+    const badges = [];
+    for (const name of honorNamesFor(honorMap, playerId)) {
+      const label = honorBadgeText(name);
+      if (!label) continue;
+      badges.push(
+        el(
+          "span",
+          {
+            class: "badge badge-strong",
+            "data-honor": name,
+            title: "荣誉标识来自最近一次正式结算",
+          },
+          label,
+        ),
+      );
+    }
+    return badges;
+  }
+
+  function honorNoteText() {
+    let text = HONOR_NOTE_TEXT;
+    if (honorError) {
+      text += "（荣誉数据暂未加载，稍后自动重试）";
+    } else if (honorLoaded && honorStatus !== "official") {
+      text += "（尚无已结算期次，暂无荣誉标识）";
+    }
+    return text;
+  }
+
+  function renderHonorNote() {
+    honorNoteHost.replaceChildren();
+    if (!data || !data.period) return;
+    honorNoteHost.append(el("p", { class: "meta honor-note" }, honorNoteText()));
+  }
+
+  function honorRefreshSignature(state) {
+    if (!state || typeof state !== "object") return "";
+    const period = state.period || null;
+    const season = state.season || null;
+    return [
+      period && period.id !== undefined && period.id !== null ? period.id : "",
+      period && period.period_no !== undefined && period.period_no !== null ? period.period_no : "",
+      period && period.status ? period.status : "",
+      season && season.status ? season.status : "",
+    ].join("|");
+  }
+
+  async function fetchHonors() {
+    if (stopped) return;
+    const seq = ++honorSeq;
+    try {
+      const payload = await api.get("/api/honors?period=all");
+      if (stopped || seq !== honorSeq) return;
+      const nextMap = buildHonorMap(payload);
+      const nextStatus = payload && typeof payload.status === "string" ? payload.status : "";
+      const nextKey = `${nextStatus}|${honorMapFingerprint(nextMap)}`;
+      const noteChanged = !honorLoaded || honorError !== "" || honorStatus !== nextStatus;
+      honorLoaded = true;
+      honorError = "";
+      honorStatus = nextStatus;
+      if (nextKey !== honorKey) {
+        honorKey = nextKey;
+        honorMap = nextMap;
+        paint();
+      } else if (noteChanged) {
+        renderHonorNote();
+      }
+    } catch (_err) {
+      if (stopped || seq !== honorSeq) return;
+      const firstError = honorError === "";
+      honorError = "network";
+      if (firstError) renderHonorNote();
+    } finally {
+      if (!stopped && seq === honorSeq) scheduleHonors();
+    }
+  }
+
+  function scheduleHonors() {
+    if (stopped) return;
+    if (honorTimer !== null) {
+      clearTimeout(honorTimer);
+      honorTimer = null;
+    }
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (data && isPeriodTerminal(data) && honorLoaded && !honorError) return;
+    honorTimer = setTimeout(() => {
+      honorTimer = null;
+      fetchHonors();
+    }, HONORS_POLL_MS);
+  }
 
   function myId() {
     if (data && data.my && data.my.player_id !== undefined) return Number(data.my.player_id);
@@ -173,6 +282,7 @@ export async function renderPeriod(view, ctx) {
           "div",
           { class: "status-line identity-line" },
           el("strong", null, `我的身份：${playerName(my)}`),
+          ...honorBadges(my.player_id),
           el("span", { class: "badge badge-strong" }, myRoleSummary(data)),
         ),
       );
@@ -269,6 +379,7 @@ export async function renderPeriod(view, ctx) {
           { class: "player-head" },
           el("span", { class: "rank-badge" }, `#${seat.seed_no}`),
           el("span", { class: "player-name" }, playerName(seat)),
+          ...honorBadges(seat.player_id),
           el("span", { class: "badge" }, captainSourceLabel(seat.source)),
           isMe(seat, me) ? el("span", { class: "badge badge-mine" }, "我") : null,
         );
@@ -299,6 +410,7 @@ export async function renderPeriod(view, ctx) {
           { class: "player-head" },
           el("span", { class: "rank-badge" }, `原 ${f.base_seed_no} 号`),
           el("span", { class: "player-name" }, playerName(f)),
+          ...honorBadges(f.player_id),
           presenceBadge(Boolean(f.present)),
           seatedBadge(Boolean(f.seated), f.source),
           isMe(f, me) ? el("span", { class: "badge badge-mine" }, "我") : null,
@@ -327,6 +439,7 @@ export async function renderPeriod(view, ctx) {
           { class: "player-head" },
           el("span", { class: "rank-badge" }, `第 ${sub.rank} 名`),
           el("span", { class: "player-name" }, playerName(sub)),
+          ...honorBadges(sub.player_id),
           presenceBadge(Boolean(sub.present)),
           seatedBadge(Boolean(sub.seated), "acting"),
           isMe(sub, me) ? el("span", { class: "badge badge-mine" }, "我") : null,
@@ -674,6 +787,7 @@ export async function renderPeriod(view, ctx) {
           { class: "player-head" },
           el("span", { class: "rank-badge" }, `#${row.slot_no ?? "—"}`),
           el("span", { class: "player-name" }, playerName(row)),
+          ...honorBadges(row.player_id),
           isMe(row, me) || row.is_me ? el("span", { class: "badge badge-mine" }, "我") : null,
         );
         const bits = [];
@@ -699,6 +813,7 @@ export async function renderPeriod(view, ctx) {
           { class: "player-head" },
           el("span", { class: "rank-badge" }, `排队第 ${qIdx + 1} 位`),
           el("span", { class: "player-name" }, playerName(row)),
+          ...honorBadges(row.player_id),
           isMe(row, me) || row.is_me ? el("span", { class: "badge badge-mine" }, "我") : null,
         );
         const bits = [];
@@ -724,6 +839,7 @@ export async function renderPeriod(view, ctx) {
           { class: "player-head" },
           el("span", { class: "rank-badge" }, `seq ${row.seq ?? "—"}`),
           el("span", { class: "player-name" }, playerName(row)),
+          ...honorBadges(row.player_id),
           el("span", { class: "badge badge-warn" }, "冻结"),
           isMe(row, me) || row.is_me ? el("span", { class: "badge badge-mine" }, "我") : null,
         );
@@ -759,6 +875,7 @@ export async function renderPeriod(view, ctx) {
         { class: "player-head" },
         el("span", { class: "rank-badge" }, `${isCaptain ? "话事人" : "宝可梦"} #${row.slot_no ?? "—"}`),
         el("span", { class: "player-name" }, playerName(row)),
+        ...honorBadges(row.player_id),
         isMe(row, me) ? el("span", { class: "badge badge-mine" }, "我") : null,
       );
       const bits = [];
@@ -774,6 +891,7 @@ export async function renderPeriod(view, ctx) {
 
   function paint() {
     renderStatus();
+    renderHonorNote();
     renderCaptains();
     renderActions();
     renderBoarding();
@@ -790,6 +908,11 @@ export async function renderPeriod(view, ctx) {
     const key = periodFingerprint(fresh);
     const changed = key !== lastKey;
     lastKey = key;
+    const sig = honorRefreshSignature(fresh);
+    if (sig !== honorSignature) {
+      honorSignature = sig;
+      fetchHonors();
+    }
     if (changed || force) paint();
     return changed;
   }
@@ -897,11 +1020,23 @@ export async function renderPeriod(view, ctx) {
         clearTimeout(timer);
         timer = null;
       }
+      if (honorTimer !== null) {
+        clearTimeout(honorTimer);
+        honorTimer = null;
+      }
       return;
     }
-    if (busyAction) return;
-    if (data && isPeriodTerminal(data)) return;
+    if (busyAction) {
+      scheduleHonors();
+      return;
+    }
+    if (data && isPeriodTerminal(data)) {
+      if (!honorLoaded || honorError) fetchHonors();
+      else scheduleHonors();
+      return;
+    }
     fetchState(true);
+    fetchHonors();
   }
 
   if (typeof document !== "undefined") {
@@ -912,9 +1047,14 @@ export async function renderPeriod(view, ctx) {
 
   return () => {
     stopped = true;
+    honorSeq += 1;
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
+    }
+    if (honorTimer !== null) {
+      clearTimeout(honorTimer);
+      honorTimer = null;
     }
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);

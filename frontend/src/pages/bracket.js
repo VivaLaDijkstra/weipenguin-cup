@@ -1,12 +1,13 @@
 // 分组与对阵 `/bracket`：公开只读页。
 // 4 队名单与 SP 明细、三套 BT 配对方案（精确期望 / 选中方案 / 完全并列抽签记录）、
 // 半决赛 ×2 → 决赛与赛果、下一场已确定对阵、Steam 联赛页链接。
-// 每 5 秒串行轮询（后台暂停、visibilitychange 恢复、切页清理、终态停止）；
+// 支持期次选择 `?period=N`：当前期（最新期次）每 5 秒串行轮询（后台暂停、
+// visibilitychange 恢复、切页清理、终态停止）；往期归档只读且不自动刷新。
 // 状态指纹变化才重绘主体，轮询错误仅在 poll-status 轻提示并保留旧数据。
 // 赛果由运营在运营台录入/修改，本页不提供任何写操作按钮。
 
 import { el } from "../dom.js";
-import { api, errorMessage } from "../api.js";
+import { api, ApiError, errorMessage } from "../api.js";
 import {
   card,
   link,
@@ -19,14 +20,20 @@ import { formatDateTimeOr, formatPositions, seasonStatusLabel } from "../format.
 import { periodStatusLabel } from "../period-utils.js";
 import { reportHref } from "../report-utils.js";
 import {
+  ARCHIVED_BRACKET_LABEL,
   BRACKET_POLL_MS,
+  bracketApiPath,
   bracketFingerprint,
   bracketLeagueUrl,
+  bracketPageUrl,
+  bracketPeriodErrorMessage,
+  bracketPollNote,
+  bracketSelectedPeriodValue,
   effectiveChosenSchemeNo,
   emptyStateInfo,
   expectedInfo,
   formatPairingPairs,
-  isBracketTerminal,
+  isBracketArchived,
   isRandomLot,
   isSchemeChosen,
   matchDetailLines,
@@ -37,8 +44,12 @@ import {
   memberName,
   memberRoleLabel,
   nextMatchText,
+  normalizeBracketPeriod,
   orderedMatches,
+  parseBracketQuery,
+  periodOptions,
   randomLotLines,
+  shouldPollBracket,
   sortSchemes,
   sortTeams,
   teamCaptainName,
@@ -64,12 +75,48 @@ function isMeRow(row, myId) {
   );
 }
 
+function periodErrorCard(period, err) {
+  const status = err && typeof err.status === "number" ? err.status : 0;
+  const wrap = card("无法查看该期次");
+  wrap.append(
+    notice(
+      bracketPeriodErrorMessage(period, status),
+      status === 404 ? "warning" : "error",
+    ),
+  );
+  wrap.append(
+    el(
+      "p",
+      { class: "actions-row" },
+      link("/bracket", "查看当前期", { class: "btn btn-primary" }),
+    ),
+  );
+  return wrap;
+}
+
 export async function renderBracket(view, ctx) {
+  const initialSearch =
+    typeof window !== "undefined" && window.location ? window.location.search : "";
+  let period = parseBracketQuery(initialSearch).period;
+
+  const heading = pageHeading(
+    "分组与对阵",
+    "4 队单败：半决赛 ×2 → 决赛；配对按成立恩怨期望手刃次数取最大，完全并列时随机抽签并公示可复核记录。开打前公示三套方案。",
+  );
+
   view.replaceChildren(loadingView("加载分组与对阵…"));
   let initial;
   try {
-    initial = await api.get("/api/bracket");
+    initial = await api.get(bracketApiPath(period));
   } catch (err) {
+    if (
+      normalizeBracketPeriod(period) !== "all" &&
+      err instanceof ApiError &&
+      (err.status === 400 || err.status === 404)
+    ) {
+      view.replaceChildren(heading, periodErrorCard(period, err));
+      return;
+    }
     view.replaceChildren(loadErrorNode(err, () => ctx.reload()));
     return;
   }
@@ -83,12 +130,26 @@ export async function renderBracket(view, ctx) {
   let timer = null;
   let inFlight = false;
   let pollSeq = 0;
+  let loading = false;
+  let periodError = null;
 
-  const heading = pageHeading(
-    "分组与对阵",
-    "4 队单败：半决赛 ×2 → 决赛；配对按成立恩怨期望手刃次数取最大，完全并列时随机抽签并公示可复核记录。开打前公示三套方案。",
+  const periodSelect = el("select", { "aria-label": "期次选择" });
+  const controlsCard = card(
+    null,
+    el(
+      "div",
+      { class: "filter-bar" },
+      el(
+        "label",
+        { class: "filter-group" },
+        el("span", { class: "field-label" }, "期次"),
+        periodSelect,
+      ),
+    ),
   );
+  const archivedHost = el("div");
   const statusHost = el("div");
+  const periodErrorHost = el("div");
   const emptyHost = el("div");
   const nextHost = el("div");
   const teamsHost = el("div");
@@ -105,7 +166,10 @@ export async function renderBracket(view, ctx) {
   const pollHost = el("div", { class: "poll-status", "aria-live": "polite" });
   view.replaceChildren(
     heading,
+    controlsCard,
+    archivedHost,
     statusHost,
+    periodErrorHost,
     emptyHost,
     nextHost,
     teamsHost,
@@ -116,6 +180,35 @@ export async function renderBracket(view, ctx) {
     pollHost,
   );
 
+  function syncControls() {
+    const options = periodOptions(data, period);
+    const values = options.map((option) => option.value);
+    const existing = Array.from(periodSelect.options).map((option) => option.value);
+    if (existing.join("|") !== values.join("|")) {
+      periodSelect.replaceChildren(
+        ...options.map((option) => el("option", { value: option.value }, option.label)),
+      );
+    }
+    const selected = bracketSelectedPeriodValue(data, period);
+    periodSelect.value = values.includes(selected) ? selected : "all";
+    periodSelect.disabled = loading;
+  }
+
+  function updateUrl() {
+    if (
+      typeof window === "undefined" ||
+      !window.history ||
+      typeof window.history.replaceState !== "function"
+    ) {
+      return;
+    }
+    try {
+      window.history.replaceState({}, "", bracketPageUrl(period));
+    } catch (_err) {
+      /* ignore */
+    }
+  }
+
   function updatePollError() {
     pollHost.textContent = pollError
       ? `状态刷新中…（网络异常，将自动重试：${pollError}）`
@@ -123,9 +216,29 @@ export async function renderBracket(view, ctx) {
   }
 
   function updatePollNote() {
-    footnote.textContent = isBracketTerminal(data)
-      ? "本页只读：赛果由运营录入/修改；赛季/本期已结束，不再自动刷新。"
-      : `本页只读：赛果由运营录入/修改 · 每 ${Math.round(BRACKET_POLL_MS / 1000)} 秒自动刷新（后台暂停）。`;
+    footnote.textContent = periodError
+      ? "本页只读：赛果由运营录入/修改；当前所选期次无法加载，请查看当前期。"
+      : bracketPollNote(data);
+  }
+
+  // ---------- 往期归档提示 ----------
+  function renderArchived() {
+    archivedHost.replaceChildren();
+    if (!isBracketArchived(data)) return;
+    const wrap = card("往期归档");
+    const line = el("div", { class: "status-line" });
+    line.append(el("span", { class: "badge badge-warn" }, ARCHIVED_BRACKET_LABEL));
+    if (data && data.period && data.period.period_no !== null && data.period.period_no !== undefined) {
+      line.append(el("span", { class: "badge" }, `第 ${data.period.period_no} 期`));
+    }
+    wrap.append(line);
+    wrap.append(
+      notice(
+        `${ARCHIVED_BRACKET_LABEL}：当前查看的是历史期次，内容只读且不自动刷新；可在上方期次下拉框切回「当前期」。`,
+        "info",
+      ),
+    );
+    archivedHost.append(wrap);
   }
 
   // ---------- 赛季与期次（含联赛链接） ----------
@@ -463,6 +576,24 @@ export async function renderBracket(view, ctx) {
   }
 
   function paint() {
+    syncControls();
+    if (periodError) {
+      archivedHost.replaceChildren();
+      statusHost.replaceChildren();
+      emptyHost.replaceChildren();
+      nextHost.replaceChildren();
+      teamsHost.replaceChildren();
+      schemesHost.replaceChildren();
+      matchesHost.replaceChildren();
+      periodErrorHost.replaceChildren(
+        periodErrorCard(periodError.period, periodError.err),
+      );
+      updatePollNote();
+      updatePollError();
+      return;
+    }
+    periodErrorHost.replaceChildren();
+    renderArchived();
     renderStatus();
     const info = emptyStateInfo(data);
     if (info.empty) {
@@ -483,9 +614,61 @@ export async function renderBracket(view, ctx) {
     updatePollError();
   }
 
-  // ---------- 轮询（5 秒，串行，后台暂停，切页清理，终态停止） ----------
+  // ---------- 期次切换（更新 URL + 重新加载；不整页刷新） ----------
+  async function applyPeriod(nextPeriod) {
+    if (stopped) return;
+    const want = normalizeBracketPeriod(nextPeriod);
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const seq = ++pollSeq;
+    loading = true;
+    inFlight = true;
+    pollError = "";
+    periodError = null;
+    syncControls();
+    try {
+      const fresh = await api.get(bracketApiPath(want));
+      if (stopped || seq !== pollSeq) return;
+      period = want;
+      data = fresh;
+      lastKey = bracketFingerprint(fresh);
+      loading = false;
+      periodError = null;
+      pollError = "";
+      updateUrl();
+      paint();
+    } catch (err) {
+      if (stopped || seq !== pollSeq) return;
+      loading = false;
+      if (
+        want !== "all" &&
+        err instanceof ApiError &&
+        (err.status === 400 || err.status === 404)
+      ) {
+        period = want;
+        periodError = { period: want, err };
+        pollError = "";
+        updateUrl();
+        paint();
+      } else {
+        pollError = errorMessage(err);
+        syncControls();
+        updatePollError();
+      }
+    } finally {
+      if (!stopped && seq === pollSeq) {
+        inFlight = false;
+        syncControls();
+        if (!periodError) schedule();
+      }
+    }
+  }
+
+  // ---------- 轮询（5 秒，串行，后台暂停，切页清理，终态/归档停止） ----------
   async function fetchBracket() {
-    if (stopped || inFlight) return;
+    if (stopped || inFlight || periodError) return;
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
@@ -493,7 +676,7 @@ export async function renderBracket(view, ctx) {
     const seq = ++pollSeq;
     inFlight = true;
     try {
-      const fresh = await api.get("/api/bracket");
+      const fresh = await api.get(bracketApiPath(period));
       if (stopped || seq !== pollSeq) return;
       pollError = "";
       const key = bracketFingerprint(fresh);
@@ -507,26 +690,36 @@ export async function renderBracket(view, ctx) {
       }
     } catch (err) {
       if (stopped || seq !== pollSeq) return;
-      pollError = errorMessage(err);
-      updatePollError();
+      if (
+        normalizeBracketPeriod(period) !== "all" &&
+        err instanceof ApiError &&
+        (err.status === 400 || err.status === 404)
+      ) {
+        periodError = { period, err };
+        pollError = "";
+        paint();
+      } else {
+        pollError = errorMessage(err);
+        updatePollError();
+      }
     } finally {
       if (!stopped && seq === pollSeq) {
         inFlight = false;
         updatePollError();
-        schedule();
+        if (!periodError) schedule();
       }
     }
   }
 
   function schedule() {
-    if (stopped) return;
+    if (stopped || periodError) return;
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
     if (typeof document !== "undefined" && document.hidden) return;
-    if (inFlight) return;
-    if (isBracketTerminal(data)) return;
+    if (inFlight || loading) return;
+    if (!shouldPollBracket(data)) return;
     timer = setTimeout(() => {
       timer = null;
       fetchBracket();
@@ -534,7 +727,7 @@ export async function renderBracket(view, ctx) {
   }
 
   function onVisibilityChange() {
-    if (stopped) return;
+    if (stopped || periodError) return;
     if (typeof document !== "undefined" && document.hidden) {
       if (timer !== null) {
         clearTimeout(timer);
@@ -542,13 +735,19 @@ export async function renderBracket(view, ctx) {
       }
       return;
     }
-    if (isBracketTerminal(data)) return;
+    if (!shouldPollBracket(data)) return;
+    if (inFlight || loading) return;
     fetchBracket();
   }
 
+  periodSelect.addEventListener("change", () => {
+    const raw = periodSelect.value;
+    applyPeriod(raw === "all" ? "all" : raw);
+  });
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onVisibilityChange);
   }
+  updateUrl();
   paint();
   schedule();
 

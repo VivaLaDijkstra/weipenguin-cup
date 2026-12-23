@@ -8,8 +8,12 @@ import {
   actionResultMessage,
   boardControls,
   buildActionSummaries,
+  buildHonorMap,
   clickerLabel,
   departControls,
+  honorBadgeText,
+  honorMapFingerprint,
+  honorNamesFor,
   isPeriodTerminal,
   myRoleSummary,
   normalizeActionClickers,
@@ -503,4 +507,88 @@ test("actionResultMessage 中间态与完成态区分（state 传入）", () => 
     period: { actions: { depart: { count: 4, required: 4, completed: false } } },
   };
   assert.match(actionResultMessage("depart", true, closedDepart), /重新开门/);
+});
+
+test("buildHonorMap 从正式 payload 建立 player_id -> 荣誉名映射（保序去重、跳过空缺）", () => {
+  const payload = {
+    status: "official",
+    honors: [
+      {
+        code: "leader_goose",
+        name: "领头鹅",
+        vacant: false,
+        players: [
+          { player_id: 11, nickname: "甲" },
+          { player_id: 12, nickname: "乙" },
+          { player_id: 11, nickname: "甲重复" },
+        ],
+      },
+      {
+        code: "captain_king",
+        name: "话事之王",
+        vacant: false,
+        players: [{ player_id: 11, nickname: "甲" }],
+      },
+      {
+        code: "period_mvp",
+        name: "当期 MVP",
+        vacant: true,
+        players: [{ player_id: 11, nickname: "不应计入空缺" }],
+      },
+      {
+        code: "avenger",
+        name: "复仇者",
+        vacant: false,
+        players: [{ player_id: "12" }, { player_id: null }, { player_id: " " }, {}],
+      },
+      { code: "broken", name: "", vacant: false, players: [{ player_id: 13 }] },
+    ],
+  };
+  const map = buildHonorMap(payload);
+  assert.deepEqual(honorNamesFor(map, 11), ["领头鹅", "话事之王"]);
+  assert.deepEqual(honorNamesFor(map, 12), ["领头鹅", "复仇者"]);
+  assert.deepEqual(honorNamesFor(map, "12"), ["领头鹅", "复仇者"]);
+  assert.deepEqual(honorNamesFor(map, 13), []);
+  assert.deepEqual(honorNamesFor(map, 99), []);
+  // 返回副本，不给调用方改坏 map 内部数组。
+  const names = honorNamesFor(map, 11);
+  names.push("篡改");
+  assert.deepEqual(honorNamesFor(map, 11), ["领头鹅", "话事之王"]);
+});
+
+test("buildHonorMap 对 pending / 空 / 异常 payload 返回空 Map", () => {
+  assert.equal(buildHonorMap({ status: "pending", honors: [{ name: "领头鹅", vacant: false, players: [{ player_id: 1 }] }] }).size, 0);
+  assert.equal(buildHonorMap({ status: "empty", honors: [] }).size, 0);
+  assert.equal(buildHonorMap(null).size, 0);
+  assert.equal(buildHonorMap(undefined).size, 0);
+  assert.equal(buildHonorMap("oops").size, 0);
+  assert.equal(buildHonorMap({ honors: "not-array" }).size, 0);
+  assert.deepEqual(honorNamesFor(null, 1), []);
+  assert.deepEqual(honorNamesFor(new Map(), null), []);
+  assert.deepEqual(honorNamesFor(new Map(), ""), []);
+  assert.deepEqual(honorNamesFor(new Map(), "abc"), []);
+});
+
+test("honorBadgeText 与 honorMapFingerprint", () => {
+  assert.equal(honorBadgeText("领头鹅"), "荣誉 · 领头鹅");
+  assert.equal(honorBadgeText("  "), "");
+  assert.equal(honorBadgeText(null), "");
+
+  const map = buildHonorMap({
+    status: "official",
+    honors: [
+      { name: "领头鹅", vacant: false, players: [{ player_id: 12 }, { player_id: 11 }] },
+      { name: "话事之王", vacant: false, players: [{ player_id: 11 }] },
+    ],
+  });
+  const fp = honorMapFingerprint(map);
+  assert.equal(fp, "11:领头鹅/话事之王|12:领头鹅");
+  assert.equal(honorMapFingerprint(new Map()), "");
+  assert.equal(honorMapFingerprint(null), "");
+
+  const changed = buildHonorMap({
+    status: "official",
+    honors: [{ name: "领头鹅", vacant: false, players: [{ player_id: 12 }] }],
+  });
+  assert.notEqual(honorMapFingerprint(changed), fp);
 });

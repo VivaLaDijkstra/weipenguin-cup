@@ -17,6 +17,7 @@ import {
 import { formatPositions } from "../format.js";
 import { periodStatusLabel } from "../period-utils.js";
 import {
+  buildHonorMap,
   captainNickname,
   countdownState,
   currentCaptainName,
@@ -26,6 +27,9 @@ import {
   draftStatusLabel,
   formatTurnProgress,
   hintInfo,
+  honorBadgeText,
+  honorMapFingerprint,
+  honorNamesFor,
   pickErrorInfo,
   pickedByLabel,
   selectionModeLabel,
@@ -37,6 +41,8 @@ import {
 } from "../draft-utils.js";
 
 const TICK_MS = 500;
+const HONORS_POLL_MS = 15000;
+const HONOR_NOTE_TEXT = "荣誉标识来自最近一次正式结算；结算后自动更新。";
 
 function countdownClass(phase) {
   if (phase === "normal") return "draft-countdown countdown-normal";
@@ -83,6 +89,13 @@ export async function renderDraft(view, ctx) {
   let inFlight = false;
   let lastExpiredKey = "";
   let swapNoticeText = "";
+  let honorMap = new Map();
+  let honorStatus = "";
+  let honorKey = "";
+  let honorLoaded = false;
+  let honorSeq = 0;
+  let honorTimer = null;
+  let honorSignature = "";
 
   const heading = pageHeading(
     "选人页",
@@ -97,6 +110,85 @@ export async function renderDraft(view, ctx) {
 
   function updatePollError() {
     pollHost.textContent = pollError ? `状态刷新失败：${pollError}（正在自动重试）` : "";
+  }
+
+  // ---------- 荣誉标识 ----------
+  function honorBadges(playerId) {
+    const badges = [];
+    for (const name of honorNamesFor(honorMap, playerId)) {
+      const label = honorBadgeText(name);
+      if (!label) continue;
+      badges.push(
+        el(
+          "span",
+          {
+            class: "badge badge-strong",
+            "data-honor": name,
+            title: "荣誉标识来自最近一次正式结算",
+          },
+          label,
+        ),
+      );
+    }
+    return badges;
+  }
+
+  function honorNoteText() {
+    if (honorLoaded && honorStatus !== "official") {
+      return `${HONOR_NOTE_TEXT}（尚无已结算期次，暂无荣誉标识）`;
+    }
+    return HONOR_NOTE_TEXT;
+  }
+
+  function honorRefreshSignature(state) {
+    if (!state || typeof state !== "object") return "";
+    return [
+      state.status ? state.status : "",
+      state.period_no !== undefined && state.period_no !== null ? state.period_no : "",
+      state.period_status ? state.period_status : "",
+    ].join("|");
+  }
+
+  async function fetchHonors() {
+    if (stopped) return;
+    const seq = ++honorSeq;
+    try {
+      const payload = await api.get("/api/honors?period=all");
+      if (stopped || seq !== honorSeq) return;
+      const nextMap = buildHonorMap(payload);
+      const nextStatus = payload && typeof payload.status === "string" ? payload.status : "";
+      const nextKey = `${nextStatus}|${honorMapFingerprint(nextMap)}`;
+      honorLoaded = true;
+      if (nextKey !== honorKey) {
+        honorKey = nextKey;
+        honorMap = nextMap;
+        honorStatus = nextStatus;
+        renderStatus();
+        renderTeams();
+        renderPool();
+        updateCountdownDom();
+      } else {
+        honorStatus = nextStatus;
+      }
+    } catch (_err) {
+      if (stopped || seq !== honorSeq) return;
+      // 荣誉数据失败不影响选人主流程；下一次定时轮询自动重试。
+    } finally {
+      if (!stopped && seq === honorSeq) scheduleHonors();
+    }
+  }
+
+  function scheduleHonors() {
+    if (stopped) return;
+    if (honorTimer !== null) {
+      clearTimeout(honorTimer);
+      honorTimer = null;
+    }
+    if (typeof document !== "undefined" && document.hidden) return;
+    honorTimer = setTimeout(() => {
+      honorTimer = null;
+      fetchHonors();
+    }, HONORS_POLL_MS);
   }
 
   function currentCountdown() {
@@ -246,19 +338,28 @@ export async function renderDraft(view, ctx) {
         data.current_captain_id !== null &&
         data.current_captain_id !== undefined &&
         Number(data.current_captain_id) === myId;
+      const team = currentTeam(data);
+      const currentCaptainId =
+        data.current_captain_id !== null && data.current_captain_id !== undefined
+          ? data.current_captain_id
+          : team && team.captain_id !== undefined && team.captain_id !== null
+            ? team.captain_id
+            : null;
+      const currentHonors = honorBadges(currentCaptainId);
       const turnLine = el("div", { class: "status-line turn-line" });
       if (data.can_pick || currentIsMe) {
         turnLine.append(
           el("span", { class: "badge badge-strong turn-mine" }, "轮到你"),
           el("strong", null, `当前轮到：${currentName || "你"}`),
+          ...currentHonors,
         );
       } else {
         turnLine.append(
           el("span", null, "当前轮到："),
           el("strong", null, currentName || "—"),
+          ...currentHonors,
         );
       }
-      const team = currentTeam(data);
       if (team) {
         turnLine.append(el("span", { class: "badge" }, teamDisplayName(team)));
       }
@@ -358,10 +459,14 @@ export async function renderDraft(view, ctx) {
       cardNode.append(head);
 
       const cap = team.captain || {};
-      const capBits = [`话事人：${captainNickname(team) || "—"}`];
-      if (cap.sp !== null && cap.sp !== undefined) capBits.push(`SP ${cap.sp}`);
-      if (cap.mmr !== null && cap.mmr !== undefined) capBits.push(`MMR ${cap.mmr}`);
-      cardNode.append(el("p", { class: "meta" }, capBits.join(" · ")));
+      const capName = captainNickname(team) || "—";
+      const capLine = el("p", { class: "meta" }, `话事人：${capName}`);
+      const capPlayerId =
+        cap.player_id !== null && cap.player_id !== undefined ? cap.player_id : team.captain_id;
+      for (const badge of honorBadges(capPlayerId)) capLine.append(" ", badge);
+      if (cap.sp !== null && cap.sp !== undefined) capLine.append(` · SP ${cap.sp}`);
+      if (cap.mmr !== null && cap.mmr !== undefined) capLine.append(` · MMR ${cap.mmr}`);
+      cardNode.append(capLine);
       if (Array.isArray(cap.positions) && cap.positions.length) {
         cardNode.append(el("p", { class: "meta" }, `位置 ${formatPositions(cap.positions)}`));
       }
@@ -388,6 +493,7 @@ export async function renderDraft(view, ctx) {
               null,
               el("span", { class: "rank-badge" }, `第 ${pick.pick_no} 手`),
               el("span", { class: "draft-pick-name" }, pick.nickname || `玩家 #${pick.player_id}`),
+              ...honorBadges(pick.player_id),
               pick.sp !== null && pick.sp !== undefined
                 ? el("span", { class: "meta" }, `SP ${pick.sp}`)
                 : null,
@@ -447,6 +553,7 @@ export async function renderDraft(view, ctx) {
         { class: "meta" },
         "按冻结快照 slot 顺序展示；关系提示只作参考、不阻止点选，服务端判定为准。",
       ),
+      el("p", { class: "meta honor-note" }, honorNoteText()),
     );
     if (!pool.length) {
       wrap.append(el("p", { class: "muted" }, "暂无候选池。"));
@@ -465,6 +572,7 @@ export async function renderDraft(view, ctx) {
         "span",
         { class: "draft-card-head" },
         el("span", { class: "draft-card-name" }, name),
+        ...honorBadges(pid),
         el("span", { class: "badge" }, `SP ${entry.sp ?? "—"}`),
         entry.slot_no !== null && entry.slot_no !== undefined
           ? el("span", { class: "badge badge-muted" }, `#${entry.slot_no}`)
@@ -631,6 +739,11 @@ export async function renderDraft(view, ctx) {
     const key = draftFingerprint(fresh);
     const changed = key !== lastKey;
     lastKey = key;
+    const sig = honorRefreshSignature(fresh);
+    if (sig !== honorSignature) {
+      honorSignature = sig;
+      fetchHonors();
+    }
     if (changed || force) {
       renderStatus();
       renderTeams();
@@ -694,10 +807,15 @@ export async function renderDraft(view, ctx) {
         clearTimeout(pollTimer);
         pollTimer = null;
       }
+      if (honorTimer !== null) {
+        clearTimeout(honorTimer);
+        honorTimer = null;
+      }
       stopTicker();
       return;
     }
     syncTicker();
+    fetchHonors();
     if (busyPick) {
       updateCountdownDom();
       return;
@@ -714,9 +832,14 @@ export async function renderDraft(view, ctx) {
 
   return () => {
     stopped = true;
+    honorSeq += 1;
     if (pollTimer !== null) {
       clearTimeout(pollTimer);
       pollTimer = null;
+    }
+    if (honorTimer !== null) {
+      clearTimeout(honorTimer);
+      honorTimer = null;
     }
     stopTicker();
     if (typeof document !== "undefined") {

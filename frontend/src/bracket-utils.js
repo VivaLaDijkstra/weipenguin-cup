@@ -6,6 +6,189 @@ import { formatDateTime, safeHttpUrl } from "./format.js";
 import { periodStatusLabel } from "./period-utils.js";
 
 export const BRACKET_POLL_MS = 5000;
+export const ARCHIVED_BRACKET_LABEL = "往期归档 · 只读";
+
+const BRACKET_PERIOD_PATTERN = /^[0-9]+$/;
+
+/**
+ * 规范化期次参数：
+ * - 省略 / null / "all"（大小写不敏感）→ "all"（当前最新期次）
+ * - 正整数（整数或纯数字字符串）→ number
+ * - 其他输入保留原始字符串，交给后端返回 400 校验错误（不静默改写）。
+ */
+export function normalizeBracketPeriod(period) {
+  if (period === null || period === undefined) return "all";
+  if (typeof period === "number") {
+    return Number.isInteger(period) && period > 0 ? period : String(period);
+  }
+  if (typeof period === "string") {
+    const trimmed = period.trim();
+    if (trimmed.toLowerCase() === "all") return "all";
+    if (BRACKET_PERIOD_PATTERN.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isSafeInteger(n) && n > 0) return n;
+    }
+    return period;
+  }
+  return String(period);
+}
+
+/** 解析页面 query（刷新/直达带 query 的链接）；非法值原样保留以便后端校验报错。 */
+export function parseBracketQuery(search) {
+  const out = { period: "all" };
+  if (typeof search !== "string" || !search) return out;
+  const raw = search.startsWith("?") ? search.slice(1) : search;
+  for (const pair of raw.split("&")) {
+    if (!pair) continue;
+    const idx = pair.indexOf("=");
+    const rawKey = idx === -1 ? pair : pair.slice(0, idx);
+    const rawValue = idx === -1 ? "" : pair.slice(idx + 1);
+    let key = rawKey;
+    let value = rawValue;
+    try {
+      key = decodeURIComponent(rawKey.replace(/\+/g, " "));
+      value = decodeURIComponent(rawValue.replace(/\+/g, " "));
+    } catch (_err) {
+      /* 保留原字符串 */
+    }
+    if (key === "period") out.period = normalizeBracketPeriod(value);
+  }
+  return out;
+}
+
+/** 后端 API 路径：默认/当前期省略 query，指定期次/非法值带 `?period=...`。 */
+export function bracketApiPath(period) {
+  const normalized = normalizeBracketPeriod(period);
+  if (normalized === "all") return "/api/bracket";
+  return `/api/bracket?period=${encodeURIComponent(String(normalized))}`;
+}
+
+/** 页面 URL（写入 history.replaceState；当前期省略 query）。 */
+export function bracketPageUrl(period) {
+  const normalized = normalizeBracketPeriod(period);
+  if (normalized === "all") return "/bracket";
+  return `/bracket?period=${encodeURIComponent(String(normalized))}`;
+}
+
+/** 期次选项文案：`第 N 期（已结算）`。 */
+export function bracketPeriodLabel(period) {
+  if (!period || typeof period !== "object") return "期次";
+  const n = Number(period.period_no);
+  const name = Number.isFinite(n) && n > 0 ? `第 ${Math.floor(n)} 期` : "期次";
+  if (!period.status) return name;
+  return `${name}（${periodStatusLabel(period.status)}）`;
+}
+
+/**
+ * 期次下拉选项：当前期 + payload.periods 中各期（按 period_no 升序）。
+ * 旧载荷缺 periods 时以当前 period 兜底；非法期次不进入选项。
+ */
+export function periodOptions(data, currentPeriod = "all") {
+  const rawPeriods = data && Array.isArray(data.periods) ? data.periods : [];
+  let periods = rawPeriods.filter((p) => p && typeof p === "object");
+  if (!periods.length && data && data.period && typeof data.period === "object") {
+    periods = [data.period];
+  }
+  const sorted = [...periods].sort((a, b) => {
+    const na = Number(a && a.period_no);
+    const nb = Number(b && b.period_no);
+    if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+    return Number((a && a.id) || 0) - Number((b && b.id) || 0);
+  });
+  const options = [{ value: "all", label: "当前期" }];
+  const seen = new Set(["all"]);
+  for (const period of sorted) {
+    const no = Number(period.period_no);
+    if (!Number.isFinite(no) || no <= 0) continue;
+    const value = String(Math.floor(no));
+    if (seen.has(value)) continue;
+    seen.add(value);
+    options.push({ value, label: bracketPeriodLabel(period) });
+  }
+  const current = normalizeBracketPeriod(currentPeriod);
+  if (typeof current === "number" && !seen.has(String(current))) {
+    options.push({ value: String(current), label: `第 ${current} 期` });
+  }
+  return options;
+}
+
+export const bracketPeriodOptions = periodOptions;
+
+/** 赛季最新期次（period_no 最大；同号取 id 较大者）。 */
+export function latestBracketPeriod(data) {
+  const periods =
+    data && Array.isArray(data.periods)
+      ? data.periods.filter((p) => p && typeof p === "object")
+      : [];
+  if (!periods.length) {
+    return data && data.period && typeof data.period === "object" ? data.period : null;
+  }
+  return periods.reduce((best, period) => {
+    if (!best) return period;
+    const bestNo = Number(best.period_no);
+    const no = Number(period.period_no);
+    if (Number.isFinite(no) && (!Number.isFinite(bestNo) || no > bestNo)) return period;
+    if (no === bestNo && Number(period.id || 0) > Number(best.id || 0)) return period;
+    return best;
+  }, null);
+}
+
+/** 是否为往期归档（非最新期次）；优先信任后端 archived/is_current 标记。 */
+export function isBracketArchived(data) {
+  if (!data || typeof data !== "object") return false;
+  if (typeof data.archived === "boolean") return data.archived;
+  if (typeof data.is_current === "boolean") {
+    return Boolean(data.period) && data.is_current === false;
+  }
+  const period = data.period && typeof data.period === "object" ? data.period : null;
+  const latest = latestBracketPeriod(data);
+  if (!period || !latest) return false;
+  if (
+    period.id !== null &&
+    period.id !== undefined &&
+    latest.id !== null &&
+    latest.id !== undefined
+  ) {
+    return Number(period.id) !== Number(latest.id);
+  }
+  return Number(period.period_no) !== Number(latest.period_no);
+}
+
+export const isArchivedBracket = isBracketArchived;
+export const isArchived = isBracketArchived;
+
+/** 下拉框当前选中值：当前期（默认/`all`）显示为 "all"，指定期号显示为对应期号。 */
+export function bracketSelectedPeriodValue(data, period) {
+  void data;
+  const normalized = normalizeBracketPeriod(period);
+  if (normalized === "all") return "all";
+  return String(normalized);
+}
+
+/** 非法/不存在期次的友好错误文案。 */
+export function bracketPeriodErrorMessage(period, status = 0) {
+  const normalized = normalizeBracketPeriod(period);
+  const raw =
+    typeof normalized === "number" ? `第 ${normalized} 期` : String(normalized || "");
+  if (status === 404) {
+    return `${raw || "该期次"}不存在或尚未创建；请选择其他期次，或查看当前期。`;
+  }
+  if (status === 400) {
+    return `期次参数不合法（${raw || "空值"}）；请检查链接，或查看当前期。`;
+  }
+  return "加载该期次失败；请稍后重试，或查看当前期。";
+}
+
+/** 页面底部轮询说明（归档期次不自动刷新）。 */
+export function bracketPollNote(data) {
+  if (isBracketArchived(data)) {
+    return "本页只读：赛果由运营录入/修改；往期归档不自动刷新。";
+  }
+  if (isBracketTerminal(data)) {
+    return "本页只读：赛果由运营录入/修改；赛季/本期已结束，不再自动刷新。";
+  }
+  return `本页只读：赛果由运营录入/修改 · 每 ${Math.round(BRACKET_POLL_MS / 1000)} 秒自动刷新（后台暂停）。`;
+}
 
 function numOr(value, fallback) {
   if (value === null || value === undefined || value === "") return fallback;
@@ -489,6 +672,11 @@ export function isBracketTerminal(data) {
   );
 }
 
+/** 是否继续轮询：仅当前最新期次且未到终态才自动刷新；往期归档不轮询。 */
+export function shouldPollBracket(data) {
+  return !isBracketTerminal(data) && !isBracketArchived(data);
+}
+
 export function hasBracketContent(data) {
   if (!data || typeof data !== "object") return false;
   const nonEmpty = (value) => Array.isArray(value) && value.length > 0;
@@ -520,6 +708,26 @@ export function emptyStateInfo(data) {
       title: "暂无进行中的期次",
       text: "当前没有进行中的期次；开期并完成选人后自动生成对阵（三套配对方案 + 半决赛/决赛）。",
       links,
+    };
+  }
+  if (isBracketArchived(data)) {
+    const pno =
+      period.period_no !== null && period.period_no !== undefined
+        ? `第 ${period.period_no} 期`
+        : "该往期期次";
+    if (period.status === "drafted" || period.status === "settled") {
+      return {
+        empty: true,
+        title: "该期暂无对阵记录",
+        text: `${pno}已选人但尚未生成配对方案或比赛对阵（往期归档仅展示已生成内容）。`,
+        links: [],
+      };
+    }
+    return {
+      empty: true,
+      title: "该期尚无对阵数据",
+      text: `${pno}当前状态：${periodStatusLabel(period.status)}；往期归档仅展示已生成的配对与赛果。`,
+      links: [],
     };
   }
   const status = period.status;

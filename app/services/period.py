@@ -369,6 +369,19 @@ def _load_substitutes(
     if not isinstance(ranking, list):
         return []
 
+    # Anyone who has ever served as a season captain (active or withdrawn,
+    # including a promoted substitute who later declined/withdrew) must not be
+    # offered as a substitute again (FR-3.10 / TC-41).
+    served_ids = {
+        int(x)
+        for x in conn.execute(
+            text("SELECT player_id FROM season_captains WHERE season_id = :sid"),
+            {"sid": int(season_id)},
+        )
+        .scalars()
+        .all()
+    }
+
     entries: list[tuple[int, int]] = []
     for item in ranking:
         if not isinstance(item, dict):
@@ -390,7 +403,7 @@ def _load_substitutes(
         )
         if not is_substitute:
             continue
-        if pid in formal_ids or pid in declined_ids:
+        if pid in formal_ids or pid in declined_ids or pid in served_ids:
             continue
         entries.append((rank if rank > 0 else SUBSTITUTE_RANKS[0], pid))
     if not entries:
@@ -782,6 +795,13 @@ def _recompute_seats(
         for p in (*ctx["formal"], *ctx["substitutes"])
     }
     return _write_seats(conn, period_id, seats, mmr_by_id, now_db)
+
+
+def recompute_seats(
+    conn: Connection, period_id: int, season_id: int, now_db: str
+) -> dict[str, Any]:
+    """Public wrapper: recalc 在任 4 席 from presence (ops captain changes)."""
+    return _recompute_seats(conn, period_id, season_id, now_db)
 
 
 # ---------------------------------------------------------------------------

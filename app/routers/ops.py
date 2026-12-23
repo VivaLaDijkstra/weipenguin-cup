@@ -22,6 +22,8 @@ Season controls
 - ``POST /api/ops/season/score-correct``
 - ``POST /api/ops/season/vote/open`` / ``vote/close``
 - ``POST /api/ops/season/candidates/{player_id}/exclude``
+- ``POST /api/ops/season/captains/{player_id}/withdraw`` / ``decline``
+- ``POST /api/ops/periods/open``
 - ``POST /api/ops/season/end``
 
 Review resolution
@@ -686,6 +688,46 @@ def ops_end_season(
             return season_service.end_season(
                 conn, data.get("reason") or "", now_ms=now_ms
             )
+
+
+@router.post("/ops/season/captains/{player_id}/withdraw")
+def ops_withdraw_captain(
+    player_id: int, request: Request, payload: Any = Body(default=None)
+) -> dict[str, Any]:
+    """Register a seated captain's withdrawal/forfeit (FR-3.10 backfill)."""
+    players.enforce_same_origin(request)
+    data = _body_or_empty(payload)
+    now_ms = clock.now_ms()
+    with db.write_connect() as conn:
+        session.require_ops(conn, request)
+        return ops_service.withdraw_captain(
+            conn, player_id, reason=data.get("reason"), now_ms=now_ms
+        )
+
+
+@router.post("/ops/season/captains/{player_id}/decline")
+def ops_decline_captain(
+    player_id: int, request: Request, payload: Any = Body(default=None)
+) -> dict[str, Any]:
+    """Register a called substitute refusing the seat (FR-3.10 backfill)."""
+    players.enforce_same_origin(request)
+    data = _body_or_empty(payload)
+    now_ms = clock.now_ms()
+    with db.write_connect() as conn:
+        session.require_ops(conn, request)
+        return ops_service.decline_captain(
+            conn, player_id, reason=data.get("reason"), now_ms=now_ms
+        )
+
+
+@router.post("/ops/periods/open")
+def ops_open_period(request: Request) -> dict[str, Any]:
+    """Open the next period (``period_no + 1``, ``idle``)."""
+    players.enforce_same_origin(request)
+    now_ms = clock.now_ms()
+    with db.write_connect() as conn:
+        session.require_ops(conn, request)
+        return ops_service.open_period(conn, now_ms=now_ms)
 
 
 # ---------------------------------------------------------------------------

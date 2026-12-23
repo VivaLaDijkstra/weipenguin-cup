@@ -1408,6 +1408,13 @@ def _assign_seeds(
     return seed_order, seed_no, seed_lots
 
 
+def assign_seeds(
+    elected_ids: list[int], mmr_map: dict[int, int]
+) -> tuple[list[int], dict[int, int], dict[int, int]]:
+    """Public wrapper around :func:`_assign_seeds` for ops captain transitions."""
+    return _assign_seeds(elected_ids, mmr_map)
+
+
 def close_vote(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
     """``captain_vote → captains_set``: tally, tie-break, write full ranking.
 

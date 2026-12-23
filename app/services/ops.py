@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app import clock, config
 from app.services import audit, players, queries, scoring
+from app.services import period as period_service
 from app.services import season as season_service
 
 MIN_REGISTERED_PLAYERS = 20
@@ -1224,6 +1225,1074 @@ def reset_player_password(
         "ok": True,
         "player_id": pid,
         "sessions_revoked": revoked,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Periods: open next period
+# ---------------------------------------------------------------------------
+
+_PERIOD_COLUMNS = (
+    "id, season_id, period_no, status, depart_epoch, close_epoch, "
+    "reopen_epoch, clear_epoch, draft_epoch, boarding_seq, departed_at, "
+    "closed_at, draft_started_at, drafted_at, settled_at, created_at"
+)
+
+
+def _period_summary(row: dict[str, Any]) -> dict[str, Any]:
+    summary = dict(row)
+    summary["boarding_count"] = 0
+    summary["roster_count"] = 0
+    summary["captains_present"] = 0
+    summary["captains"] = []
+    return summary
+
+
+def open_period(conn: Connection, *, now_ms: int | None = None) -> dict[str, Any]:
+    """``POST /api/ops/periods/open`` — open ``period_no + 1`` in ``idle``.
+
+    Preconditions: season is ``captains_set`` or ``ongoing`` (never
+    ``ended_early``/``finished``), the latest period is ``settled`` (or none),
+    and ``period_no < periods_total``.  The first period moves the season to
+    ``ongoing``.  The final period's settlement sets the season to ``finished``
+    (see :mod:`app.services.settlement`), so opening beyond ``periods_total`` is
+    rejected with 409.
+    """
+    now, now_db = _now_pair(now_ms)
+    season = _load_season_plain(conn, for_update=True)
+    if season is None:
+        raise _error(409, "赛季尚未初始化", "state_conflict")
+    season_id = int(season["id"])
+    status_before = season.get("status")
+    if status_before == "ended_early":
+        raise _error(409, "赛季已提前结束，不能开启下一期", "state_conflict")
+    if status_before == "finished":
+        raise _error(409, "赛季已结束，不能开启下一期", "state_conflict")
+    if status_before not in ("captains_set", "ongoing"):
+        raise _error(
+            409, "当前阶段不能开启下一期（需已完成话事人当选）", "state_conflict"
+        )
+
+    latest = conn.execute(
+        text(
+            f"SELECT {_PERIOD_COLUMNS} FROM periods "
+            " WHERE season_id = :sid ORDER BY period_no DESC, id DESC LIMIT 1"
+        ),
+        {"sid": season_id},
+    ).mappings().first()
+    latest_row = dict(latest) if latest is not None else None
+    unsettled = conn.execute(
+        text(
+            "SELECT id, period_no, status FROM periods "
+            " WHERE season_id = :sid AND status <> 'settled' "
+            " ORDER BY period_no DESC, id DESC LIMIT 1"
+        ),
+        {"sid": season_id},
+    ).mappings().first()
+    if unsettled is not None:
+        raise _error(
+            409,
+            f"第 {unsettled['period_no']} 期尚未结算（当前状态：{unsettled['status']}），不能开启下一期",
+            "state_conflict",
+        )
+    next_no = (int(latest_row["period_no"]) + 1) if latest_row is not None else 1
+    total = int(season["periods_total"])
+    if next_no > total:
+        raise _error(
+            409,
+            f"已开满全部 {total} 期，不能开启下一期",
+            "state_conflict",
+        )
+
+    try:
+        period_id = int(
+            conn.execute(
+                text(
+                    "INSERT INTO periods (season_id, period_no, status, created_at) "
+                    "VALUES (:sid, :no, 'idle', :created_at) RETURNING id"
+                ),
+                {"sid": season_id, "no": next_no, "created_at": now_db},
+            ).scalar_one()
+        )
+    except IntegrityError:
+        raise _error(409, "该期次已存在，不能重复开启", "state_conflict")
+
+    season_status_after = status_before
+    if status_before == "captains_set":
+        conn.execute(
+            text(
+                "UPDATE seasons SET status = 'ongoing' "
+                " WHERE id = :sid AND status = 'captains_set'"
+            ),
+            {"sid": season_id},
+        )
+        season_status_after = "ongoing"
+
+    row = conn.execute(
+        text(f"SELECT {_PERIOD_COLUMNS} FROM periods WHERE id = :pid"),
+        {"pid": period_id},
+    ).mappings().first()
+    assert row is not None
+    period_out = _period_summary(dict(row))
+
+    audit.write_audit(
+        conn,
+        "ops",
+        None,
+        "ops.periods_open",
+        "period",
+        period_id,
+        payload={
+            "season_id": season_id,
+            "period_id": period_id,
+            "period_no": next_no,
+            "periods_total": total,
+            "previous_period_id": (
+                int(latest_row["id"]) if latest_row is not None else None
+            ),
+            "previous_period_no": (
+                int(latest_row["period_no"]) if latest_row is not None else None
+            ),
+            "season_status_before": status_before,
+            "season_status_after": season_status_after,
+            "is_first_period": latest_row is None,
+        },
+        created_at=now_db,
+    )
+    return {
+        "ok": True,
+        "season_id": season_id,
+        "season_status": season_status_after,
+        "season_status_before": status_before,
+        "periods_total": total,
+        "period_id": period_id,
+        "period_no": next_no,
+        "status": "idle",
+        "period": period_out,
+        "current_period": period_out,
+        "season": _load_season_plain(conn),
+        "now_ms": now,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Captains: withdraw / decline (substitute backfill, FR-3.10)
+# ---------------------------------------------------------------------------
+
+_SUBSTITUTE_RANKS = (5, 6)
+_CAPTAIN_SLOTS = 4
+_CAPTAIN_STAGE_STATUSES = ("captains_set", "ongoing")
+
+
+def _player_basic(conn: Connection, player_id: int) -> dict[str, Any] | None:
+    row = conn.execute(
+        text(
+            "SELECT id, nickname, mmr, status, anonymized_at "
+            "  FROM players WHERE id = :pid"
+        ),
+        {"pid": int(player_id)},
+    ).mappings().first()
+    return dict(row) if row is not None else None
+
+
+def _season_captain_row(
+    conn: Connection, season_id: int, player_id: int
+) -> dict[str, Any] | None:
+    row = conn.execute(
+        text(
+            "SELECT id, season_id, player_id, seed_no, elected_via, status, "
+            "       elected_at, withdrawn_at "
+            "  FROM season_captains "
+            " WHERE season_id = :sid AND player_id = :pid"
+        ),
+        {"sid": int(season_id), "pid": int(player_id)},
+    ).mappings().first()
+    return dict(row) if row is not None else None
+
+
+def _active_captains(conn: Connection, season_id: int) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        text(
+            "SELECT sc.player_id, sc.seed_no, sc.elected_via, sc.elected_at, "
+            "       p.nickname, p.mmr "
+            "  FROM season_captains sc "
+            "  JOIN players p ON p.id = sc.player_id "
+            " WHERE sc.season_id = :sid AND sc.status = 'active' "
+            " ORDER BY sc.seed_no, sc.player_id"
+        ),
+        {"sid": int(season_id)},
+    ).mappings().all()
+    return [
+        {
+            "player_id": int(r["player_id"]),
+            "nickname": r.get("nickname"),
+            "mmr": int(r["mmr"]) if r.get("mmr") is not None else None,
+            "seed_no": int(r["seed_no"]),
+            "elected_via": r["elected_via"],
+            "elected_at": r.get("elected_at"),
+        }
+        for r in rows
+    ]
+
+
+def _active_captain_ids(conn: Connection, season_id: int) -> list[int]:
+    return [
+        int(x)
+        for x in conn.execute(
+            text(
+                "SELECT player_id FROM season_captains "
+                " WHERE season_id = :sid AND status = 'active' "
+                " ORDER BY seed_no, player_id"
+            ),
+            {"sid": int(season_id)},
+        )
+        .scalars()
+        .all()
+    ]
+
+
+def _ranking_substitute_entries(
+    conn: Connection, season_id: int
+) -> list[dict[str, Any]]:
+    """Parse full-ranking ranks 5 and 6 from the closed vote result."""
+    row = conn.execute(
+        text(
+            "SELECT result FROM captain_vote_rounds "
+            " WHERE season_id = :sid AND round_no = 1 AND status = 'closed' "
+            " ORDER BY id DESC LIMIT 1"
+        ),
+        {"sid": int(season_id)},
+    ).mappings().first()
+    if row is None:
+        return []
+    stored = _decode_json(row.get("result"))
+    if not isinstance(stored, dict):
+        return []
+    entries: list[dict[str, Any]] = []
+    ranking = stored.get("ranking")
+    if isinstance(ranking, list):
+        for item in ranking:
+            if not isinstance(item, dict):
+                continue
+            raw_pid = item.get("player_id")
+            if isinstance(raw_pid, bool) or raw_pid is None:
+                continue
+            try:
+                pid = int(raw_pid)
+            except (TypeError, ValueError):
+                continue
+            if pid <= 0:
+                continue
+            raw_rank = item.get("rank")
+            try:
+                rank = int(raw_rank) if raw_rank is not None else 0
+            except (TypeError, ValueError):
+                rank = 0
+            is_substitute = rank in _SUBSTITUTE_RANKS or (
+                bool(item.get("substitute")) and 0 < rank <= _SUBSTITUTE_RANKS[-1]
+            )
+            if not is_substitute:
+                continue
+            entries.append(
+                {
+                    "rank": rank if rank > 0 else _SUBSTITUTE_RANKS[0],
+                    "player_id": pid,
+                    "nickname": item.get("nickname"),
+                    "mmr": item.get("mmr"),
+                }
+            )
+    if not entries:
+        subs = stored.get("substitutes")
+        if isinstance(subs, list):
+            for idx, item in enumerate(subs):
+                if not isinstance(item, dict):
+                    continue
+                raw_pid = item.get("player_id")
+                if isinstance(raw_pid, bool) or raw_pid is None:
+                    continue
+                try:
+                    pid = int(raw_pid)
+                except (TypeError, ValueError):
+                    continue
+                raw_rank = item.get("rank")
+                try:
+                    rank = (
+                        int(raw_rank)
+                        if raw_rank is not None
+                        else _SUBSTITUTE_RANKS[0] + idx
+                    )
+                except (TypeError, ValueError):
+                    rank = _SUBSTITUTE_RANKS[0] + idx
+                if rank not in _SUBSTITUTE_RANKS:
+                    continue
+                entries.append(
+                    {
+                        "rank": rank,
+                        "player_id": pid,
+                        "nickname": item.get("nickname"),
+                        "mmr": item.get("mmr"),
+                    }
+                )
+    entries.sort(key=lambda e: (int(e["rank"]), int(e["player_id"])))
+    seen: set[int] = set()
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        pid = int(entry["player_id"])
+        if pid in seen:
+            continue
+        seen.add(pid)
+        out.append(entry)
+    return out
+
+
+def _next_substitute(conn: Connection, season_id: int) -> dict[str, Any] | None:
+    """First eligible ranking substitute not yet served or declined."""
+    candidates = _ranking_substitute_entries(conn, season_id)
+    if not candidates:
+        return None
+    taken = {
+        int(x)
+        for x in conn.execute(
+            text("SELECT player_id FROM season_captains WHERE season_id = :sid"),
+            {"sid": int(season_id)},
+        )
+        .scalars()
+        .all()
+    }
+    taken |= {
+        int(x)
+        for x in conn.execute(
+            text("SELECT player_id FROM captain_declines WHERE season_id = :sid"),
+            {"sid": int(season_id)},
+        )
+        .scalars()
+        .all()
+    }
+    for entry in candidates:
+        pid = int(entry["player_id"])
+        if pid in taken:
+            continue
+        info = _player_basic(conn, pid)
+        if info is None:
+            continue
+        if info.get("status") not in ("registered", "active"):
+            continue
+        if info.get("anonymized_at") is not None:
+            continue
+        return {
+            "player_id": pid,
+            "rank": int(entry["rank"]),
+            "nickname": info.get("nickname"),
+            "mmr": int(info.get("mmr") or 0),
+        }
+    return None
+
+
+def _book_linzhentaotao_penalty(
+    conn: Connection,
+    *,
+    season_id: int,
+    player_id: int,
+    board: str,
+    note: str,
+    now_db: str,
+) -> dict[str, Any]:
+    """Book 临阵脱逃 −7 once per season (``event_key`` unique, idempotent)."""
+    event_key = scoring.linzhentaotao_event_key(season_id, player_id)
+    delta = int(scoring.TITLE_POINTS["linzhentaotao"])
+    result = conn.execute(
+        text(
+            "INSERT INTO points_ledger "
+            "  (season_id, period_id, player_id, title_code, delta, board, "
+            "   counterpart_id, match_id, pick_no, event_key, note, created_at) "
+            "VALUES (:season_id, NULL, :player_id, 'linzhentaotao', :delta, "
+            "        :board, NULL, NULL, NULL, :event_key, :note, :created_at) "
+            "ON CONFLICT(event_key) DO NOTHING"
+        ),
+        {
+            "season_id": int(season_id),
+            "player_id": int(player_id),
+            "delta": delta,
+            "board": board,
+            "event_key": event_key,
+            "note": note,
+            "created_at": now_db,
+        },
+    )
+    inserted = int(getattr(result, "rowcount", 0) or 0) == 1
+    row = conn.execute(
+        text(
+            "SELECT id, season_id, period_id, player_id, title_code, delta, "
+            "       board, event_key, note, created_at "
+            "  FROM points_ledger WHERE event_key = :event_key"
+        ),
+        {"event_key": event_key},
+    ).mappings().first()
+    return {
+        "applied": True,
+        "inserted": inserted,
+        "already_exists": not inserted,
+        "event_key": event_key,
+        "title_code": "linzhentaotao",
+        "delta": int(row["delta"]) if row is not None else delta,
+        "board": row["board"] if row is not None else board,
+        "period_id": (
+            int(row["period_id"])
+            if row is not None and row["period_id"] is not None
+            else None
+        ),
+        "player_id": int(player_id),
+        "ledger_id": int(row["id"]) if row is not None else None,
+        "created_at": row["created_at"] if row is not None else now_db,
+        "note": row["note"] if row is not None else note,
+    }
+
+
+def _promote_substitute_and_reseed(
+    conn: Connection,
+    *,
+    season_id: int,
+    candidate: dict[str, Any],
+    now_db: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Insert the substitute as active captain and reseed all 4 active by MMR."""
+    active_ids = _active_captain_ids(conn, season_id)
+    new_pid = int(candidate["player_id"])
+    if new_pid in active_ids:
+        raise _error(409, "候补已在任，无法重复递补", "state_conflict")
+    target_ids = active_ids + [new_pid]
+    if len(target_ids) > _CAPTAIN_SLOTS:
+        raise _error(409, "在任话事人超过 4 位，无法递补", "state_conflict")
+
+    mmr_map: dict[int, int] = {}
+    for pid in target_ids:
+        info = _player_basic(conn, pid)
+        mmr_map[pid] = int(info.get("mmr") or 0) if info is not None else 0
+    seed_order, seed_map, seed_lots = season_service.assign_seeds(
+        target_ids, mmr_map
+    )
+
+    # ``ux_season_captains_active_seed`` is a plain partial unique index, so
+    # park the currently active rows as withdrawn (withdrawn_at stays NULL
+    # inside this transaction) before rewriting the permutation of 1..4.
+    for pid in active_ids:
+        conn.execute(
+            text(
+                "UPDATE season_captains SET status = 'withdrawn' "
+                " WHERE season_id = :sid AND player_id = :pid AND status = 'active'"
+            ),
+            {"sid": int(season_id), "pid": int(pid)},
+        )
+    conn.execute(
+        text(
+            "INSERT INTO season_captains "
+            "  (season_id, player_id, seed_no, elected_via, status, elected_at) "
+            "VALUES (:sid, :pid, :seed_no, 'substitute', 'active', :elected_at)"
+        ),
+        {
+            "sid": int(season_id),
+            "pid": new_pid,
+            "seed_no": int(seed_map[new_pid]),
+            "elected_at": now_db,
+        },
+    )
+    for pid in active_ids:
+        restored = conn.execute(
+            text(
+                "UPDATE season_captains SET status = 'active', seed_no = :seed_no "
+                " WHERE season_id = :sid AND player_id = :pid "
+                "   AND status = 'withdrawn' AND withdrawn_at IS NULL"
+            ),
+            {
+                "sid": int(season_id),
+                "pid": int(pid),
+                "seed_no": int(seed_map[pid]),
+            },
+        )
+        if int(getattr(restored, "rowcount", 0) or 0) != 1:
+            raise _error(409, "重排话事人种子失败，请刷新后重试", "state_conflict")
+
+    promoted = {
+        "player_id": new_pid,
+        "nickname": candidate.get("nickname"),
+        "rank": candidate.get("rank"),
+        "elected_via": "substitute",
+        "seed_no": int(seed_map[new_pid]),
+        "elected_at": now_db,
+        "mmr": int(mmr_map[new_pid]),
+    }
+    seeds_info = {
+        "seed_order": [int(pid) for pid in seed_order],
+        "seed_no": {str(pid): int(seed_map[pid]) for pid in seed_order},
+        "seed_lots": {str(pid): int(lot) for pid, lot in seed_lots.items()},
+    }
+    return promoted, seeds_info
+
+
+def _latest_period_row(conn: Connection, season_id: int) -> dict[str, Any] | None:
+    row = conn.execute(
+        text(
+            "SELECT id, season_id, period_no, status FROM periods "
+            " WHERE season_id = :sid ORDER BY period_no DESC, id DESC LIMIT 1"
+        ),
+        {"sid": int(season_id)},
+    ).mappings().first()
+    return dict(row) if row is not None else None
+
+
+def _apply_idle_period_effect(
+    conn: Connection,
+    season_id: int,
+    *,
+    cleared_player_ids: set[int],
+    now_db: str,
+) -> tuple[dict[str, Any] | None, str]:
+    """Apply captain changes to the current period when it is still ``idle``.
+
+    Non-idle periods keep their current seat order (deferred to next period).
+    """
+    period = _latest_period_row(conn, season_id)
+    if period is None:
+        return None, "no_period"
+    period_id = int(period["id"])
+    if period["status"] != "idle":
+        return (
+            {
+                "id": period_id,
+                "period_no": int(period["period_no"]),
+                "status": period["status"],
+                "effect": "deferred_to_next_period",
+            },
+            "deferred_to_next_period",
+        )
+    for uid in cleared_player_ids:
+        conn.execute(
+            text(
+                "UPDATE period_captain_presence SET present = 0, updated_at = :now "
+                " WHERE period_id = :pid AND player_id = :uid"
+            ),
+            {"pid": period_id, "uid": int(uid), "now": now_db},
+        )
+    period_service.recompute_seats(conn, period_id, int(season_id), now_db)
+    return (
+        {
+            "id": period_id,
+            "period_no": int(period["period_no"]),
+            "status": "idle",
+            "effect": "applied",
+        },
+        "applied",
+    )
+
+
+def _period_snapshot_without_change(
+    conn: Connection, season: dict[str, Any], season_id: int
+) -> tuple[dict[str, Any] | None, str]:
+    period = _latest_period_row(conn, season_id)
+    if period is None:
+        return None, "no_period"
+    effect = (
+        "frozen"
+        if season.get("status") in ("ended_early", "finished")
+        else "unchanged"
+    )
+    return (
+        {
+            "id": int(period["id"]),
+            "period_no": int(period["period_no"]),
+            "status": period["status"],
+            "effect": effect,
+        },
+        effect,
+    )
+
+
+def _require_captain_change_stage(season: dict[str, Any], action_label: str) -> None:
+    status = season.get("status")
+    if status == "ended_early":
+        raise _error(409, f"赛季已提前结束，不能{action_label}", "state_conflict")
+    if status == "finished":
+        raise _error(409, f"赛季已结束，不能{action_label}", "state_conflict")
+    if status not in _CAPTAIN_STAGE_STATUSES:
+        raise _error(409, f"当前阶段不能{action_label}", "state_conflict")
+
+
+def withdraw_captain(
+    conn: Connection,
+    player_id: Any,
+    reason: Any = "",
+    *,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """``POST /api/ops/season/captains/{player_id}/withdraw`` (FR-3.10).
+
+    Same transaction: mark captain withdrawn, book 临阵脱逃 −7 on the
+    ``pokemon`` track, promote the next ranking substitute (``substitute``) and
+    reseed the 4 active captains by MMR asc + lot; no substitute left ->
+    ``ended_early`` (freezing the current period / draft state via season
+    status).  Repeated calls are idempotent.
+    """
+    now, now_db = _now_pair(now_ms)
+    season = _load_season_plain(conn, for_update=True)
+    if season is None:
+        raise _error(409, "赛季尚未初始化", "state_conflict")
+    season_id = int(season["id"])
+    status = season.get("status")
+
+    pid = _coerce_player_id(player_id)
+    if pid is None:
+        raise _error(400, "玩家 ID 不合法", "validation_error")
+    player = _player_basic(conn, pid)
+    if player is None:
+        raise _error(404, "玩家不存在", "not_found")
+    reason_text = _clean_reason(reason, label="原因")
+
+    row = _season_captain_row(conn, season_id, pid)
+    penalty_note = "话事人弃权/退出" + (
+        f"：{reason_text}" if reason_text else ""
+    )
+    if row is not None and row["status"] == "withdrawn":
+        penalty = _book_linzhentaotao_penalty(
+            conn,
+            season_id=season_id,
+            player_id=pid,
+            board="pokemon",
+            note=penalty_note,
+            now_db=now_db,
+        )
+        period_summary, effect = _period_snapshot_without_change(
+            conn, season, season_id
+        )
+        return {
+            "ok": True,
+            "season_id": season_id,
+            "season_status": status,
+            "season_status_after": status,
+            "player_id": pid,
+            "nickname": player.get("nickname"),
+            "withdrawn": True,
+            "already_withdrawn": True,
+            "withdrawn_at": row.get("withdrawn_at"),
+            "reason": reason_text,
+            "penalty": penalty,
+            "substitute": None,
+            "captains": _active_captains(conn, season_id),
+            "seeds_rescheduled": False,
+            "seed_order": None,
+            "seed_lots": {},
+            "current_period": period_summary,
+            "current_period_effect": effect,
+            "ended_early": status == "ended_early",
+            "ended_at": season.get("ended_at"),
+            "ended_reason": season.get("ended_reason"),
+            "now_ms": now,
+        }
+
+    _require_captain_change_stage(season, "登记话事人弃权/退出")
+    if row is None:
+        raise _error(409, "该玩家不是在任话事人", "state_conflict")
+
+    updated = conn.execute(
+        text(
+            "UPDATE season_captains "
+            "   SET status = 'withdrawn', withdrawn_at = :withdrawn_at "
+            " WHERE id = :rid AND status = 'active'"
+        ),
+        {"withdrawn_at": now_db, "rid": int(row["id"])},
+    )
+    if int(getattr(updated, "rowcount", 0) or 0) != 1:
+        raise _error(409, "话事人状态已变化，请刷新后重试", "state_conflict")
+
+    penalty = _book_linzhentaotao_penalty(
+        conn,
+        season_id=season_id,
+        player_id=pid,
+        board="pokemon",
+        note=penalty_note,
+        now_db=now_db,
+    )
+
+    candidate = _next_substitute(conn, season_id)
+    promoted: dict[str, Any] | None = None
+    seeds_info: dict[str, Any] | None = None
+    ended_early = False
+    ended_info: dict[str, Any] | None = None
+    if candidate is not None:
+        promoted, seeds_info = _promote_substitute_and_reseed(
+            conn, season_id=season_id, candidate=candidate, now_db=now_db
+        )
+        period_summary, effect = _apply_idle_period_effect(
+            conn, season_id, cleared_player_ids={pid}, now_db=now_db
+        )
+        season_status_after = status
+    else:
+        end_reason = "话事人弃权/退出且候补用尽，赛季提前结束" + (
+            f"：{reason_text}" if reason_text else ""
+        )
+        ended_info = season_service.end_season(
+            conn, reason=end_reason, now_ms=now
+        )
+        ended_early = True
+        season_status_after = ended_info["status"]
+        period = _latest_period_row(conn, season_id)
+        if period is None:
+            period_summary, effect = None, "no_period"
+        else:
+            period_summary, effect = (
+                {
+                    "id": int(period["id"]),
+                    "period_no": int(period["period_no"]),
+                    "status": period["status"],
+                    "effect": "frozen",
+                },
+                "frozen",
+            )
+
+    active = _active_captains(conn, season_id)
+    audit_payload: dict[str, Any] = {
+        "season_id": season_id,
+        "season_status_after": season_status_after,
+        "player_id": pid,
+        "nickname": player.get("nickname"),
+        "reason": reason_text,
+        "withdrawn_at": now_db,
+        "seed_no_before": int(row["seed_no"]),
+        "elected_via_before": row.get("elected_via"),
+        "penalty": {
+            "event_key": penalty["event_key"],
+            "title_code": penalty["title_code"],
+            "delta": penalty["delta"],
+            "board": penalty["board"],
+            "inserted": penalty["inserted"],
+            "already_exists": penalty["already_exists"],
+            "ledger_id": penalty["ledger_id"],
+        },
+        "promoted_player_id": (
+            int(promoted["player_id"]) if promoted is not None else None
+        ),
+        "promoted_rank": promoted.get("rank") if promoted is not None else None,
+        "seeds_rescheduled": seeds_info is not None,
+        "seed_order": (
+            seeds_info["seed_order"] if seeds_info is not None else None
+        ),
+        "seed_lots": seeds_info["seed_lots"] if seeds_info is not None else {},
+        "current_period": period_summary,
+        "current_period_effect": effect,
+        "ended_early": ended_early,
+        "ended_at": (
+            ended_info.get("ended_at") if ended_info is not None else None
+        ),
+        "ended_reason": (
+            ended_info.get("ended_reason") if ended_info is not None else None
+        ),
+    }
+    audit.write_audit(
+        conn,
+        "ops",
+        None,
+        "ops.captain_withdraw",
+        "player",
+        pid,
+        payload=audit_payload,
+        created_at=now_db,
+    )
+
+    return {
+        "ok": True,
+        "season_id": season_id,
+        "season_status": season_status_after,
+        "season_status_after": season_status_after,
+        "player_id": pid,
+        "nickname": player.get("nickname"),
+        "withdrawn": True,
+        "already_withdrawn": False,
+        "withdrawn_at": now_db,
+        "reason": reason_text,
+        "penalty": penalty,
+        "substitute": promoted,
+        "captains": active,
+        "seeds_rescheduled": seeds_info is not None,
+        "seed_order": seeds_info["seed_order"] if seeds_info is not None else None,
+        "seed_no": seeds_info["seed_no"] if seeds_info is not None else {},
+        "seed_lots": seeds_info["seed_lots"] if seeds_info is not None else {},
+        "current_period": period_summary,
+        "current_period_effect": effect,
+        "ended_early": ended_early,
+        "ended_at": ended_info.get("ended_at") if ended_info is not None else None,
+        "ended_reason": (
+            ended_info.get("ended_reason") if ended_info is not None else None
+        ),
+        "now_ms": now,
+    }
+
+
+def decline_captain(
+    conn: Connection,
+    player_id: Any,
+    reason: Any = "",
+    *,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """``POST /api/ops/season/captains/{player_id}/decline`` (FR-3.10).
+
+    Registers a called substitute refusing the seat: write ``captain_declines``
+    + 临阵脱逃 −7 (``board='pokemon'``), remove them from active if they had
+    already been promoted (``elected_via='substitute'``), then promote the next
+    ranking substitute; exhausted -> ``ended_early``.  Repeated calls return the
+    stored decline without side effects.
+    """
+    now, now_db = _now_pair(now_ms)
+    season = _load_season_plain(conn, for_update=True)
+    if season is None:
+        raise _error(409, "赛季尚未初始化", "state_conflict")
+    season_id = int(season["id"])
+    status = season.get("status")
+
+    pid = _coerce_player_id(player_id)
+    if pid is None:
+        raise _error(400, "玩家 ID 不合法", "validation_error")
+    player = _player_basic(conn, pid)
+    if player is None:
+        raise _error(404, "玩家不存在", "not_found")
+    reason_text = _clean_reason(reason, label="原因")
+
+    existing_decline = conn.execute(
+        text(
+            "SELECT id, reason, created_at FROM captain_declines "
+            " WHERE season_id = :sid AND player_id = :pid"
+        ),
+        {"sid": season_id, "pid": pid},
+    ).mappings().first()
+    penalty_note_base = "候补拒绝递补"
+    if existing_decline is not None:
+        stored_reason = existing_decline.get("reason") or ""
+        penalty = _book_linzhentaotao_penalty(
+            conn,
+            season_id=season_id,
+            player_id=pid,
+            board="pokemon",
+            note=penalty_note_base + (f"：{stored_reason}" if stored_reason else ""),
+            now_db=now_db,
+        )
+        period_summary, effect = _period_snapshot_without_change(
+            conn, season, season_id
+        )
+        return {
+            "ok": True,
+            "season_id": season_id,
+            "season_status": status,
+            "season_status_after": status,
+            "player_id": pid,
+            "nickname": player.get("nickname"),
+            "declined": True,
+            "already_declined": True,
+            "declined_at": existing_decline.get("created_at"),
+            "reason": stored_reason,
+            "removed_active": False,
+            "penalty": penalty,
+            "substitute": None,
+            "captains": _active_captains(conn, season_id),
+            "seeds_rescheduled": False,
+            "seed_order": None,
+            "seed_lots": {},
+            "current_period": period_summary,
+            "current_period_effect": effect,
+            "ended_early": status == "ended_early",
+            "ended_at": season.get("ended_at"),
+            "ended_reason": season.get("ended_reason"),
+            "now_ms": now,
+        }
+
+    _require_captain_change_stage(season, "登记候补拒绝递补")
+
+    row = _season_captain_row(conn, season_id, pid)
+    ranking_entries = _ranking_substitute_entries(conn, season_id)
+    is_ranking_substitute = any(
+        int(entry["player_id"]) == pid for entry in ranking_entries
+    )
+    active_ids_before = _active_captain_ids(conn, season_id)
+
+    removed_active = False
+    if row is not None:
+        if row.get("status") == "active":
+            if row.get("elected_via") != "substitute":
+                raise _error(
+                    409,
+                    "该玩家是在任正式话事人，请登记话事人弃权/退出",
+                    "state_conflict",
+                )
+            # Active substitute refusing the seat they were called to fill.
+            removed_active = True
+        else:
+            raise _error(
+                409, "该玩家已不是在任话事人或候补话事人", "state_conflict"
+            )
+    else:
+        if not is_ranking_substitute:
+            raise _error(409, "该玩家不是候补话事人", "state_conflict")
+        if player.get("status") not in ("registered", "active") or player.get(
+            "anonymized_at"
+        ) is not None:
+            raise _error(409, "该玩家不是有效候补话事人", "state_conflict")
+
+    conn.execute(
+        text(
+            "INSERT INTO captain_declines (season_id, player_id, reason, created_at) "
+            "VALUES (:sid, :pid, :reason, :created_at) "
+            "ON CONFLICT(season_id, player_id) DO NOTHING"
+        ),
+        {
+            "sid": season_id,
+            "pid": pid,
+            "reason": reason_text,
+            "created_at": now_db,
+        },
+    )
+    if removed_active:
+        updated = conn.execute(
+            text(
+                "UPDATE season_captains "
+                "   SET status = 'withdrawn', withdrawn_at = :withdrawn_at "
+                " WHERE season_id = :sid AND player_id = :pid "
+                "   AND status = 'active' AND elected_via = 'substitute'"
+            ),
+            {"sid": season_id, "pid": pid, "withdrawn_at": now_db},
+        )
+        if int(getattr(updated, "rowcount", 0) or 0) != 1:
+            raise _error(409, "话事人状态已变化，请刷新后重试", "state_conflict")
+
+    penalty = _book_linzhentaotao_penalty(
+        conn,
+        season_id=season_id,
+        player_id=pid,
+        board="pokemon",
+        note=penalty_note_base + (f"：{reason_text}" if reason_text else ""),
+        now_db=now_db,
+    )
+
+    vacancy_after = removed_active or len(active_ids_before) < _CAPTAIN_SLOTS
+    candidate = _next_substitute(conn, season_id) if vacancy_after else None
+    promoted: dict[str, Any] | None = None
+    seeds_info: dict[str, Any] | None = None
+    ended_early = False
+    ended_info: dict[str, Any] | None = None
+    season_status_after = status
+    if not vacancy_after:
+        # Proactive refusal / withdrawal by a bench substitute while all four
+        # seats are still filled: record the decline + penalty, no backfill.
+        period_summary, effect = _period_snapshot_without_change(
+            conn, season, season_id
+        )
+    elif candidate is not None:
+        promoted, seeds_info = _promote_substitute_and_reseed(
+            conn, season_id=season_id, candidate=candidate, now_db=now_db
+        )
+        period_summary, effect = _apply_idle_period_effect(
+            conn,
+            season_id,
+            cleared_player_ids={pid} if removed_active else set(),
+            now_db=now_db,
+        )
+    else:
+        end_reason = "候补拒绝递补且候补用尽，赛季提前结束" + (
+            f"：{reason_text}" if reason_text else ""
+        )
+        ended_info = season_service.end_season(
+            conn, reason=end_reason, now_ms=now
+        )
+        ended_early = True
+        season_status_after = ended_info["status"]
+        period = _latest_period_row(conn, season_id)
+        if period is None:
+            period_summary, effect = None, "no_period"
+        else:
+            period_summary, effect = (
+                {
+                    "id": int(period["id"]),
+                    "period_no": int(period["period_no"]),
+                    "status": period["status"],
+                    "effect": "frozen",
+                },
+                "frozen",
+            )
+
+    active = _active_captains(conn, season_id)
+    audit_payload: dict[str, Any] = {
+        "season_id": season_id,
+        "season_status_after": season_status_after,
+        "player_id": pid,
+        "nickname": player.get("nickname"),
+        "reason": reason_text,
+        "declined_at": now_db,
+        "removed_active": removed_active,
+        "vacancy_open": vacancy_after,
+        "penalty": {
+            "event_key": penalty["event_key"],
+            "title_code": penalty["title_code"],
+            "delta": penalty["delta"],
+            "board": penalty["board"],
+            "inserted": penalty["inserted"],
+            "already_exists": penalty["already_exists"],
+            "ledger_id": penalty["ledger_id"],
+        },
+        "promoted_player_id": (
+            int(promoted["player_id"]) if promoted is not None else None
+        ),
+        "promoted_rank": promoted.get("rank") if promoted is not None else None,
+        "seeds_rescheduled": seeds_info is not None,
+        "seed_order": (
+            seeds_info["seed_order"] if seeds_info is not None else None
+        ),
+        "seed_lots": seeds_info["seed_lots"] if seeds_info is not None else {},
+        "current_period": period_summary,
+        "current_period_effect": effect,
+        "ended_early": ended_early,
+        "ended_at": (
+            ended_info.get("ended_at") if ended_info is not None else None
+        ),
+        "ended_reason": (
+            ended_info.get("ended_reason") if ended_info is not None else None
+        ),
+    }
+    audit.write_audit(
+        conn,
+        "ops",
+        None,
+        "ops.captain_decline",
+        "player",
+        pid,
+        payload=audit_payload,
+        created_at=now_db,
+    )
+
+    return {
+        "ok": True,
+        "season_id": season_id,
+        "season_status": season_status_after,
+        "season_status_after": season_status_after,
+        "player_id": pid,
+        "nickname": player.get("nickname"),
+        "declined": True,
+        "already_declined": False,
+        "declined_at": now_db,
+        "reason": reason_text,
+        "removed_active": removed_active,
+        "vacancy_open": vacancy_after,
+        "penalty": penalty,
+        "substitute": promoted,
+        "captains": active,
+        "seeds_rescheduled": seeds_info is not None,
+        "seed_order": seeds_info["seed_order"] if seeds_info is not None else None,
+        "seed_no": seeds_info["seed_no"] if seeds_info is not None else {},
+        "seed_lots": seeds_info["seed_lots"] if seeds_info is not None else {},
+        "current_period": period_summary,
+        "current_period_effect": effect,
+        "ended_early": ended_early,
+        "ended_at": ended_info.get("ended_at") if ended_info is not None else None,
+        "ended_reason": (
+            ended_info.get("ended_reason") if ended_info is not None else None
+        ),
+        "now_ms": now,
     }
 
 

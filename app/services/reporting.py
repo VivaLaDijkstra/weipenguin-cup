@@ -410,12 +410,22 @@ def get_match_report(conn: Connection, match_id: int) -> dict[str, Any]:
         after_pool = list(before_pool) + list(target_rows)
         raw_events = [dict(row) for row in target_rows]
     else:
-        # Provisional: formal ledger + current period's unbooked match events.
-        base_rows = [
-            dict(row)
-            for row in ledger_rows
-            if row.get("period_id") is not None or _null_row_in_scope(row)
-        ]
+        # Provisional: formal ledger (earlier settled periods + current-period
+        # non-match rows such as draft titles) + current period's unbooked
+        # match events. Future-period ledger rows are never included.
+        base_rows = []
+        for row in ledger_rows:
+            row_period_id = row.get("period_id")
+            if row_period_id is None:
+                if _null_row_in_scope(row):
+                    base_rows.append(dict(row))
+                continue
+            row_period_no = row.get("period_no")
+            if row_period_no is not None and int(row_period_no) > period_no:
+                continue
+            if row_period_no is not None and int(row_period_no) == period_no and row.get("match_id") is not None:
+                continue
+            base_rows.append(dict(row))
         prov = standings.build_provisional_events(
             conn, season, period, ctx=ctx, title_defs=title_defs
         )

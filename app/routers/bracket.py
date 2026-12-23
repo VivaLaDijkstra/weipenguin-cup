@@ -18,10 +18,15 @@ router = APIRouter(tags=["bracket"])
 
 
 @router.get("/bracket")
-def get_bracket() -> dict[str, Any]:
-    """Public bracket: teams + SP, three BT pairing schemes, matches/results."""
+def get_bracket(period: str | None = None) -> dict[str, Any]:
+    """Public bracket: teams + SP, three BT pairing schemes, matches/results.
+
+    ``period`` omitted/``all`` selects the latest period; a positive integer
+    selects that ``period_no`` in the latest season (read-only archive when
+    it is not the current/latest period).
+    """
     with db.connect() as conn:
-        return bracket_service.get_bracket_payload(conn)
+        return bracket_service.get_bracket_payload(conn, period=period)
 
 
 @router.get("/grudges")

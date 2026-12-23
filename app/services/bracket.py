@@ -568,9 +568,46 @@ def _serialize_match(
     }
 
 
+def _parse_period_arg(raw: Any) -> tuple[str, int | None]:
+    """Return ``("all", None)`` or ``("period", N)``; raise 400 on bad input."""
+    if raw is None:
+        return "all", None
+    if isinstance(raw, bool):
+        raise _error(400, "period 只能是 all 或正整数", "validation_error")
+    if isinstance(raw, int):
+        if raw <= 0:
+            raise _error(400, "period 只能是 all 或正整数", "validation_error")
+        return "period", int(raw)
+    if isinstance(raw, str):
+        value = raw.strip()
+        if value.lower() == "all":
+            return "all", None
+        if value.isascii() and value.isdigit():
+            number = int(value)
+            if number > 0:
+                return "period", number
+    raise _error(400, "period 只能是 all 或正整数", "validation_error")
+
+
+def _period_summary(period: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if period is None:
+        return None
+    return {
+        "id": int(period["id"]),
+        "period_no": int(period["period_no"]),
+        "status": period.get("status"),
+        "drafted_at": period.get("drafted_at"),
+        "settled_at": period.get("settled_at"),
+    }
+
+
 def _empty_bracket_payload(
     season: dict[str, Any] | None,
     period: dict[str, Any] | None,
+    *,
+    periods: Sequence[Mapping[str, Any]] | None = None,
+    is_current: bool = False,
+    archived: bool = False,
 ) -> dict[str, Any]:
     season_summary = None
     if season is not None:
@@ -581,19 +618,13 @@ def _empty_bracket_payload(
             "periods_total": season.get("periods_total"),
             "league_url": season.get("league_url"),
         }
-    period_summary = None
-    if period is not None:
-        period_summary = {
-            "id": int(period["id"]),
-            "period_no": int(period["period_no"]),
-            "status": period.get("status"),
-            "drafted_at": period.get("drafted_at"),
-            "settled_at": period.get("settled_at"),
-        }
     return {
         "season": season_summary,
         "league_url": season.get("league_url") if season is not None else None,
-        "period": period_summary,
+        "period": _period_summary(period),
+        "periods": [_period_summary(row) for row in (periods or ())],
+        "is_current": bool(is_current),
+        "archived": bool(archived),
         "teams": [],
         "schemes": [],
         "chosen_scheme_no": None,
@@ -695,23 +726,64 @@ def _build_team_payloads(
     return teams
 
 
-def get_bracket_payload(conn: Connection) -> dict[str, Any]:
-    """Build the public ``GET /api/bracket`` payload (read-only)."""
+def get_bracket_payload(
+    conn: Connection, period: Any = None
+) -> dict[str, Any]:
+    """Build the public ``GET /api/bracket?period=all|N`` payload (read-only).
+
+    ``period`` omitted/``all`` selects the latest period of the latest season
+    (the original default behavior).  A positive integer selects that
+    ``period_no`` within the latest season; invalid input raises 400
+    ``validation_error`` and an unknown period raises 404 ``not_found``.
+    Non-current periods are marked ``archived`` (read-only history).
+    """
+    scope_kind, scope_period_no = _parse_period_arg(period)
     season = players.latest_season(conn)
     if season is None:
+        if scope_kind == "period":
+            raise _error(404, "期次不存在", "not_found")
         return _empty_bracket_payload(None, None)
-    period_row = conn.execute(
-        text(
-            f"SELECT {_PERIOD_COLUMNS} FROM periods "
-            " WHERE season_id = :sid ORDER BY period_no DESC, id DESC LIMIT 1"
-        ),
-        {"sid": int(season["id"])},
-    ).mappings().first()
-    period = dict(period_row) if period_row is not None else None
-    if period is None or period.get("status") not in ("drafted", "settled"):
-        return _empty_bracket_payload(season, period)
 
-    period_id = int(period["id"])
+    period_rows = [
+        dict(row)
+        for row in conn.execute(
+            text(
+                f"SELECT {_PERIOD_COLUMNS} FROM periods "
+                " WHERE season_id = :sid ORDER BY period_no, id"
+            ),
+            {"sid": int(season["id"])},
+        ).mappings().all()
+    ]
+    latest_period = period_rows[-1] if period_rows else None
+    if scope_kind == "period":
+        target_period = next(
+            (
+                row
+                for row in period_rows
+                if int(row["period_no"]) == int(scope_period_no)
+            ),
+            None,
+        )
+        if target_period is None:
+            raise _error(404, "期次不存在", "not_found")
+    else:
+        target_period = latest_period
+    is_current = (
+        target_period is not None
+        and latest_period is not None
+        and int(target_period["id"]) == int(latest_period["id"])
+    )
+    archived = target_period is not None and not is_current
+    if target_period is None or target_period.get("status") not in ("drafted", "settled"):
+        return _empty_bracket_payload(
+            season,
+            target_period,
+            periods=period_rows,
+            is_current=is_current,
+            archived=archived,
+        )
+
+    period_id = int(target_period["id"])
     teams = _build_team_payloads(conn, period_id)
     briefs = _team_briefs(conn, period_id)
 
@@ -763,7 +835,13 @@ def get_bracket_payload(conn: Connection) -> dict[str, Any]:
         ),
         None,
     )
-    payload = _empty_bracket_payload(season, period)
+    payload = _empty_bracket_payload(
+        season,
+        target_period,
+        periods=period_rows,
+        is_current=is_current,
+        archived=archived,
+    )
     payload.update(
         {
             "teams": teams,

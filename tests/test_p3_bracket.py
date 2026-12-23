@@ -796,6 +796,9 @@ def test_get_bracket_empty_states(app_client, fixed_clock, db_path):
         "season": None,
         "league_url": None,
         "period": None,
+        "periods": [],
+        "is_current": False,
+        "archived": False,
         "teams": [],
         "schemes": [],
         "chosen_scheme_no": None,
@@ -811,6 +814,9 @@ def test_get_bracket_empty_states(app_client, fixed_clock, db_path):
     assert body["season"]["id"] == season_id
     assert body["league_url"] == "https://x.example.invalid/l"
     assert body["period"] is None
+    assert body["periods"] == []
+    assert body["is_current"] is False
+    assert body["archived"] is False
     assert body["teams"] == [] and body["schemes"] == [] and body["matches"] == []
 
     # Period present but drafting not complete -> stable empty state.

@@ -14,7 +14,7 @@ export const ROUTES = {
   "/vote": { title: "投票选话事人", page: "vote" },
   "/period": { title: "本期出勤", page: "period" },
   "/draft": { title: "选人页", page: "draft" },
-  "/bracket": { title: "分组与对阵" },
+  "/bracket": { title: "分组与对阵", page: "bracket" },
   "/standings": { title: "排行榜" },
   "/report": { title: "单局战报", prefix: true },
   "/grudges": { title: "恩怨板" },
@@ -30,6 +30,7 @@ export const NAV_ITEMS = [
   ["/vote", "投票"],
   ["/period", "本期"],
   ["/draft", "选人"],
+  ["/bracket", "对阵"],
   ["/me", "我的"],
 ];
 

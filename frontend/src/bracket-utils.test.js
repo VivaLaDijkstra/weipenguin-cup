@@ -1,0 +1,497 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  BRACKET_POLL_MS,
+  bracketFingerprint,
+  bracketLeagueUrl,
+  effectiveChosenSchemeNo,
+  emptyStateInfo,
+  expectedInfo,
+  formatPairingPair,
+  formatPairingPairs,
+  hasBracketContent,
+  isBracketTerminal,
+  isRandomLot,
+  isSchemeChosen,
+  matchDetailLines,
+  matchScoreText,
+  matchSideLabel,
+  matchStatusClass,
+  matchStatusInfo,
+  matchStatusLabel,
+  matchTitle,
+  memberName,
+  memberRoleLabel,
+  nextMatchText,
+  orderedMatches,
+  randomLotLines,
+  seedTeamLabel,
+  sortMatches,
+  sortSchemes,
+  sortTeams,
+  teamCaptainName,
+  teamSpInfo,
+  winnerSide,
+  winnerTeamLabel,
+} from "./bracket-utils.js";
+
+function makeTeam(seed, teamId, captainId, captainName, { teamSp = 100, memberSps = [20, 25, 25, 20], withSp = true } = {}) {
+  return {
+    team_id: teamId,
+    seed_no: seed,
+    captain: { player_id: captainId, nickname: captainName, sp: 10, positions: [1, 2] },
+    team_sp: withSp ? teamSp : null,
+    members: [
+      {
+        player_id: captainId,
+        nickname: captainName,
+        role: "captain",
+        is_captain: true,
+        sp: 10,
+        positions: [1, 2],
+      },
+      ...memberSps.map((sp, idx) => ({
+        player_id: 100 + seed * 10 + idx,
+        nickname: `${seed} 号宝可梦 ${idx + 1}`,
+        role: "pokemon",
+        is_captain: false,
+        sp,
+        positions: [3, 4],
+      })),
+    ],
+  };
+}
+
+function makeMatch(overrides = {}) {
+  return {
+    id: 1,
+    period_id: 5,
+    stage: "semi",
+    slot: 1,
+    team_a: 11,
+    team_b: 12,
+    team_a_info: { team_id: 11, seed_no: 1, captain: { player_id: 21, nickname: "话事人甲" }, team_sp: 100 },
+    team_b_info: { team_id: 12, seed_no: 2, captain: { player_id: 22, nickname: "话事人乙" }, team_sp: 100 },
+    status: "pending",
+    winner_team: null,
+    score_a: null,
+    score_b: null,
+    dota_match_id: null,
+    note: null,
+    recorded_by: null,
+    recorded_at: null,
+    played_at: null,
+    ...overrides,
+  };
+}
+
+test("BRACKET_POLL_MS 为 5 秒", () => {
+  assert.equal(BRACKET_POLL_MS, 5000);
+});
+
+test("sortTeams 按 seed_no 升序且不改原数组", () => {
+  const input = [
+    { team_id: 13, seed_no: 3 },
+    { team_id: 11, seed_no: 1 },
+    { team_id: 14, seed_no: 4 },
+    { team_id: 12, seed_no: 2 },
+  ];
+  const sorted = sortTeams(input);
+  assert.deepEqual(sorted.map((t) => t.seed_no), [1, 2, 3, 4]);
+  assert.deepEqual(sorted.map((t) => t.team_id), [11, 12, 13, 14]);
+  assert.equal(input[0].seed_no, 3);
+  assert.deepEqual(sortTeams(null), []);
+});
+
+test("sortSchemes 按 scheme_no 升序，sortMatches 按 semi slot1→slot2→final", () => {
+  assert.deepEqual(
+    sortSchemes([{ scheme_no: 3 }, { scheme_no: 1 }, { scheme_no: 2 }]).map((s) => s.scheme_no),
+    [1, 2, 3],
+  );
+  const sorted = sortMatches([
+    makeMatch({ id: 3, stage: "final", slot: 1 }),
+    makeMatch({ id: 2, stage: "semi", slot: 2 }),
+    makeMatch({ id: 1, stage: "semi", slot: 1 }),
+  ]);
+  assert.deepEqual(sorted.map((m) => m.id), [1, 2, 3]);
+  assert.deepEqual(sorted.map((m) => matchTitle(m)), ["半决赛 A", "半决赛 B", "决赛"]);
+});
+
+test("orderedMatches 合并独立的 final 字段并去重", () => {
+  const finalMatch = makeMatch({ id: 3, stage: "final", slot: 1, team_a: null, team_b: null, team_a_info: null, team_b_info: null });
+  const semis = [makeMatch({ id: 2, stage: "semi", slot: 2 }), makeMatch({ id: 1, stage: "semi", slot: 1 })];
+  const merged = orderedMatches({ matches: semis, final: finalMatch });
+  assert.deepEqual(merged.map((m) => m.id), [1, 2, 3]);
+  const deduped = orderedMatches({ matches: [...semis, finalMatch], final: finalMatch });
+  assert.deepEqual(deduped.map((m) => m.id), [1, 2, 3]);
+  assert.deepEqual(orderedMatches(null), []);
+});
+
+test("memberName / memberRoleLabel / teamCaptainName", () => {
+  assert.equal(memberName({ nickname: "小明", player_id: 1 }), "小明");
+  assert.equal(memberName({ nickname: "", player_id: 7 }), "玩家 #7");
+  assert.equal(memberName(null), "未知玩家");
+  assert.equal(memberRoleLabel({ role: "captain", is_captain: true }), "话事人");
+  assert.equal(memberRoleLabel({ role: "pokemon", is_captain: false }), "宝可梦");
+  assert.equal(memberRoleLabel({ role: "pokemon", is_captain: true }), "话事人");
+  assert.equal(memberRoleLabel(null), "");
+  assert.equal(teamCaptainName({ captain: { player_id: 21, nickname: "甲" } }), "甲");
+  assert.equal(teamCaptainName({ captain: { player_id: 21, nickname: "" } }), "玩家 #21");
+  assert.equal(teamCaptainName(null), "");
+});
+
+test("teamSpInfo：总 SP 以服务端为准，明细一致时标注一致", () => {
+  const team = makeTeam(1, 11, 21, "话事人甲", { teamSp: 100, memberSps: [20, 25, 25, 20] });
+  const ok = teamSpInfo(team);
+  assert.equal(ok.total, 100);
+  assert.equal(ok.memberSum, 100);
+  assert.equal(ok.allKnown, true);
+  assert.equal(ok.consistent, true);
+  assert.equal(ok.pending, false);
+
+  // 不一致：服务端总 SP 不被硬算覆盖
+  const mismatch = teamSpInfo({ ...team, team_sp: 90 });
+  assert.equal(mismatch.total, 90);
+  assert.equal(mismatch.memberSum, 100);
+  assert.equal(mismatch.allKnown, true);
+  assert.equal(mismatch.consistent, false);
+
+  // 选人未完成（team_sp 为 null）
+  const pending = teamSpInfo({ ...team, team_sp: null });
+  assert.equal(pending.total, null);
+  assert.equal(pending.pending, true);
+  assert.equal(pending.consistent, false);
+
+  // 成员 SP 缺失：不给出合计
+  const partial = makeTeam(2, 12, 22, "话事人乙");
+  partial.members[1].sp = null;
+  const partialInfo = teamSpInfo(partial);
+  assert.equal(partialInfo.allKnown, false);
+  assert.equal(partialInfo.memberSum, null);
+  assert.equal(partialInfo.knownMembers, 4);
+  assert.equal(partialInfo.memberCount, 5);
+  assert.equal(partialInfo.consistent, false);
+});
+
+test("seedTeamLabel / formatPairingPairs 把 seed 格式化为队名", () => {
+  const teams = [
+    makeTeam(1, 11, 21, "话事人甲"),
+    makeTeam(2, 12, 22, "话事人乙"),
+    makeTeam(3, 13, 23, "话事人丙"),
+    makeTeam(4, 14, 24, "话事人丁"),
+  ];
+  assert.equal(seedTeamLabel(1), "1 号种子队");
+  assert.equal(seedTeamLabel(1, teams), "1 号种子队（话事人甲）");
+  assert.equal(seedTeamLabel(null), "待定");
+  assert.equal(formatPairingPair([1, 2], teams), "1 号种子队（话事人甲） vs 2 号种子队（话事人乙）");
+  assert.equal(
+    formatPairingPairs([[1, 2], [3, 4]], teams),
+    "1 号种子队（话事人甲） vs 2 号种子队（话事人乙） · 3 号种子队（话事人丙） vs 4 号种子队（话事人丁）",
+  );
+  assert.equal(
+    formatPairingPairs([[1, 2], [3, 4]]),
+    "1 号种子队 vs 2 号种子队 · 3 号种子队 vs 4 号种子队",
+  );
+  assert.equal(formatPairingPairs([[1, null], [], null]), "1 号种子队 vs 待定");
+  assert.equal(formatPairingPairs([[1]]), "");
+  assert.equal(formatPairingPairs(null), "");
+});
+
+test("expectedInfo 保留精确分数并附小数近似", () => {
+  assert.deepEqual(expectedInfo("2/9"), { exact: "2/9", approx: "≈0.222" });
+  assert.deepEqual(expectedInfo("1/1"), { exact: "1/1", approx: "≈1" });
+  assert.deepEqual(expectedInfo("1/4"), { exact: "1/4", approx: "≈0.25" });
+  assert.deepEqual(expectedInfo("0/1"), { exact: "0/1", approx: "≈0" });
+  assert.deepEqual(expectedInfo("1/3"), { exact: "1/3", approx: "≈0.333" });
+  assert.deepEqual(expectedInfo("3/2"), { exact: "3/2", approx: "≈1.5" });
+  assert.deepEqual(expectedInfo(null), { exact: "—", approx: "" });
+  assert.deepEqual(expectedInfo("custom"), { exact: "custom", approx: "" });
+});
+
+test("effectiveChosenSchemeNo / isSchemeChosen 与 chosen_scheme_no 一致", () => {
+  const data = {
+    chosen_scheme_no: 2,
+    schemes: [
+      { scheme_no: 1, chosen: false },
+      { scheme_no: 2, chosen: true },
+      { scheme_no: 3, chosen: false },
+    ],
+  };
+  const chosenNo = effectiveChosenSchemeNo(data);
+  assert.equal(chosenNo, 2);
+  assert.deepEqual(
+    data.schemes.map((s) => isSchemeChosen(s, chosenNo)),
+    [false, true, false],
+  );
+  // chosen_scheme_no 优先：即便 chosen 标记错位也只高亮编号对应项
+  assert.equal(isSchemeChosen({ scheme_no: 1, chosen: true }, 2), false);
+  assert.equal(isSchemeChosen({ scheme_no: 2, chosen: false }, 2), true);
+  // 缺编号时回退到 chosen 标记
+  assert.equal(effectiveChosenSchemeNo({ chosen_scheme_no: null, schemes: [{ scheme_no: 3, chosen: true }] }), 3);
+  assert.equal(effectiveChosenSchemeNo({ chosen_scheme_no: null, schemes: [] }), null);
+  assert.equal(isSchemeChosen({ scheme_no: 3, chosen: true }, null), true);
+});
+
+test("isRandomLot / randomLotLines：完全并列抽签记录可复核", () => {
+  assert.equal(isRandomLot(null), false);
+  assert.equal(isRandomLot(undefined), false);
+  assert.equal(isRandomLot(""), false);
+  assert.equal(isRandomLot({}), false);
+  assert.equal(isRandomLot([]), false);
+  assert.equal(isRandomLot({ method: "lot" }), true);
+  assert.equal(isRandomLot("seed=42"), true);
+
+  const lot = {
+    method: "lot",
+    rule: "min_lot",
+    tied_schemes: [1, 2, 3],
+    lots: { "3": 12, "1": 30, "2": 7 },
+    chosen_scheme_no: 2,
+  };
+  assert.deepEqual(randomLotLines(lot), [
+    "抽签方式：随机抽签",
+    "抽签规则：取抽签值最小者（同值取方案编号较小者）",
+    "并列候选方案：方案 1、方案 2、方案 3",
+    "各方抽签值：方案 1 → 30、方案 2 → 7、方案 3 → 12",
+    "抽签选中：方案 2",
+  ]);
+  assert.deepEqual(randomLotLines(JSON.stringify(lot)), randomLotLines(lot));
+  assert.deepEqual(randomLotLines("seed=42"), ["抽签记录：seed=42"]);
+  assert.deepEqual(randomLotLines(null), []);
+  assert.deepEqual(randomLotLines({}), []);
+});
+
+test("matchStatusLabel / matchStatusClass / matchStatusInfo 四态文案与样式", () => {
+  assert.equal(matchStatusLabel("pending"), "待进行");
+  assert.equal(matchStatusLabel("done"), "已完成");
+  assert.equal(matchStatusLabel("forfeit"), "判负");
+  assert.equal(matchStatusLabel("void"), "重赛占位（不计分）");
+  assert.equal(matchStatusLabel("weird"), "weird");
+  assert.equal(matchStatusLabel(null), "未知状态");
+
+  assert.ok(matchStatusClass("pending").includes("badge-muted"));
+  assert.ok(matchStatusClass("pending").includes("match-status-pending"));
+  assert.ok(matchStatusClass("done").includes("badge-mine"));
+  assert.ok(matchStatusClass("done").includes("match-status-done"));
+  assert.ok(matchStatusClass("forfeit").includes("badge-warn"));
+  assert.ok(matchStatusClass("forfeit").includes("match-status-forfeit"));
+  assert.ok(matchStatusClass("void").includes("match-status-void"));
+
+  assert.deepEqual(matchStatusInfo("void"), {
+    kind: "void",
+    label: "重赛占位（不计分）",
+    className: "badge match-status-void",
+  });
+  assert.equal(matchStatusInfo(null).kind, "unknown");
+});
+
+test("matchTitle：半决赛 A/B 与决赛", () => {
+  assert.equal(matchTitle(makeMatch({ stage: "semi", slot: 1 })), "半决赛 A");
+  assert.equal(matchTitle(makeMatch({ stage: "semi", slot: 2 })), "半决赛 B");
+  assert.equal(matchTitle(makeMatch({ stage: "semi", slot: 3 })), "半决赛 3");
+  assert.equal(matchTitle(makeMatch({ stage: "final", slot: 1 })), "决赛");
+  assert.equal(matchTitle(null), "未知场次");
+});
+
+test("matchSideLabel：已回填队伍 / 待半决赛结果 / 队 #id 兜底", () => {
+  const semi = makeMatch();
+  assert.equal(matchSideLabel(semi, "a"), "1 号种子队（话事人甲）");
+  assert.equal(matchSideLabel(semi, "b"), "2 号种子队（话事人乙）");
+
+  const semiPending = makeMatch({ team_a: null, team_a_info: null });
+  assert.equal(matchSideLabel(semiPending, "a"), "待定");
+
+  const finalPending = makeMatch({
+    stage: "final",
+    slot: 1,
+    team_a: null,
+    team_b: null,
+    team_a_info: null,
+    team_b_info: null,
+  });
+  assert.equal(matchSideLabel(finalPending, "a"), "待半决赛结果");
+  assert.equal(matchSideLabel(finalPending, "b"), "待半决赛结果");
+
+  const finalBackfilled = makeMatch({
+    stage: "final",
+    slot: 1,
+    team_a_info: { team_id: 13, seed_no: 3, captain: { player_id: 23, nickname: "话事人丙" } },
+    team_b: null,
+    team_b_info: null,
+  });
+  assert.equal(matchSideLabel(finalBackfilled, "a"), "3 号种子队（话事人丙）");
+  assert.equal(matchSideLabel(finalBackfilled, "b"), "待半决赛结果");
+
+  const idOnly = makeMatch({ team_a: 99, team_a_info: null });
+  assert.equal(matchSideLabel(idOnly, "a"), "队 #99");
+  assert.equal(matchSideLabel(null, "a"), "待定");
+});
+
+test("winnerSide / winnerTeamLabel 解析 winner_team 对应队", () => {
+  const match = makeMatch({ status: "done", winner_team: 11, score_a: 2, score_b: 1 });
+  assert.equal(winnerSide(match), "a");
+  assert.equal(winnerTeamLabel(match), "1 号种子队（话事人甲）");
+
+  const matchB = makeMatch({ status: "forfeit", winner_team: 12 });
+  assert.equal(winnerSide(matchB), "b");
+  assert.equal(winnerTeamLabel(matchB), "2 号种子队（话事人乙）");
+
+  assert.equal(winnerSide(makeMatch({ winner_team: null })), null);
+  assert.equal(winnerTeamLabel(makeMatch({ winner_team: null })), "");
+
+  // 无 info 时从 teams 列表解析
+  const noInfo = makeMatch({ team_a: 11, team_a_info: null, winner_team: 11 });
+  assert.equal(winnerSide(noInfo), "a");
+  assert.equal(winnerTeamLabel(noInfo, [makeTeam(1, 11, 21, "话事人甲")]), "1 号种子队（话事人甲）");
+  assert.equal(winnerTeamLabel(noInfo, []), "队 #11");
+
+  // winner_team 不在双方 id 中时仍按 id 兜底
+  const odd = makeMatch({ winner_team: 77 });
+  assert.equal(winnerSide(odd), null);
+  assert.equal(winnerTeamLabel(odd), "队 #77");
+});
+
+test("matchScoreText 与 matchDetailLines", () => {
+  assert.equal(matchScoreText(makeMatch({ score_a: 2, score_b: 1 })), "2 : 1");
+  assert.equal(matchScoreText(makeMatch({ score_a: 0, score_b: 0 })), "0 : 0");
+  assert.equal(matchScoreText(makeMatch({ score_a: 2, score_b: null })), "2 : —");
+  assert.equal(matchScoreText(makeMatch({ score_a: null, score_b: null })), "");
+  assert.equal(matchScoreText(null), "");
+
+  const done = makeMatch({
+    status: "done",
+    score_a: 2,
+    score_b: 1,
+    dota_match_id: "778899",
+    note: "半决赛 A",
+    played_at: "2026-12-18T13:50:00.000000+00:00",
+    recorded_at: "2026-12-18T14:00:00+00:00",
+  });
+  assert.deepEqual(matchDetailLines(done), [
+    "Dota 比赛 ID：778899",
+    "备注：半决赛 A",
+    "比赛时间：2026年12月18日 21:50",
+    "录入时间：2026年12月18日 22:00",
+  ]);
+
+  const forfeit = matchDetailLines(makeMatch({ status: "forfeit", note: "弃权" }));
+  assert.ok(forfeit.some((line) => line.includes("判负")));
+  const voidLines = matchDetailLines(makeMatch({ status: "void" }));
+  assert.ok(voidLines.some((line) => line.includes("重赛占位（不计分）")));
+  assert.deepEqual(matchDetailLines(makeMatch({ status: "pending" })), []);
+  assert.deepEqual(matchDetailLines(null), []);
+});
+
+test("nextMatchText 展示下一场已确定对阵", () => {
+  const semi = makeMatch({ stage: "semi", slot: 1 });
+  assert.equal(
+    nextMatchText(semi),
+    "半决赛 A：1 号种子队（话事人甲） vs 2 号种子队（话事人乙）",
+  );
+  const finalMatch = makeMatch({
+    stage: "final",
+    slot: 1,
+    team_a: 13,
+    team_b: 14,
+    team_a_info: { team_id: 13, seed_no: 3, captain: { player_id: 23, nickname: "话事人丙" } },
+    team_b_info: { team_id: 14, seed_no: 4, captain: { player_id: 24, nickname: "话事人丁" } },
+  });
+  assert.equal(
+    nextMatchText(finalMatch),
+    "决赛：3 号种子队（话事人丙） vs 4 号种子队（话事人丁）",
+  );
+  assert.equal(nextMatchText(null), "");
+});
+
+test("bracketLeagueUrl 仅接受 http/https 链接", () => {
+  assert.equal(bracketLeagueUrl({ league_url: "https://league.example.invalid/s1" }), "https://league.example.invalid/s1");
+  assert.equal(bracketLeagueUrl({ league_url: "http://league.example.invalid/s1" }), "http://league.example.invalid/s1");
+  assert.equal(bracketLeagueUrl({ league_url: "javascript:alert(1)" }), "");
+  assert.equal(bracketLeagueUrl({ league_url: "data:text/html,hi" }), "");
+  assert.equal(bracketLeagueUrl({ league_url: "" }), "");
+  assert.equal(
+    bracketLeagueUrl({ league_url: null, season: { league_url: "https://season.example.invalid/x" } }),
+    "https://season.example.invalid/x",
+  );
+  assert.equal(bracketLeagueUrl(null), "");
+});
+
+test("bracketFingerprint 忽略服务端时钟，数据变化时变化", () => {
+  const base = { season: { status: "ongoing" }, teams: [], matches: [] };
+  assert.equal(
+    bracketFingerprint({ ...base, server_now_ms: 1000 }),
+    bracketFingerprint({ ...base, server_now_ms: 2000 }),
+  );
+  assert.notEqual(
+    bracketFingerprint(base),
+    bracketFingerprint({ ...base, chosen_scheme_no: 2 }),
+  );
+  assert.equal(bracketFingerprint(null), "");
+});
+
+test("isBracketTerminal：赛季结束或本期结算后停止轮询", () => {
+  assert.equal(isBracketTerminal({ season: { status: "ended_early" }, period: null }), true);
+  assert.equal(isBracketTerminal({ season: { status: "finished" }, period: null }), true);
+  assert.equal(isBracketTerminal({ season: { status: "ongoing" }, period: { status: "settled" } }), true);
+  assert.equal(isBracketTerminal({ season: { status: "ongoing" }, period: { status: "drafted" } }), false);
+  assert.equal(isBracketTerminal({ season: null, period: null }), false);
+  assert.equal(isBracketTerminal(null), false);
+});
+
+test("hasBracketContent / emptyStateInfo 空态说明与入口链接", () => {
+  const emptyPayload = {
+    season: null,
+    league_url: null,
+    period: null,
+    teams: [],
+    schemes: [],
+    chosen_scheme_no: null,
+    matches: [],
+    final: null,
+    next_match: null,
+  };
+  assert.equal(hasBracketContent(emptyPayload), false);
+  assert.equal(hasBracketContent({ teams: [{ seed_no: 1 }] }), true);
+  assert.equal(hasBracketContent({ final: { id: 3 } }), true);
+
+  const noSeason = emptyStateInfo(emptyPayload);
+  assert.equal(noSeason.empty, true);
+  assert.ok(noSeason.text.includes("选人完成后自动生成对阵"));
+  assert.ok(noSeason.links.includes("/period"));
+  assert.ok(noSeason.links.includes("/draft"));
+
+  const noPeriod = emptyStateInfo({
+    ...emptyPayload,
+    season: { id: 1, name: "S1", status: "ongoing" },
+  });
+  assert.equal(noPeriod.empty, true);
+  assert.ok(noPeriod.text.includes("自动生成对阵"));
+  assert.deepEqual(noPeriod.links, ["/period", "/draft"]);
+
+  const drafting = emptyStateInfo({
+    ...emptyPayload,
+    season: { id: 1, name: "S1", status: "ongoing" },
+    period: { id: 2, period_no: 1, status: "drafting" },
+  });
+  assert.equal(drafting.empty, true);
+  assert.equal(drafting.title, "选人完成后自动生成对阵");
+  assert.ok(drafting.text.includes("选人中"));
+  assert.ok(drafting.text.includes("选人完成后自动生成对阵"));
+
+  const draftedNoPairings = emptyStateInfo({
+    ...emptyPayload,
+    season: { id: 1, name: "S1", status: "ongoing" },
+    period: { id: 2, period_no: 1, status: "drafted" },
+  });
+  assert.equal(draftedNoPairings.empty, true);
+  assert.ok(draftedNoPairings.text.includes("自动生成"));
+
+  const withContent = emptyStateInfo({
+    ...emptyPayload,
+    season: { id: 1, name: "S1", status: "ongoing" },
+    period: { id: 2, period_no: 1, status: "drafted" },
+    teams: [{ seed_no: 1 }],
+  });
+  assert.deepEqual(withContent, { empty: false, title: "", text: "", links: [] });
+});

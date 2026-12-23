@@ -8,6 +8,7 @@ import { renderScoreboard } from "./scoreboard.js";
 import { renderVote } from "./vote.js";
 import { renderPeriod } from "./period.js";
 import { renderDraft } from "./draft.js";
+import { renderBracket } from "./bracket.js";
 
 export const PAGES = {
   home: renderHome,
@@ -18,4 +19,5 @@ export const PAGES = {
   vote: renderVote,
   period: renderPeriod,
   draft: renderDraft,
+  bracket: renderBracket,
 };

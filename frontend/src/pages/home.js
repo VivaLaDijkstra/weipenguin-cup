@@ -12,8 +12,8 @@ import {
 } from "../format.js";
 import { periodStatusLabel } from "../period-utils.js";
 
-// 待办里只展示已上线的玩家侧页面入口，避免指向尚未完成的模块（P3+）。
-const LIVE_TODO_HREFS = new Set(["/signup", "/login", "/me", "/scoreboard", "/vote", "/period", "/draft"]);
+// 待办里只展示已上线的玩家侧页面入口，避免指向尚未完成的模块（P4+）。
+const LIVE_TODO_HREFS = new Set(["/signup", "/login", "/me", "/scoreboard", "/vote", "/period", "/draft", "/bracket"]);
 
 export async function renderHome(view, ctx) {
   view.replaceChildren(loadingView("加载赛事大厅…"));
@@ -231,6 +231,28 @@ export async function renderHome(view, ctx) {
         { class: "quick-link", href: "/draft" },
         el("strong", null, "选人页"),
         el("span", null, draftSub),
+      ),
+    );
+
+    // 对阵页入口（未生成对阵也可进入查看空态）
+    let bracketSub;
+    if (period && period.status === "settled") {
+      bracketSub = "本期已结算 · 查看分组、三套方案与赛果";
+    } else if (period && period.status === "drafted") {
+      bracketSub = "选人完成 · 查看三套配对方案与半决赛/决赛";
+    } else if (period && period.status === "drafting") {
+      bracketSub = "选人中 · 选人完成后自动生成对阵";
+    } else if (status === "ended_early" || status === "finished") {
+      bracketSub = "赛季已结束 · 查看空态";
+    } else {
+      bracketSub = "选人完成后自动生成对阵 · 可先查看空态";
+    }
+    quickGrid.append(
+      el(
+        "a",
+        { class: "quick-link", href: "/bracket" },
+        el("strong", null, "分组与对阵"),
+        el("span", null, bracketSub),
       ),
     );
 

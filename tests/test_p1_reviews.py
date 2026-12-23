@@ -1076,6 +1076,17 @@ def test_report_statement_once_and_privacy(app_client, fixed_clock):
     assert "PNG-MARKER" not in mine.text
     assert "statement_note" not in mine.json()["items"][0]
 
+    # The scoreboard's my_reports view must match /mine (no statement text).
+    board = app_client.get("/api/scoreboard", cookies=_auth(roster["me_token"]))
+    assert board.status_code == 200
+    assert "这是我的主号说明" not in board.text
+    assert "statement_note" not in board.text
+    board_item = next(
+        item for item in board.json()["my_reports"] if item["report_id"] == report_id
+    )
+    assert "statement_note" not in board_item
+    assert "stated_at" not in board_item
+
 
 def test_report_statement_guards_and_validation(app_client, fixed_clock):
     roster = _seed_roster()
@@ -1167,3 +1178,83 @@ def test_review_write_endpoints_renew_session_when_ttl_under_3_days(app_client, 
         )
         == near_expiry
     )
+
+
+def test_new_feedback_cutoff_after_lock_extension_keeps_existing_flows(
+    app_client, fixed_clock, monkeypatch
+):
+    roster = _seed_roster()
+    # Close was >24h ago; score_lock_at was extended by ops, so the public
+    # window is still open but new submissions must be rejected.
+    closed_at = "2025-12-30T00:00:00.000000+00:00"
+    extended_lock = "2026-01-01T00:30:00.000000+00:00"  # fixed now = 2026-01-01T00:00:00Z
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "UPDATE seasons SET registration_closed_at = :closed, "
+                "       score_lock_at = :lock WHERE id = :sid"
+            ),
+            {"closed": closed_at, "lock": extended_lock, "sid": roster["season_id"]},
+        )
+
+    monkeypatch.setattr(
+        "app.services.vision.extract_score",
+        lambda *_a, **_k: {"nickname": "目标玩家", "mmr": 5000, "confidence": 0.9},
+    )
+    dispute = _submit_dispute(app_client, roster["me_token"], roster["target"])
+    assert dispute.status_code == 409
+    assert dispute.json()["code"] == "state_conflict"
+    assert "只处理已提交" in dispute.json()["detail"]
+
+    report = _submit_report(app_client, roster["me_token"], roster["target"], note="新举报")
+    assert report.status_code == 409
+    assert report.json()["code"] == "state_conflict"
+    assert "只处理已提交" in report.json()["detail"]
+
+    board = app_client.get("/api/scoreboard").json()
+    assert board["score_public"] is True
+    assert board["new_feedback_open"] is False
+
+    # Existing rows can still be appealed/answered until the extended lock.
+    with db.write_connect() as conn:
+        dispute_id = int(
+            conn.execute(
+                text(
+                    "INSERT INTO score_disputes "
+                    "  (season_id, target_player_id, submitted_by, image_mime, image_bytes, "
+                    "   status, created_at) "
+                    "VALUES (:sid, :target, :by, 'image/png', :img, 'pending_confirm', :now) "
+                    "RETURNING id"
+                ),
+                {
+                    "sid": roster["season_id"],
+                    "target": roster["target"],
+                    "by": roster["me"],
+                    "img": PNG,
+                    "now": clock.db_now(),
+                },
+            ).scalar_one()
+        )
+        report_id = int(
+            conn.execute(
+                text(
+                    "INSERT INTO player_reports "
+                    "  (season_id, target_player_id, submitted_by, kind, note, status, created_at) "
+                    "VALUES (:sid, :target, :by, 'smurf', '旧举报', 'pending_manual', :now) "
+                    "RETURNING id"
+                ),
+                {
+                    "sid": roster["season_id"],
+                    "target": roster["target"],
+                    "by": roster["me"],
+                    "now": clock.db_now(),
+                },
+            ).scalar_one()
+        )
+
+    appeal = _appeal(app_client, roster["target_token"], dispute_id, note="申诉")
+    assert appeal.status_code == 200
+    assert appeal.json()["status"] == "appealed"
+    statement = _statement(app_client, roster["target_token"], report_id, note="说明")
+    assert statement.status_code == 200
+    assert statement.json()["status"] == "pending_manual"

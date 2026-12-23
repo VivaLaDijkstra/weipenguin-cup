@@ -66,21 +66,25 @@ Response shapes
       "score_lock_remaining_ms": int,
       "players": [{"player_id", "nickname", "mmr", "sp", "positions": [int],
                    "intro"}],              # [] until score_public
+      "new_feedback_open": bool,            # 新建异议/举报仍开放（截止 = min(报名截止+24h, score_lock_at)）
       "my_reports": [{"report_id", "target_player_id", "target_nickname",
                       "kind", "note", "status", "created_at", "resolved_at",
                       "resolution_action", "resolution_reason",
-                      "has_image", "statement_note", "stated_at"}],
+                      "has_image"}],        # 不含被举报者说明正文/附言
       "report_against_me": [
-         {"pending": true, "report_id": int}            # pending_manual
-         | {"pending": false, "report_id", "status", "kind", "created_at",
-            "resolution_action", "resolution_reason", "resolved_at",
-            "stated"}                                    # resolved
+         {"pending", "report_id", "status", "kind", "note", "created_at",
+          "resolution_action", "resolution_reason", "resolved_at", "stated"}
+      ],
+      "score_disputes_against_me": [
+         {"dispute_id", "status", "note", "created_at", "appealed",
+          "can_appeal", "resolved_at", "resolution_reason"}
       ]
     }
 
-``report_against_me`` never exposes ``submitted_by``; ``my_reports`` /
-``report_against_me`` are empty when the viewer is not a logged-in eligible
-registrant or before publication (signup).  Image bytes never leave the DB.
+``report_against_me`` / ``score_disputes_against_me`` never expose
+``submitted_by``; they are empty when the viewer is not a logged-in eligible
+registrant or before publication (signup).  Image bytes and the reported
+player's statement text never leave the DB through this payload.
 
 ``get_vote`` — ``GET /api/vote``::
 
@@ -412,6 +416,47 @@ def _remaining_lock_ms(season: dict[str, Any] | None, now_ms: int) -> int:
     if lock_at_ms is None:
         return 0
     return max(0, lock_at_ms - now_ms)
+
+
+_PUBLISHED_STATUSES = frozenset(
+    {
+        "score_public",
+        "score_locked",
+        "captain_vote",
+        "captains_set",
+        "ongoing",
+        "finished",
+    }
+)
+
+
+def is_published(season: dict[str, Any] | None) -> bool:
+    """True once registration closed at least once (MMR list may be public)."""
+    if not season:
+        return False
+    status = season.get("status")
+    return bool(
+        status in _PUBLISHED_STATUSES
+        or season.get("registration_closed_at") not in (None, "")
+    )
+
+
+def is_new_feedback_open(season: dict[str, Any] | None, now_ms: int) -> bool:
+    """New disputes/reports close at min(close+24h, score_lock_at).
+
+    Extending ``score_lock_at`` only keeps existing records open for
+    appeal/statement; it must not open new submissions.
+    """
+    if not season or season.get("status") != "score_public":
+        return False
+    lock_ms = _parse_iso_ms(season.get("score_lock_at"))
+    if lock_ms is None or now_ms >= lock_ms:
+        return False
+    close_ms = _parse_iso_ms(season.get("registration_closed_at"))
+    if close_ms is None:
+        return True
+    cutoff = min(close_ms + SCORE_PUBLIC_WINDOW_MS, lock_ms)
+    return now_ms < cutoff
 
 
 def _public_player_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -979,21 +1024,7 @@ def get_scoreboard(
     season = _load_season(conn)
     status = season["status"] if season is not None else None
     sid = int(season["id"]) if season is not None else None
-    published = bool(
-        season is not None
-        and (
-            status
-            in (
-                "score_public",
-                "score_locked",
-                "captain_vote",
-                "captains_set",
-                "ongoing",
-                "finished",
-            )
-            or season.get("registration_closed_at") not in (None, "")
-        )
-    )
+    published = is_published(season)
 
     registered = queries.eligible_registered_players(conn, sid) if sid is not None else []
     listed = [_public_player_row(row) for row in registered] if published else []
@@ -1015,7 +1046,7 @@ def get_scoreboard(
             text(
                 "SELECT id, target_player_id, kind, note, status, created_at, "
                 "       resolution_action, resolution_reason, resolved_at, "
-                "       statement_note, stated_at, image_mime "
+                "       image_mime "
                 "  FROM player_reports "
                 " WHERE season_id = :sid AND submitted_by = :pid "
                 " ORDER BY id DESC"
@@ -1037,8 +1068,6 @@ def get_scoreboard(
                     "resolution_action": row["resolution_action"],
                     "resolution_reason": row["resolution_reason"],
                     "has_image": row["image_mime"] is not None,
-                    "statement_note": row["statement_note"],
-                    "stated_at": row["stated_at"],
                 }
             )
 
@@ -1108,6 +1137,7 @@ def get_scoreboard(
         "score_locked": _score_locked_status(status),
         "score_lock_at": season["score_lock_at"] if season is not None else None,
         "score_lock_remaining_ms": _remaining_lock_ms(season, now),
+        "new_feedback_open": is_new_feedback_open(season, now),
         "players": listed,
         "my_reports": my_reports,
         "report_against_me": report_against_me,
@@ -1818,7 +1848,7 @@ def get_vote(
         "boundary": None,
     }
 
-    if season is None or status == "signup":
+    if season is None or not is_published(season):
         return base
 
     if round_closed and sid is not None and round_row is not None:

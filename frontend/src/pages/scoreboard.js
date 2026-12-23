@@ -103,11 +103,22 @@ export async function renderScoreboard(view, ctx) {
           : "（即将锁定）";
       summary.append(
         el("p", null, `分数公示中：截止 ${formatDateTimeOr(payload.score_lock_at)}${remaining}`),
-        notice(
-          "公示期内，报名者可对任一报名者提交分数异议（需上传天梯分截图，运营确认后才更正）或举报违规（疑似小号 / 借号、冒充他人等，转运营人工核实）。每人每天最多 3 条，同一目标每天只受理第一条；不能对自己提交。",
-          "info",
-        ),
       );
+      if (payload.new_feedback_open === true) {
+        summary.append(
+          notice(
+            "公示期内，报名者可对任一报名者提交分数异议（需上传天梯分截图，运营确认后才更正）或举报违规（疑似小号 / 借号、冒充他人等，转运营人工核实）。每人每天最多 3 条，同一目标每天只受理第一条；不能对自己提交。",
+            "info",
+          ),
+        );
+      } else {
+        summary.append(
+          notice(
+            "新建分数异议 / 举报的入口已截止（公示期顺延仅用于处理已提交的记录）；已提交的异议仍可申诉、被举报者仍可提交说明。",
+            "warning",
+          ),
+        );
+      }
     } else if (payload.score_locked) {
       summary.append(
         el(
@@ -369,13 +380,13 @@ export async function renderScoreboard(view, ctx) {
       return;
     }
     const summary = buildSummaryCard();
-    const canFeedback = loggedIn && payload.score_public === true;
+    const canFeedback = loggedIn && payload.score_public === true && payload.new_feedback_open === true;
     if (canFeedback) forms = buildFeedbackForms();
     const playersCard = buildPlayersCard(forms);
     contentHost.append(summary, playersCard);
     if (forms) {
       contentHost.append(forms.disputeCard, forms.reportCard);
-    } else if (payload.score_public && !loggedIn) {
+    } else if (payload.score_public && payload.new_feedback_open === true && !loggedIn) {
       contentHost.append(
         card(
           "参与公示期反馈",
@@ -383,9 +394,17 @@ export async function renderScoreboard(view, ctx) {
           el("p", { class: "actions-row" }, link("/login", "去登录"), link("/signup", "去报名")),
         ),
       );
+    } else if (loggedIn && payload.score_public === true && payload.new_feedback_open !== true) {
+      contentHost.append(
+        notice("公示期新建异议 / 举报已截止（顺延期内只处理已提交的异议与举报）；可在下方查看我的历史记录。", "info"),
+      );
     } else if (loggedIn && payload.score_public !== true) {
       contentHost.append(
         notice("当前不在分数公示期，不能再提交新的分数异议或举报；可在下方查看我的历史记录。", "info"),
+      );
+    } else if (!loggedIn && payload.score_public === true && payload.new_feedback_open !== true) {
+      contentHost.append(
+        notice("新建分数异议 / 举报已截止；可查看公示名单。", "info"),
       );
     }
   }
@@ -675,7 +694,6 @@ export async function renderScoreboard(view, ctx) {
         if (r.resolution_action) resBits.push(`处理方式：${resolutionActionLabel(r.resolution_action)}`);
         if (r.resolution_reason) resBits.push(`说明：${r.resolution_reason}`);
         if (resBits.length) item.append(el("div", { class: "meta" }, resBits.join(" · ")));
-        if (r.statement_note) item.append(el("div", { class: "meta" }, `对方说明：${r.statement_note}`));
         reportsCard.append(item);
       }
     }
@@ -694,7 +712,8 @@ export async function renderScoreboard(view, ctx) {
       const phaseChanged =
         fresh.status !== payload.status ||
         fresh.score_public !== payload.score_public ||
-        fresh.published !== payload.published;
+        fresh.published !== payload.published ||
+        fresh.new_feedback_open !== payload.new_feedback_open;
       payload = fresh;
       if (phaseChanged) renderContent();
     }

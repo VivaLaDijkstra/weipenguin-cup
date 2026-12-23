@@ -44,7 +44,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from app import clock, config, db, session
-from app.services import audit, players, vision
+from app.services import audit, players, season as season_service, vision
 
 router = APIRouter(tags=["reviews"])
 
@@ -158,6 +158,29 @@ def _assert_open_in_tx(conn: Connection, now_db: str) -> dict[str, Any]:
         raise _error(409, "当前不在分数公示期", "state_conflict")
     if not _within_public_window(season, now_db):
         raise _WindowClosed(int(season["id"]))
+    return season
+
+
+def _now_ms_from_db(now_db: str) -> int:
+    parsed = _parse_time(now_db)
+    if parsed is None:
+        return clock.now_ms()
+    return int(parsed.timestamp() * 1000)
+
+
+def _require_new_feedback_period(conn: Connection) -> dict[str, Any]:
+    """New disputes/reports: public window AND before min(close+24h, lock)."""
+    season = _require_open_period(conn)
+    if not season_service.is_new_feedback_open(season, clock.now_ms()):
+        raise _error(409, "公示期已结束，只处理已提交的异议和举报", "state_conflict")
+    return season
+
+
+def _assert_new_feedback_in_tx(conn: Connection, now_db: str) -> dict[str, Any]:
+    """Re-check new-feedback cutoff under the write lock."""
+    season = _assert_open_in_tx(conn, now_db)
+    if not season_service.is_new_feedback_open(season, _now_ms_from_db(now_db)):
+        raise _error(409, "公示期已结束，只处理已提交的异议和举报", "state_conflict")
     return season
 
 
@@ -449,7 +472,7 @@ def post_score_dispute(
     now_ms = clock.now_ms()
     with db.connect() as conn:
         player = session.require_player(conn, request)
-        season = _require_open_period(conn)
+        season = _require_new_feedback_period(conn)
         target_id = _parse_player_id(target_player_id)
         note_value = _clean_note(note, required=False, label="备注")
         image_mime, image_bytes = _read_image(
@@ -484,7 +507,7 @@ def post_score_dispute(
             with db.write_tx(conn):
                 renew_token = _renew_token_in_tx(conn, request, player, now_ms)
                 _lock_submitter(conn, int(player["id"]))
-                season_locked = _assert_open_in_tx(conn, now_db)
+                season_locked = _assert_new_feedback_in_tx(conn, now_db)
                 fresh_target = _load_target_player(conn, target_id)
                 _enforce_submission_limits(
                     conn,
@@ -724,7 +747,7 @@ def post_player_report(
     renew_token: str | None = None
     with db.connect() as conn:
         player = session.require_player(conn, request)
-        season = _require_open_period(conn)
+        season = _require_new_feedback_period(conn)
         target_id = _parse_player_id(target_player_id)
         kind_value = _clean_kind(kind)
         note_value = _clean_note(note, required=True, label="举报说明")
@@ -748,7 +771,7 @@ def post_player_report(
             with db.write_tx(conn):
                 renew_token = _renew_token_in_tx(conn, request, player, now_ms)
                 _lock_submitter(conn, int(player["id"]))
-                season_locked = _assert_open_in_tx(conn, now_db)
+                season_locked = _assert_new_feedback_in_tx(conn, now_db)
                 _load_target_player(conn, target_id)
                 _enforce_submission_limits(
                     conn,

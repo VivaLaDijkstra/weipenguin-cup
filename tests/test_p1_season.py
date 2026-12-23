@@ -545,6 +545,44 @@ def test_end_season_is_idempotent(db_path):
     assert detail["code"] == "state_conflict"
 
 
+def test_get_vote_hides_candidates_when_ended_before_publication(
+    app_client, db_path, fixed_clock
+):
+    db.init_db()
+    sid = _create_season(status="signup")
+    ids = _add_players(20, willing_first=5)
+    with db.write_connect() as conn:
+        season_service.end_season(conn, "报名不足，取消")
+
+    resp = app_client.get("/api/vote")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ended_early"
+    assert body["candidates"] == []
+    assert body["candidate_count"] == 0
+    assert body["ranking"] == []
+    assert body["tied"] is False
+    assert "选手01" not in resp.text
+    assert str(ids[0]) not in [str(c.get("player_id")) for c in body["candidates"]]
+
+
+def test_get_vote_keeps_candidates_when_ended_after_publication(
+    app_client, db_path, fixed_clock
+):
+    db.init_db()
+    sid = _create_season(status="signup")
+    ids = _add_players(20, willing_first=5)
+    with db.write_connect() as conn:
+        season_service.close_registration(conn)
+    with db.write_connect() as conn:
+        season_service.end_season(conn, "提前结束")
+
+    body = app_client.get("/api/vote").json()
+    assert body["status"] == "ended_early"
+    assert body["candidate_count"] == 5
+    assert {c["player_id"] for c in body["candidates"]} == set(ids[:5])
+
+
 # ---------------------------------------------------------------------------
 # reopen_registration
 # ---------------------------------------------------------------------------

@@ -325,13 +325,13 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `PUT /api/me` | 报名者（截止前） | 同上（可改关系/位置/MMR/steam/介绍/密码；改密码传 `password`） | `{ok}`；截止后 409；关系昵称不即时回显是否匹配（统一提示「报名截止时匹配」），避免借修改资料探测已报名名单 |
 | `GET /api/season` | 公开 | — | 阶段、`league_url`、时间线、公示截止时间、是否已锁定、我的角色 |
 | `GET /api/scoreboard` | 公开（仅 `score_public` 及之后） | — | `[{player_id, nickname, mmr, sp, positions, intro}]`（**无 steam/微信**）；`signup` 阶段返回 `{published:false, signup_count}`，**不暴露任何人 MMR** |
-| `POST /api/score-disputes` | 报名者（`score_public` 期内） | multipart：`target_player_id, image (jpg/png ≤2MB), note?` | `{status, extracted:{nickname, mmr, confidence}}`；一致→`auto_rejected`；昵称匹配且分数不符→`pending_confirm`（**不改 MMR**，等运营确认）；低置信/昵称对不上→`pending_manual`；409 非公示期、400 校验、429 超限 |
+| `POST /api/score-disputes` | 报名者（`score_public` 内且 `now < min(报名截止+24h, score_lock_at)`） | multipart：`target_player_id, image (jpg/png ≤2MB), note?` | `{status, extracted:{nickname, mmr, confidence}}`；一致→`auto_rejected`；昵称匹配且分数不符→`pending_confirm`（**不改 MMR**，等运营确认）；低置信/昵称对不上→`pending_manual`；409 非公示期/新建已截止（顺延只处理存量）、400 校验、429 超限 |
 | `GET /api/score-disputes/mine` | 报名者 | — | 我提的异议与结果 |
-| `POST /api/score-disputes/{id}/appeal` | 被异议者本人（`score_public` 期内） | multipart：`image? (jpg/png ≤2MB), note?` | 仅 `target_player_id` 本人、每条异议 1 次；`status→appealed` 转人工复核；409 非公示期/非本人/已申诉 |
-| `POST /api/player-reports` | 报名者（`score_public` 期内） | multipart：`target_player_id, kind (smurf\|impersonation\|other), note, image? (jpg/png ≤2MB)` | `{status:'pending_manual'}`（不走视觉模型，全转人工）；409 非公示期、400 校验、429 超限（每天 ≤3 条、同一目标同日只受理第一条、不能举报自己） |
-| `GET /api/player-reports/mine` | 报名者 | — | 我提的举报与结果（不含他人举报） |
-| `POST /api/player-reports/{id}/statement` | 被举报者本人（`score_public` 期内） | multipart：`note?, image? (jpg/png ≤2MB)` | 每条举报 1 次；写 `statement_*`；409 非公示期/非本人/已说明 |
-| `GET /api/scoreboard` 补充 | 公开（登录报名者） | — | 响应另带 `my_reports` 与 `report_against_me`（`pending_manual` 时仅返回 `{pending:true, report_id}`，不泄露举报人）供 `/scoreboard` 显示提示与说明入口 |
+| `POST /api/score-disputes/{id}/appeal` | 被异议者本人（`score_public` 期内，含顺延） | multipart：`image? (jpg/png ≤2MB), note?` | 仅 `target_player_id` 本人、每条异议 1 次；`status→appealed` 转人工复核；409 非公示期/非本人/已申诉 |
+| `POST /api/player-reports` | 报名者（`score_public` 内且 `now < min(报名截止+24h, score_lock_at)`） | multipart：`target_player_id, kind (smurf\|impersonation\|other), note, image? (jpg/png ≤2MB)` | `{status:'pending_manual'}`（不走视觉模型，全转人工）；409 非公示期/新建已截止（顺延只处理存量）、400 校验、429 超限（每天 ≤3 条、同一目标同日只受理第一条、不能举报自己） |
+| `GET /api/player-reports/mine` | 报名者 | — | 我提的举报与结果（不含他人举报；不含被举报者说明正文） |
+| `POST /api/player-reports/{id}/statement` | 被举报者本人（`score_public` 期内，含顺延） | multipart：`note?, image? (jpg/png ≤2MB)` | 每条举报 1 次；写 `statement_*`；409 非公示期/非本人/已说明 |
+| `GET /api/scoreboard` 补充 | 公开（登录报名者） | — | 响应另带 `new_feedback_open`（新建异议/举报是否仍开放）、`my_reports`（不含被举报者说明正文）、`report_against_me`（`pending` + `report_id` + `status`/`kind`/`note`/`created_at`/`resolution_action`/`resolution_reason`/`resolved_at`/`stated`，不泄露举报人）、`score_disputes_against_me`（`dispute_id`/`status`/`note`/`created_at`/`appealed`/`can_appeal`/`resolved_at`/`resolution_reason`，不泄露提交人）供 `/scoreboard` 显示提示与申诉/说明入口 |
 | `GET /api/vote` | 公开 | — | 状态（单轮）、`candidates`（**`signup` 阶段固定返回 `[]`，不暴露报名名单**；`score_public` 起才返回 `nickname, sp, positions, intro, votes, rank, elected`）、`my_votes`、`can_vote`、`tied`；投票关闭后另返回 `ranking`（完整名次，含候补话事人：第 5、6 名） |
 | `PUT /api/vote` | 报名者 | `{candidate_ids: [...]}` 整张选票覆盖（需求 FR-3.9 已定：投票期内可改票/撤票，旧票写 `captain_vote_events` 审计）；0–4 个互异报名者（单轮，无加投） | `{ok, votes}`；非投票期 409；重复投同一位 400 |
 | `GET /api/period` | 公开 | — | 当前期状态、4 话事人、车上 16 + 排队、动作计数 `{depart, close, reopen, clear, start_draft}`：**当前可执行动作读当前 epoch 的 `period_actions` 去重计数；刚完成的动作读 `epoch−1`（显示为已完成 x/4，含每位话事人是否已点）**，同时返回 `last_action`、`my_actions`；epoch 每次推进后五列全 +1，故 `epoch−1` 即刚结束那一轮；快照（若 closed） |

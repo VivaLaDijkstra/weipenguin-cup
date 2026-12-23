@@ -230,6 +230,51 @@ def test_grudges_encounter_aggregation_anonymized_and_settled_periods(
                     "loser": loser,
                 },
             )
+        # A drafted (unsettled) period with a stray encounter row must not count.
+        extra_period = int(
+            conn.execute(
+                text(
+                    "INSERT INTO periods (season_id, period_no, status) "
+                    "VALUES (:sid, 3, 'drafted') RETURNING id"
+                ),
+                {"sid": sid},
+            ).scalar_one()
+        )
+        extra_team = int(
+            conn.execute(
+                text(
+                    "INSERT INTO period_teams (period_id, seed_no, captain_id, team_sp) "
+                    "VALUES (:pid, 1, :captain, 45) RETURNING id"
+                ),
+                {"pid": extra_period, "captain": ids[15]},
+            ).scalar_one()
+        )
+        extra_match = int(
+            conn.execute(
+                text(
+                    "INSERT INTO period_matches "
+                    "  (period_id, stage, slot, team_a, team_b, status, winner_team, "
+                    "   recorded_at, played_at) "
+                    "VALUES (:pid, 'semi', 1, :a, :a, 'done', :a, :now, :now) RETURNING id"
+                ),
+                {"pid": extra_period, "a": extra_team, "now": clock.db_now()},
+            ).scalar_one()
+        )
+        conn.execute(
+            text(
+                "INSERT INTO encounters "
+                "  (season_id, period_id, match_id, relation_id, winner_id, loser_id) "
+                "VALUES (:sid, :pid, :mid, :rid, :winner, :loser)"
+            ),
+            {
+                "sid": sid,
+                "pid": extra_period,
+                "mid": extra_match,
+                "rid": rel_id,
+                "winner": ids[0],
+                "loser": ids[1],
+            },
+        )
         # Anonymize 选手02: board keeps the relation but shows the new name only.
         conn.execute(
             text(
@@ -241,6 +286,7 @@ def test_grudges_encounter_aggregation_anonymized_and_settled_periods(
 
     body = app_client.get("/api/grudges").json()
     assert body["settled_periods"] == 2
+    assert all(g["last_period_no"] in (None, 1, 2) for g in body["grudges"])
     by_pair = {
         frozenset((g["player_a"]["player_id"], g["player_b"]["player_id"])): g
         for g in body["grudges"]

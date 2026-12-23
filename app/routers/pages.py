@@ -45,7 +45,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app import clock, config, db, session
-from app.services import audit, players, queries
+from app.services import audit, players, queries, season as season_service
 
 router = APIRouter(tags=["player-account"])
 
@@ -204,7 +204,11 @@ def _build_todos(
 @router.get("/api/home")
 def get_home(request: Request) -> dict[str, Any]:
     """Public lobby summary; ``my`` is filled from the session cookie if logged in."""
+    now_ms = clock.now_ms()
     with db.connect() as conn:
+        if season_service.is_lazy_lock_due(conn, now_ms=now_ms):
+            with db.write_tx(conn) as tx:
+                season_service.lock_if_due(tx, now_ms=now_ms)
         season = players.latest_season(conn)
         season_id = int(season["id"]) if season else None
         signup_count = len(queries.eligible_registered_players(conn, season_id or 0))
@@ -226,6 +230,8 @@ def get_home(request: Request) -> dict[str, Any]:
             "league_url": season.get("league_url") if season else None,
             "signup_open": signup_open,
             "signup_count": signup_count,
+            "score_lock_at": season.get("score_lock_at") if season else None,
+            "score_lock_remaining_ms": season_service._remaining_lock_ms(season, now_ms),
             "invite_required": config.invite_code() is not None,
             "period": period,
             "my": my,
@@ -279,7 +285,7 @@ def post_invite(
         raise _error(400, "请填写邀请码", "validation_error")
     submitted = raw.strip()
     if not session.invite_matches(submitted, expected):
-        raise _error(403, "邀请码不正确", "forbidden")
+        raise _error(403, "邀请码不正确或已失效，请重新填写邀请码", "forbidden")
     session.set_session_cookie(
         response,
         session.INVITE_COOKIE,

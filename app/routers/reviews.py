@@ -500,13 +500,13 @@ def post_score_dispute(
     )
     confidence = float(extracted["confidence"]) if extracted is not None else None
 
-    now_db = clock.db_now()
     renew_token: str | None = None
     with db.connect() as conn:
         try:
             with db.write_tx(conn):
                 renew_token = _renew_token_in_tx(conn, request, player, now_ms)
                 _lock_submitter(conn, int(player["id"]))
+                now_db = clock.db_now()
                 season_locked = _assert_new_feedback_in_tx(conn, now_db)
                 fresh_target = _load_target_player(conn, target_id)
                 _enforce_submission_limits(
@@ -590,6 +590,7 @@ def _serialize_my_dispute(row: dict[str, Any]) -> dict[str, Any]:
         "created_at": row["created_at"],
         "resolved_at": row.get("resolved_at"),
         "resolution_reason": row.get("resolution_reason"),
+        "has_image": row.get("image_mime") is not None,
     }
 
 
@@ -605,7 +606,7 @@ def get_my_score_disputes(request: Request) -> dict[str, Any]:
             text(
                 "SELECT d.id, d.target_player_id, p.nickname AS target_nickname, "
                 "       d.status, d.note, d.extracted, d.confidence, d.created_at, "
-                "       d.resolved_at, d.resolution_reason "
+                "       d.resolved_at, d.resolution_reason, d.image_mime "
                 "  FROM score_disputes d "
                 "  LEFT JOIN players p ON p.id = d.target_player_id "
                 " WHERE d.season_id = :season_id AND d.submitted_by = :player_id "
@@ -662,11 +663,11 @@ def post_score_dispute_appeal(
         if row["status"] not in APPEALABLE_DISPUTE_STATUSES:
             raise _error(409, "该异议当前状态不可申诉", "state_conflict")
 
-        now_db = clock.db_now()
         try:
             with db.write_tx(conn):
                 renew_token = _renew_token_in_tx(conn, request, player, now_ms)
                 _lock_submitter(conn, int(player["id"]))
+                now_db = clock.db_now()
                 season_locked = _assert_open_in_tx(conn, now_db)
                 row2 = conn.execute(
                     text(
@@ -766,11 +767,11 @@ def post_player_report(
             now_ms=now_ms,
         )
 
-        now_db = clock.db_now()
         try:
             with db.write_tx(conn):
                 renew_token = _renew_token_in_tx(conn, request, player, now_ms)
                 _lock_submitter(conn, int(player["id"]))
+                now_db = clock.db_now()
                 season_locked = _assert_new_feedback_in_tx(conn, now_db)
                 _load_target_player(conn, target_id)
                 _enforce_submission_limits(
@@ -915,11 +916,11 @@ def post_player_report_statement(
         ).mappings().first()
         _validate_row(dict(row) if row is not None else None)
 
-        now_db = clock.db_now()
         try:
             with db.write_tx(conn):
                 renew_token = _renew_token_in_tx(conn, request, player, now_ms)
                 _lock_submitter(conn, int(player["id"]))
+                now_db = clock.db_now()
                 season_locked = _assert_open_in_tx(conn, now_db)
                 row2 = conn.execute(
                     text(

@@ -58,7 +58,7 @@ def get_grudges() -> dict[str, Any]:
                 "  FROM encounters e "
                 "  JOIN periods p ON p.id = e.period_id "
                 "  JOIN players pw ON pw.id = e.winner_id "
-                " WHERE e.season_id = :sid "
+                " WHERE e.season_id = :sid AND p.status = 'settled' "
                 " ORDER BY p.period_no, e.match_id, e.id"
             ),
             {"sid": sid},

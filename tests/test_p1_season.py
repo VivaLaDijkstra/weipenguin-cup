@@ -1738,3 +1738,24 @@ def test_get_vote_phases_and_live_tally(app_client, db_path, fixed_clock, fixed_
     assert [c["rank"] for c in visitor["candidates"]] == [1, 2, 3, 4, 5]
     assert len(visitor["ranking"]) == 5
     assert visitor["status"] == "captains_set"
+
+
+def test_home_applies_lazy_lock_and_exposes_lock_remaining(
+    app_client, db_path, fixed_clock
+):
+    db.init_db()
+    now_ms = fixed_clock.now_ms
+    sid = _create_season(
+        status="score_public",
+        registration_closed_at=_iso(now_ms - DAY_MS),
+        score_lock_at=_iso(now_ms - 1),
+    )
+    resp = app_client.get("/api/home")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["season"]["status"] == "score_locked"
+    assert body["score_lock_remaining_ms"] == 0
+    assert _scalar("SELECT status FROM seasons WHERE id = :sid", {"sid": sid}) == "score_locked"
+    # A second read is a no-op (single lazy lock audit row).
+    assert app_client.get("/api/home").status_code == 200
+    assert len(_audit_rows("season.lock_score")) == 1

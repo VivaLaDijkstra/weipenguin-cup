@@ -1070,14 +1070,28 @@ export function substituteCandidateOptions(state, bracketData, teamId) {
   const cp = state && state.current_period && typeof state.current_period === "object"
     ? state.current_period
     : {};
-  const captainIds = new Set(
-    (state && Array.isArray(state.captains) ? state.captains : [])
-      .filter((c) => c && c.status === "active")
-      .map((c) => Number(c.player_id)),
-  );
-  for (const c of Array.isArray(cp.captains) ? cp.captains : []) {
-    if (c && c.player_id !== null && c.player_id !== undefined) {
-      captainIds.add(Number(c.player_id));
+  const captainIds = new Set();
+  const identity =
+    cp.captain_identity && typeof cp.captain_identity === "object"
+      ? cp.captain_identity
+      : null;
+  if (identity) {
+    // Current-period launch identity + seats only; a player promoted to active
+    // season_captains for the NEXT period remains substitute-eligible here.
+    for (const id of Array.isArray(identity.formal_ids) ? identity.formal_ids : []) {
+      captainIds.add(Number(id));
+    }
+    for (const id of Array.isArray(identity.seated_ids) ? identity.seated_ids : []) {
+      captainIds.add(Number(id));
+    }
+  } else {
+    for (const c of state && Array.isArray(state.captains) ? state.captains : []) {
+      if (c && c.status === "active") captainIds.add(Number(c.player_id));
+    }
+    for (const c of Array.isArray(cp.captains) ? cp.captains : []) {
+      if (c && c.player_id !== null && c.player_id !== undefined) {
+        captainIds.add(Number(c.player_id));
+      }
     }
   }
   const assignedIds = new Set();

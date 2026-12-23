@@ -1270,3 +1270,46 @@ test("本期队伍回放：substituteCandidateOptions 排除已换入/换出并�
     [1, 2, 21],
   );
 });
+
+test("本期替补候选：按下期才递补的 active 不排除本期替补资格", () => {
+  const state = {
+    players: [
+      { player_id: 1, nickname: "A", status: "active" },
+      { player_id: 5, nickname: "戊", status: "active" },
+      { player_id: 21, nickname: "候补5", status: "active" },
+    ],
+    // 下期 active 已包含 21（A 退出递补），但本期正式仍是 1/2/3/4。
+    captains: [
+      { player_id: 2, status: "active", elected_via: "main" },
+      { player_id: 3, status: "active", elected_via: "main" },
+      { player_id: 4, status: "active", elected_via: "main" },
+      { player_id: 21, status: "active", elected_via: "substitute" },
+    ],
+    current_period: {
+      id: 9,
+      status: "drafted",
+      captain_identity: {
+        formal_ids: [1, 2, 3, 4],
+        substitute_ids: [21],
+        seated_ids: [1, 2, 3, 4],
+      },
+      captains: [{ player_id: 1 }, { player_id: 2 }, { player_id: 3 }, { player_id: 4 }],
+      teams: [
+        {
+          team_id: 30,
+          base_member_ids: [1, 5],
+          member_ids: [1, 5],
+          members: [
+            { player_id: 1, nickname: "A", role: "captain", is_captain: true },
+            { player_id: 5, nickname: "戊", role: "pokemon" },
+          ],
+          substitute_in_ids: [],
+          ever_member_ids: [1, 5],
+        },
+      ],
+      roster_changes: [],
+    },
+  };
+  const options = substituteCandidateOptions(state, null, 30);
+  assert.deepEqual(options.map((p) => p.player_id), [21]);
+});

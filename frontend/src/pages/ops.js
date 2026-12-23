@@ -4055,11 +4055,15 @@ function mountConsole(view, ctx, runtime, initialState) {
         const outText = nameOf(change.out_player_id);
         const inText =
           kind === "substitute"
-            ? nameOf(change.in_player_id)
+            ? ` → 换上 ${nameOf(change.in_player_id)}`
             : kind === "less_one"
-              ? "少打一人"
+              ? "（少打一人）"
               : "";
-        const text = `#${change.seq ?? "—"} ${changeKindLabel(kind)} · ${teamNameOf(change.team_id)} · 换下 ${outText}${inText ? ` → 换上 ${inText}` : ""}${change.note ? ` · 备注：${change.note}` : ""} · 登记 ${formatDateTimeOr(change.created_at)}`;
+        const actionText =
+          kind === "no_show"
+            ? `标记放鸽子：${outText}（不改变成员名单；如缺人请另登替补/少打）`
+            : `换下 ${outText}${inText}`;
+        const text = `#${change.seq ?? "—"} ${changeKindLabel(kind)} · ${teamNameOf(change.team_id)} · ${actionText}${change.note ? ` · 备注：${change.note}` : ""} · 登记 ${formatDateTimeOr(change.created_at)}`;
         list.append(el("li", null, text));
         if (kind === "substitute" || kind === "less_one") {
           const played = matchList.filter((m) => m && m.played_at);
@@ -4451,28 +4455,39 @@ function mountConsole(view, ctx, runtime, initialState) {
     }
     wrap.append(matchesBox);
 
-    if (Array.isArray(result.roster_changes) && result.roster_changes.length) {
+    const previewChanges = Array.isArray(result.roster_changes)
+      ? result.roster_changes
+      : result.snapshot && Array.isArray(result.snapshot.roster_changes)
+        ? result.snapshot.roster_changes
+        : [];
+    if (previewChanges.length) {
       const changesBox = el("div", { class: "ops-settlement-block" });
       changesBox.append(
-        el("h5", { class: "ops-subhead" }, `已登记名单变更（${result.roster_changes.length}）`),
+        el("h5", { class: "ops-subhead" }, `已登记名单变更（${previewChanges.length}）`),
       );
       const list = el("ul", { class: "ops-plain-list" });
-      for (const change of result.roster_changes) {
+      for (const change of previewChanges) {
         const kindLabel =
           change.kind === "substitute"
             ? "替补"
             : change.kind === "less_one"
               ? "少打"
               : change.kind === "no_show"
-                ? "放鸽子"
+                ? "标记放鸽子"
                 : change.kind;
+        const detail =
+          change.kind === "no_show"
+            ? `玩家 #${change.out_player_id}（不改变成员名单，仍需另登缺人）`
+            : `换下 #${change.out_player_id}${
+                change.kind === "substitute" ? ` → 换上 #${change.in_player_id}` : ""
+              }`;
         list.append(
           el(
             "li",
             null,
-            `#${change.seq ?? "—"} ${kindLabel} · 队 #${change.team_id} · 换下 #${change.out_player_id}${
-              change.kind === "substitute" ? ` → 换上 #${change.in_player_id}` : ""
-            }${change.note ? ` · 备注：${change.note}` : ""}`,
+            `#${change.seq ?? "—"} ${kindLabel} · 队 #${change.team_id} · ${detail}${
+              change.note ? ` · 备注：${change.note}` : ""
+            }`,
           ),
         );
       }

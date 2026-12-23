@@ -1028,11 +1028,14 @@ def record_match_result(
         elif match.get("played_at") not in (None, ""):
             new_played_at = match["played_at"]
         else:
+            # Only membership-affecting changes require an explicit played_at;
+            # no_show is orthogonal to membership replay (FR-7.6).
             has_changes = (
                 conn.execute(
                     text(
                         "SELECT 1 FROM roster_changes "
-                        " WHERE period_id = :pid LIMIT 1"
+                        " WHERE period_id = :pid "
+                        "   AND kind IN ('less_one', 'substitute') LIMIT 1"
                     ),
                     {"pid": period_id},
                 ).first()

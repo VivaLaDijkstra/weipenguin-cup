@@ -24,9 +24,18 @@ Presence and acting captains (FR-3.10 / FR-4.2 / contract §2)
   means "not coming".
 - Formal captains are the ``season_captains`` rows with ``status='active'``
   (this includes a substitute who was permanently promoted via
-  ``elected_via='substitute'``).  Substitute captains are derived from the
+  ``elected_via='substitute'``).  For a non-idle period the formal/substitute
+  sets are the period's **launch identity**: in-period withdraw/decline
+  audits whose ``current_period_effect`` is ``deferred_to_next_period`` or
+  ``frozen`` are rolled back in memory (undo promoted active player, restore
+  withdrawn/removed-active player) so ``boarding``/``closed``/``drafting``/
+  ``drafted`` display, seats, boarding, close, start-draft and substitute
+  eligibility stay stable; the promoted substitute applies from the next
+  period.  An ``idle`` period uses the current active rows (immediate).
+  Substitute captains are derived from the
   latest closed ``captain_vote_rounds.result['ranking']`` entries at ranks 5
-  and 6, excluding promoted captains and ``captain_declines`` rows.
+  and 6, excluding promoted captains (except mid-period promotions in a
+  non-idle period) and ``captain_declines`` rows.
 - 在任 4 席 = present formal captains first (up to 4), then present substitutes
   in ranking order (5 then 6) filling the remaining seats.  Each recalc
   rewrites ``period_captains`` (``seed_no`` ordered by MMR ascending with
@@ -352,8 +361,15 @@ def _load_substitutes(
     formal_ids: set[int],
     declined_ids: set[int],
     eligible: set[int],
+    promoted_after_launch: set[int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Derive substitute captains (full ranking ranks 5 and 6, in order)."""
+    """Derive substitute captains (full ranking ranks 5 and 6, in order).
+
+    ``promoted_after_launch`` holds players elected to active during the
+    current (non-idle) period.  A period keeps its launch identity (FR-3.10 /
+    TC-41), so a substitute promoted mid-period must still be offered as the
+    launch substitute; they only become unavailable from the next period on.
+    """
     row = conn.execute(
         text(
             "SELECT result FROM captain_vote_rounds "
@@ -371,7 +387,9 @@ def _load_substitutes(
 
     # Anyone who has ever served as a season captain (active or withdrawn,
     # including a promoted substitute who later declined/withdrew) must not be
-    # offered as a substitute again (FR-3.10 / TC-41).
+    # offered as a substitute again (FR-3.10 / TC-41).  Exception: for a
+    # non-idle period, players promoted to active after that period launched
+    # still hold their launch substitute identity.
     served_ids = {
         int(x)
         for x in conn.execute(
@@ -381,6 +399,8 @@ def _load_substitutes(
         .scalars()
         .all()
     }
+    if promoted_after_launch:
+        served_ids.difference_update(int(pid) for pid in promoted_after_launch)
 
     entries: list[tuple[int, int]] = []
     for item in ranking:
@@ -438,29 +458,230 @@ def _load_substitutes(
     return out
 
 
-def _load_captain_context(conn: Connection, season_id: int) -> dict[str, Any]:
-    """Formal active captains + ranking-derived substitute captains."""
+def _safe_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _deferred_captain_change_events(
+    conn: Connection, season_id: int, period_id: int
+) -> list[dict[str, Any]]:
+    """In-period captain changes whose formal effect was deferred/frozen.
+
+    These audit rows are recorded by :mod:`app.services.ops` when a captain
+    withdraws or a substitute declines while the current period is already
+    underway (``boarding``/``closed``/``drafting``/``drafted``/``settled``)
+    or the season ends early.  They are rolled back in memory so the current
+    period keeps its launch formal/substitute identity.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT id, action, payload FROM audit_logs "
+            " WHERE action IN ('ops.captain_withdraw', 'ops.captain_decline') "
+            " ORDER BY id ASC"
+        )
+    ).mappings().all()
+    events: list[dict[str, Any]] = []
+    for row in rows:
+        payload = _json_loads(row.get("payload"), None)
+        if not isinstance(payload, dict):
+            continue
+        payload_season = _safe_int(payload.get("season_id"))
+        if payload_season is not None and payload_season != int(season_id):
+            continue
+        current_period = payload.get("current_period")
+        if not isinstance(current_period, dict):
+            continue
+        if _safe_int(current_period.get("id")) != int(period_id):
+            continue
+        effect = payload.get("current_period_effect")
+        if effect is None:
+            effect = current_period.get("effect")
+        if effect not in ("deferred_to_next_period", "frozen"):
+            continue
+        events.append(
+            {
+                "id": int(row["id"]),
+                "action": str(row["action"]),
+                "payload": payload,
+            }
+        )
+    return events
+
+
+def _launch_seed_order(
+    events: list[dict[str, Any]],
+    active: dict[int, dict[str, Any]],
+) -> list[int]:
+    """Reconstruct launch seed order for a non-idle period.
+
+    The earliest deferred event carries the post-event ``seed_order`` (all
+    active captains re-seeded by MMR after a promotion).  Removing the
+    promoted player and re-inserting the removed captain at
+    ``seed_no_before`` recovers the launch order.
+    """
+    launch_ids = set(active)
+    order: list[int] = []
+    if events:
+        first = events[0]
+        payload = first["payload"]
+        promoted = _safe_int(payload.get("promoted_player_id"))
+        raw_order = payload.get("seed_order")
+        if isinstance(raw_order, list):
+            remaining: list[int] = []
+            for item in raw_order:
+                pid = _safe_int(item)
+                if (
+                    pid is not None
+                    and pid in launch_ids
+                    and pid != promoted
+                    and pid not in remaining
+                ):
+                    remaining.append(pid)
+            removed = _safe_int(payload.get("player_id"))
+            should_restore = first["action"] == "ops.captain_withdraw" or bool(
+                payload.get("removed_active")
+            )
+            if (
+                should_restore
+                and removed is not None
+                and removed in launch_ids
+                and removed not in remaining
+            ):
+                seed_before = _safe_int(payload.get("seed_no_before"))
+                if seed_before is None:
+                    seed_before = active[removed].get("seed_no")
+                pos = (
+                    int(seed_before) - 1
+                    if isinstance(seed_before, int) and seed_before > 0
+                    else len(remaining)
+                )
+                pos = max(0, min(pos, len(remaining)))
+                remaining.insert(pos, removed)
+            order = remaining
+    if not order:
+        order = sorted(
+            launch_ids,
+            key=lambda pid: (
+                active[pid]["seed_no"]
+                if active[pid].get("seed_no") is not None
+                else 10**9,
+                pid,
+            ),
+        )
+    for pid in sorted(launch_ids):
+        if pid not in order:
+            order.append(pid)
+    return order
+
+
+def _load_captain_context(
+    conn: Connection,
+    season_id: int,
+    period: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Formal captains + ranking-derived substitute captains.
+
+    For a non-idle period the formal/substitute sets reflect the launch
+    identity of that period: in-period withdraw/decline audits with effect
+    ``deferred_to_next_period``/``frozen`` are rolled back in reverse order
+    (undo promoted player, restore withdrawn/removed-active player).  An
+    ``idle`` period (or no period) uses the current ``season_captains`` rows,
+    so idle-period changes still apply immediately.
+    """
     eligible = _eligible_ids(conn, season_id)
-    formal_rows = conn.execute(
+    if isinstance(period, int) and not isinstance(period, bool):
+        period = _load_period_row(conn, period)
+    rows_by_pid: dict[int, dict[str, Any]] = {}
+    for row in conn.execute(
         text(
             "SELECT sc.player_id, sc.seed_no AS base_seed_no, sc.elected_via, "
-            "       p.nickname, p.mmr, p.positions, p.intro, p.status, "
-            "       p.anonymized_at "
+            "       sc.status AS captain_status, p.nickname, p.mmr, p.positions, "
+            "       p.intro, p.status AS player_status, p.anonymized_at "
             "  FROM season_captains sc "
             "  JOIN players p ON p.id = sc.player_id "
-            " WHERE sc.season_id = :sid AND sc.status = 'active' "
-            " ORDER BY sc.seed_no, sc.player_id"
+            " WHERE sc.season_id = :sid"
         ),
         {"sid": int(season_id)},
-    ).mappings().all()
+    ).mappings().all():
+        rows_by_pid[int(row["player_id"])] = dict(row)
+
+    active: dict[int, dict[str, Any]] = {
+        pid: {
+            "player_id": pid,
+            "seed_no": _safe_int(row.get("base_seed_no")),
+            "elected_via": row.get("elected_via"),
+        }
+        for pid, row in rows_by_pid.items()
+        if row.get("captain_status") == "active"
+    }
+
+    use_launch = bool(period is not None and period.get("status") != "idle")
+    period_id = _safe_int(period.get("id")) if period is not None else None
+    promoted_after_launch: set[int] = set()
+    rolled_back = False
+    if use_launch and period_id is not None:
+        events = _deferred_captain_change_events(conn, season_id, period_id)
+        rolled_back = bool(events)
+        for event in reversed(events):
+            payload = event["payload"]
+            promoted = _safe_int(payload.get("promoted_player_id"))
+            if promoted is not None:
+                promoted_after_launch.add(promoted)
+                active.pop(promoted, None)
+            removed = _safe_int(payload.get("player_id"))
+            should_restore = event["action"] == "ops.captain_withdraw" or bool(
+                payload.get("removed_active")
+            )
+            if (
+                should_restore
+                and removed is not None
+                and removed in rows_by_pid
+            ):
+                seed_before = _safe_int(payload.get("seed_no_before"))
+                if seed_before is None:
+                    seed_before = _safe_int(
+                        rows_by_pid[removed].get("base_seed_no")
+                    )
+                elected_before = payload.get("elected_via_before")
+                if not elected_before:
+                    elected_before = rows_by_pid[removed].get("elected_via")
+                active[removed] = {
+                    "player_id": removed,
+                    "seed_no": seed_before,
+                    "elected_via": elected_before,
+                }
+        launch_order = _launch_seed_order(events, active)
+        if rolled_back:
+            for idx, pid in enumerate(launch_order, start=1):
+                active[pid]["seed_no"] = idx
+    else:
+        launch_order = sorted(
+            active,
+            key=lambda pid: (
+                active[pid]["seed_no"]
+                if active[pid].get("seed_no") is not None
+                else 10**9,
+                pid,
+            ),
+        )
+
     formal: list[dict[str, Any]] = []
-    for row in formal_rows:
-        if int(row["player_id"]) not in eligible:
+    for idx, pid in enumerate(launch_order, start=1):
+        row = rows_by_pid.get(pid)
+        if row is None or pid not in eligible:
             continue
         mmr = _int_or_zero(row.get("mmr"))
+        seed_value = active[pid].get("seed_no")
+        if seed_value is None:
+            seed_value = idx
         formal.append(
             {
-                "player_id": int(row["player_id"]),
+                "player_id": pid,
                 "nickname": row.get("nickname"),
                 "mmr": mmr,
                 "sp": scoring.sp(mmr),
@@ -468,8 +689,8 @@ def _load_captain_context(conn: Connection, season_id: int) -> dict[str, Any]:
                 "intro": row.get("intro") or "",
                 "kind": "captain",
                 "rank": None,
-                "base_seed_no": int(row["base_seed_no"]),
-                "elected_via": row.get("elected_via"),
+                "base_seed_no": int(seed_value),
+                "elected_via": active[pid].get("elected_via"),
             }
         )
     formal_ids = {int(f["player_id"]) for f in formal}
@@ -483,7 +704,12 @@ def _load_captain_context(conn: Connection, season_id: int) -> dict[str, Any]:
         .all()
     }
     substitutes = _load_substitutes(
-        conn, season_id, formal_ids, declined_ids, eligible
+        conn,
+        season_id,
+        formal_ids,
+        declined_ids,
+        eligible,
+        promoted_after_launch=promoted_after_launch,
     )
     substitute_ids = {int(s["player_id"]) for s in substitutes}
     return {
@@ -785,9 +1011,15 @@ def _write_seats(
 
 
 def _recompute_seats(
-    conn: Connection, period_id: int, season_id: int, now_db: str
+    conn: Connection,
+    period_id: int,
+    season_id: int,
+    now_db: str,
+    period: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    ctx = _load_captain_context(conn, season_id)
+    if period is None:
+        period = _load_period_row(conn, period_id)
+    ctx = _load_captain_context(conn, season_id, period)
     present_ids = {pid for pid, present in _presence_map(conn, period_id).items() if present}
     seats = _compute_seats(ctx["formal"], ctx["substitutes"], present_ids)
     mmr_by_id = {
@@ -959,14 +1191,19 @@ def _load_for_write(conn: Connection) -> tuple[dict[str, Any], dict[str, Any]]:
     return season, period
 
 
-def _load_period_fresh(conn: Connection, period_id: int) -> dict[str, Any]:
+def _load_period_row(conn: Connection, period_id: int) -> dict[str, Any] | None:
     row = conn.execute(
         text(f"SELECT {_PERIOD_COLUMNS} FROM periods WHERE id = :pid"),
         {"pid": int(period_id)},
     ).mappings().first()
+    return dict(row) if row is not None else None
+
+
+def _load_period_fresh(conn: Connection, period_id: int) -> dict[str, Any]:
+    row = _load_period_row(conn, period_id)
     if row is None:
         raise _error(409, "期次不存在", "state_conflict")
-    return dict(row)
+    return row
 
 
 def _require_captain_actor(
@@ -1117,7 +1354,7 @@ def _build_state(
         _load_period(conn, season_id) if season_id is not None else None
     )
     ctx = (
-        _load_captain_context(conn, season_id)
+        _load_captain_context(conn, season_id, period)
         if season_id is not None
         else {
             "formal": [],
@@ -1626,9 +1863,13 @@ def _write_response(
 
 
 def _ensure_boardable_actor(
-    conn: Connection, season_id: int, period_id: int, player_id: int
+    conn: Connection,
+    season_id: int,
+    period: dict[str, Any],
+    player_id: int,
 ) -> None:
-    ctx = _load_captain_context(conn, season_id)
+    period_id = int(period["id"])
+    ctx = _load_captain_context(conn, season_id, period)
     if int(player_id) in ctx["formal_ids"]:
         raise _error(403, "话事人自动在名单中，无需上车/下车", "forbidden")
     seat_ids = {int(s["player_id"]) for s in _load_period_captains(conn, period_id)}
@@ -1644,7 +1885,7 @@ def board(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[s
     pid = int(player_id)
     _require_eligible_player(conn, pid, int(season["id"]))
     period_id = int(period["id"])
-    _ensure_boardable_actor(conn, int(season["id"]), period_id, pid)
+    _ensure_boardable_actor(conn, int(season["id"]), period, pid)
     if period["status"] != "boarding":
         raise _error(409, "未发车或已关车门，不能上车", "state_conflict")
 
@@ -1727,7 +1968,7 @@ def leave(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[s
     pid = int(player_id)
     _require_eligible_player(conn, pid, int(season["id"]))
     period_id = int(period["id"])
-    _ensure_boardable_actor(conn, int(season["id"]), period_id, pid)
+    _ensure_boardable_actor(conn, int(season["id"]), period, pid)
     if period["status"] != "boarding":
         raise _error(409, "未发车或已关车门，不能下车", "state_conflict")
 
@@ -1827,7 +2068,7 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
     _require_eligible_player(conn, pid, int(season["id"]))
     season_id = int(season["id"])
     period_id = int(period["id"])
-    ctx = _load_captain_context(conn, season_id)
+    ctx = _load_captain_context(conn, season_id, period)
     _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=False)
     status = period["status"]
     if status in ("drafting", "drafted", "settled"):
@@ -1868,7 +2109,7 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
             if not action_exists:
                 if _record_action(conn, period_id, "depart", epoch, pid, now_db):
                     changed = True
-            _recompute_seats(conn, period_id, season_id, now_db)
+            _recompute_seats(conn, period_id, season_id, now_db, period=period)
             seats = _load_period_captains(conn, period_id)
             clicked = set(_action_clickers(conn, period_id, "depart", epoch))
             seat_ids_now = {int(s["player_id"]) for s in seats}
@@ -1899,7 +2140,7 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
             _record_action(conn, period_id, "depart", epoch, pid, now_db)
             changed = True
             if status == "boarding":
-                _recompute_seats(conn, period_id, season_id, now_db)
+                _recompute_seats(conn, period_id, season_id, now_db, period=period)
 
     fresh = _load_period_fresh(conn, period_id)
     depart_extra: dict[str, Any] = {
@@ -1930,7 +2171,7 @@ def undepart(conn: Connection, player_id: int, now_ms: int | None = None) -> dic
     _require_eligible_player(conn, pid, int(season["id"]))
     season_id = int(season["id"])
     period_id = int(period["id"])
-    ctx = _load_captain_context(conn, season_id)
+    ctx = _load_captain_context(conn, season_id, period)
     _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=False)
     status = period["status"]
     if status in ("drafting", "drafted", "settled"):
@@ -1949,7 +2190,7 @@ def undepart(conn: Connection, player_id: int, now_ms: int | None = None) -> dic
         _upsert_presence(conn, period_id, pid, 0, now_db)
         changed = True
         if status in ("idle", "boarding"):
-            _recompute_seats(conn, period_id, season_id, now_db)
+            _recompute_seats(conn, period_id, season_id, now_db, period=period)
         # closed: only presence changes; snapshot frozen until reopen.
 
     fresh = _load_period_fresh(conn, period_id)
@@ -2024,7 +2265,7 @@ def close_period(
     _require_eligible_player(conn, pid, int(season["id"]))
     season_id = int(season["id"])
     period_id = int(period["id"])
-    ctx = _load_captain_context(conn, season_id)
+    ctx = _load_captain_context(conn, season_id, period)
     _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=True)
     if period["status"] != "boarding":
         raise _error(409, "只有车已发（boarding）状态才能关车门", "state_conflict")
@@ -2122,7 +2363,7 @@ def reopen_period(
     _require_eligible_player(conn, pid, int(season["id"]))
     season_id = int(season["id"])
     period_id = int(period["id"])
-    ctx = _load_captain_context(conn, season_id)
+    ctx = _load_captain_context(conn, season_id, period)
     _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=True)
     if period["status"] != "closed":
         raise _error(409, "只有已关车门（closed）状态才能重新开门", "state_conflict")
@@ -2167,7 +2408,7 @@ def reopen_period(
             is not None
         )
         if has_presence:
-            _recompute_seats(conn, period_id, season_id, now_db)
+            _recompute_seats(conn, period_id, season_id, now_db, period=period)
         changed = True
         completed_now = True
     else:
@@ -2201,7 +2442,7 @@ def clear_period(
     _require_eligible_player(conn, pid, int(season["id"]))
     season_id = int(season["id"])
     period_id = int(period["id"])
-    ctx = _load_captain_context(conn, season_id)
+    ctx = _load_captain_context(conn, season_id, period)
     _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=True)
     if period["status"] not in ("boarding", "closed"):
         raise _error(409, "只有车已发（boarding/closed）状态才能清车", "state_conflict")
@@ -2304,7 +2545,7 @@ def start_draft(
     _require_eligible_player(conn, pid, int(season["id"]))
     season_id = int(season["id"])
     period_id = int(period["id"])
-    ctx = _load_captain_context(conn, season_id)
+    ctx = _load_captain_context(conn, season_id, period)
     _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=True)
     if period["status"] != "closed":
         raise _error(409, "需先关车门并处于 closed 状态才能开始选人", "state_conflict")

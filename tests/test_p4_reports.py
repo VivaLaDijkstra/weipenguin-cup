@@ -9,10 +9,13 @@ consistency after settlement, and privacy.
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 
+from app import db
 from tests.p4_helpers import (
     FIXED_NOW_MS,
     insert_ledger,
@@ -374,6 +377,160 @@ def test_report_provisional_semi_a_semi_b_final_and_official_consistency(
     assert final_official["events"] == [
         e for e in final_official["events"] if e["match_id"] == final_id
     ]
+
+
+def test_report_snapshot_excludes_later_promotion_and_no_show_penalty(
+    app_client, fixed_clock, db_path
+):
+    """A later withdraw/promotion must not rewrite an earlier report or period view."""
+    scene = _tc39_scene()
+    sid, pid = scene["season_id"], scene["period_id"]
+    t1, t2, t3, t4, semi_a, semi_b, final_id = _tc39_teams(scene)
+    c3 = scene["captains"][3]
+    extra0, extra1 = scene["extras"][0], scene["extras"][1]
+
+    # Closed vote result: extra0 is ranking substitute #5 (next promoted),
+    # extra1 #6.  Neither has been on the leaderboard yet.
+    vote_result = json.dumps(
+        {
+            "ranking": [
+                {"rank": 5, "player_id": extra0, "nickname": "路人01"},
+                {"rank": 6, "player_id": extra1, "nickname": "路人02"},
+            ],
+            "substitutes": [
+                {"rank": 5, "player_id": extra0, "nickname": "路人01"},
+                {"rank": 6, "player_id": extra1, "nickname": "路人02"},
+            ],
+        },
+        ensure_ascii=False,
+    )
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO captain_vote_rounds "
+                "  (season_id, round_no, status, slots, result, opened_at, closed_at) "
+                "VALUES (:sid, 1, 'closed', 4, :result, :at, :at)"
+            ),
+            {"sid": sid, "result": vote_result, "at": iso(FIXED_NOW_MS)},
+        )
+
+    ops_login(app_client)
+    post_result(app_client, semi_a, t2)
+    post_result(app_client, semi_b, t3)
+    post_result(app_client, final_id, t2)
+    settle(app_client, pid, confirm=True)
+
+    before_report = _get_report(app_client, semi_a)
+    assert before_report["status"] == "official"
+    before_standings_p1 = app_client.get("/api/standings?period=1").json()
+    before_entrants = {row["player_id"] for row in before_standings_p1["rows"]}
+    assert extra0 not in before_entrants
+    assert extra1 not in before_entrants
+    before_changes = {c["player_id"]: c for c in before_report["rank_changes"]}
+    # Affected players tied below zero would shift rank if a zero-point bench
+    # candidate joined the entrant set.
+    low_ranked = [c for c in before_report["rank_changes"] if c["total_after"] <= 0]
+    assert low_ranked
+    low_rank_after = {c["player_id"]: c["rank_after"] for c in low_ranked}
+
+    # Later: real withdraw promotes extra0 (elected_at > settled_at) and books
+    # 临阵脱逃 −7 for c3; a later no-show row for extra1 also gets created.
+    fixed_clock.advance(60_000)
+    ops_login(app_client)
+    resp = app_client.post(
+        f"/api/ops/season/captains/{c3}/withdraw",
+        json={"reason": "回归测试"},
+    )
+    assert resp.status_code == 200, resp.text
+    wd = resp.json()
+    assert wd["substitute"]["player_id"] == extra0
+    assert wd["penalty"]["inserted"] is True
+    insert_ledger(
+        sid,
+        None,
+        extra1,
+        "linzhentaotao",
+        -7,
+        board="pokemon",
+        event_key="late:linzhen:extra1",
+        created_at="2099-01-01T00:00:00.000000+00:00",
+    )
+
+    after_report = _get_report(app_client, semi_a)
+    assert after_report["events"] == before_report["events"]
+    assert after_report["rank_changes"] == before_report["rank_changes"]
+    after_changes = {c["player_id"]: c for c in after_report["rank_changes"]}
+    for pid_, rank_after in low_rank_after.items():
+        assert after_changes[pid_]["rank_after"] == rank_after
+
+    # Period-1 standings are also a snapshot as of its settled_at.
+    after_standings_p1 = app_client.get("/api/standings?period=1").json()
+    assert after_standings_p1["rows"] == before_standings_p1["rows"]
+    after_entrants = {row["player_id"] for row in after_standings_p1["rows"]}
+    assert extra0 not in after_entrants
+    assert extra1 not in after_entrants
+
+    # Full/live standings use current data: promoted extra0 appears and c3's
+    # later no-show penalty is visible (FR-9.1 read-time/live view).
+    live = app_client.get("/api/standings").json()
+    live_by_pid = {row["player_id"]: row for row in live["rows"]}
+    assert extra0 in live_by_pid
+    assert extra1 in live_by_pid
+    before_c3_p1 = next(
+        row for row in before_standings_p1["rows"] if row["player_id"] == c3
+    )
+    assert live_by_pid[c3]["total"] == before_c3_p1["total"] - 7
+
+
+def test_report_provisional_unchanged_by_later_promotion(
+    app_client, fixed_clock, db_path
+):
+    """Provisional reports use match played_at as the same historical cutoff."""
+    scene = _tc39_scene()
+    sid, pid = scene["season_id"], scene["period_id"]
+    t1, t2, t3, t4, semi_a, semi_b, final_id = _tc39_teams(scene)
+    c3 = scene["captains"][3]
+    extra0 = scene["extras"][0]
+    vote_result = json.dumps(
+        {
+            "ranking": [
+                {"rank": 5, "player_id": extra0, "nickname": "路人01"},
+            ],
+            "substitutes": [
+                {"rank": 5, "player_id": extra0, "nickname": "路人01"},
+            ],
+        },
+        ensure_ascii=False,
+    )
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO captain_vote_rounds "
+                "  (season_id, round_no, status, slots, result, opened_at, closed_at) "
+                "VALUES (:sid, 1, 'closed', 4, :result, :at, :at)"
+            ),
+            {"sid": sid, "result": vote_result, "at": iso(FIXED_NOW_MS)},
+        )
+
+    ops_login(app_client)
+    post_result(app_client, semi_a, t2)
+    before = _get_report(app_client, semi_a)
+    assert before["status"] == "provisional"
+    played_at = before["match"]["played_at"]
+    assert played_at
+
+    fixed_clock.advance(60_000)
+    ops_login(app_client)
+    resp = app_client.post(
+        f"/api/ops/season/captains/{c3}/withdraw",
+        json={"reason": "回归测试"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["substitute"]["player_id"] == extra0
+
+    after = _get_report(app_client, semi_a)
+    assert after["events"] == before["events"]
+    assert after["rank_changes"] == before["rank_changes"]
 
 
 # ---------------------------------------------------------------------------

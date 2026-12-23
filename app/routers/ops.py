@@ -309,6 +309,169 @@ def _status_counts(conn: Connection, table: str, season_id: int) -> dict[str, in
     return {str(r["status"]): int(r["cnt"]) for r in rows}
 
 
+_PERIOD_STATUS_LABELS = {
+    "idle": "未发车",
+    "boarding": "已发车",
+    "closed": "已关车门",
+    "drafting": "选人中",
+    "drafted": "选人完成",
+    "settled": "已结算",
+}
+
+
+def _period_ops_roster(conn: Connection, period_id: int) -> dict[str, Any]:
+    """Replayed teams + roster_changes for the ops console (FR-7.5/7.6)."""
+    change_rows = [
+        dict(row)
+        for row in conn.execute(
+            text(
+                "SELECT id, period_id, team_id, kind, seq, out_player_id, "
+                "       in_player_id, note, decided_by, created_at "
+                "  FROM roster_changes WHERE period_id = :pid "
+                " ORDER BY seq, id"
+            ),
+            {"pid": int(period_id)},
+        ).mappings().all()
+    ]
+    team_rows = [
+        dict(row)
+        for row in conn.execute(
+            text(
+                "SELECT pt.id, pt.seed_no, pt.captain_id, pt.team_sp, "
+                "       p.nickname AS captain_nickname "
+                "  FROM period_teams pt "
+                "  LEFT JOIN players p ON p.id = pt.captain_id "
+                " WHERE pt.period_id = :pid ORDER BY pt.seed_no, pt.id"
+            ),
+            {"pid": int(period_id)},
+        ).mappings().all()
+    ]
+    all_ids: set[int] = set()
+    for row in change_rows:
+        for key in ("out_player_id", "in_player_id"):
+            if row.get(key) is not None:
+                all_ids.add(int(row[key]))
+    pick_rows = [
+        dict(row)
+        for row in conn.execute(
+            text(
+                "SELECT team_id, player_id FROM draft_picks "
+                " WHERE period_id = :pid ORDER BY team_id, pick_no"
+            ),
+            {"pid": int(period_id)},
+        ).mappings().all()
+    ]
+    picks_by_team: dict[int, list[int]] = {}
+    for row in pick_rows:
+        picks_by_team.setdefault(int(row["team_id"]), []).append(int(row["player_id"]))
+        all_ids.add(int(row["player_id"]))
+    for row in team_rows:
+        all_ids.add(int(row["captain_id"]))
+    name_map: dict[int, str] = {}
+    if all_ids:
+        placeholders = ", ".join(f":p{i}" for i in range(len(all_ids)))
+        params = {f"p{i}": pid for i, pid in enumerate(sorted(all_ids))}
+        for row in conn.execute(
+            text(f"SELECT id, nickname FROM players WHERE id IN ({placeholders})"),
+            params,
+        ).mappings().all():
+            name_map[int(row["id"])] = row.get("nickname") or f"玩家 #{row['id']}"
+
+    teams_out: list[dict[str, Any]] = []
+    for team in team_rows:
+        team_id = int(team["id"])
+        captain_id = int(team["captain_id"])
+        base_order = [captain_id] + [
+            pid for pid in picks_by_team.get(team_id, []) if pid != captain_id
+        ]
+        base_set = set(base_order)
+        team_changes = [c for c in change_rows if int(c["team_id"]) == team_id]
+        current_set = roster_changes_service.replay_members(
+            base_set, team_changes, played_at=None
+        )
+        sub_in_order = [
+            int(c["in_player_id"])
+            for c in team_changes
+            if c.get("kind") == "substitute" and c.get("in_player_id") is not None
+        ]
+        current_order = [pid for pid in base_order if pid in current_set]
+        for pid in sub_in_order:
+            if pid in current_set and pid not in current_order:
+                current_order.append(pid)
+        out_ids = {
+            int(c["out_player_id"])
+            for c in team_changes
+            if c.get("kind") in ("less_one", "substitute")
+            and c.get("out_player_id") is not None
+        }
+        sub_in_ids = {
+            int(c["in_player_id"])
+            for c in team_changes
+            if c.get("kind") == "substitute" and c.get("in_player_id") is not None
+        }
+        ever_set = base_set | sub_in_ids
+        ever_order = list(base_order)
+        for pid in sub_in_order:
+            if pid in ever_set and pid not in ever_order:
+                ever_order.append(pid)
+        for pid in sorted(ever_set):
+            if pid not in ever_order:
+                ever_order.append(pid)
+
+        def _member(pid: int) -> dict[str, Any]:
+            return {
+                "player_id": int(pid),
+                "nickname": name_map.get(int(pid), f"玩家 #{pid}"),
+                "role": "captain" if int(pid) == captain_id else "pokemon",
+                "is_captain": int(pid) == captain_id,
+            }
+
+        teams_out.append(
+            {
+                "team_id": team_id,
+                "seed_no": int(team["seed_no"]),
+                "team_sp": (
+                    int(team["team_sp"])
+                    if team.get("team_sp") is not None
+                    else None
+                ),
+                "captain": _member(captain_id),
+                "captain_id": captain_id,
+                "captain_nickname": team.get("captain_nickname")
+                or name_map.get(captain_id),
+                "members": [_member(pid) for pid in current_order],
+                "member_ids": [int(pid) for pid in current_order],
+                "base_member_ids": [int(pid) for pid in base_order],
+                "substitute_in_ids": sorted(sub_in_ids),
+                "out_ids": sorted(out_ids),
+                "ever_member_ids": [int(pid) for pid in ever_order],
+                "ever_members": [
+                    {
+                        **_member(pid),
+                        "base": int(pid) in base_set,
+                        "current": int(pid) in current_set,
+                        "out": int(pid) in out_ids,
+                        "substituted_in": int(pid) in sub_in_ids,
+                    }
+                    for pid in ever_order
+                ],
+            }
+        )
+    # Attach resolved nicknames to roster_changes for readable ops lists.
+    for change in change_rows:
+        for key in ("out_player_id", "in_player_id"):
+            pid = change.get(key)
+            change[f"{'out' if key == 'out_player_id' else 'in'}_nickname"] = (
+                name_map.get(int(pid)) if pid is not None else None
+            )
+    max_seq = max((int(c["seq"]) for c in change_rows), default=0)
+    return {
+        "teams": teams_out,
+        "roster_changes": change_rows,
+        "roster_changes_seq": max_seq,
+    }
+
+
 def _latest_period_summary(conn: Connection, season_id: int) -> dict[str, Any] | None:
     row = conn.execute(
         text(
@@ -350,6 +513,7 @@ def _latest_period_summary(conn: Connection, season_id: int) -> dict[str, Any] |
         ).scalar_one()
     )
     summary["captains"] = queries.acting_captains(conn, period_id)
+    summary.update(_period_ops_roster(conn, period_id))
     return summary
 
 
@@ -405,7 +569,11 @@ def _build_ops_todos(
     if status in ("captains_set", "ongoing"):
         todo: dict[str, Any] = {
             "key": "open_next_period",
-            "label": "开启下一期" if period is None else f"当前第 {period['period_no']} 期：{period['status']}",
+            "label": (
+            "开启下一期"
+            if period is None
+            else f"当前第 {period['period_no']} 期：{_PERIOD_STATUS_LABELS.get(period['status'], period['status'])}"
+        ),
             "blocked": False,
         }
         return [todo]

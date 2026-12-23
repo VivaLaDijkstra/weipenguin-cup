@@ -40,7 +40,7 @@ from app.services import audit, players, queries, scoring
 
 TERMINAL_SEASON_STATUSES = frozenset({"ended_early", "finished"})
 REGISTRATION_KINDS = frozenset({"substitute", "less_one"})
-NO_SHOW_ALLOWED_STATUSES = frozenset({"closed", "drafting", "drafted"})
+NO_SHOW_ALLOWED_STATUSES = frozenset({"drafting", "drafted"})
 NO_SHOW_PENALTY_STATUSES = frozenset({"drafting", "drafted"})
 MAX_NOTE_LEN = 500
 
@@ -617,7 +617,7 @@ def register_no_show(
     sid = int(season["id"])
     if period.get("status") not in NO_SHOW_ALLOWED_STATUSES:
         raise _error(
-            409, "当前期次状态不能登记放鸽子（需已关车门或之后）", "state_conflict"
+            409, "当前期次状态不能登记放鸽子（需已开始选人）", "state_conflict"
         )
     tid, team = _require_period_team(conn, pid, team_id)
     player = _coerce_player_id(player_id, "玩家 ID")

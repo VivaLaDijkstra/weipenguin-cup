@@ -1218,7 +1218,7 @@ def test_no_show_state_guards_auth_and_same_origin(
     assert _rows("SELECT * FROM points_ledger") == []
 
 
-def test_no_show_allowed_after_close_without_captain_penalty(
+def test_no_show_closed_rejected_and_drafting_non_captain_no_penalty(
     app_client, fixed_clock, fixed_rng, db_path
 ):
     setup = _seed_roster_scene(
@@ -1234,12 +1234,34 @@ def test_no_show_allowed_after_close_without_captain_penalty(
     _ops_login(app_client)
     with db.connect() as conn:
         before_members = rc.team_members_now(conn, team_id)
+    # ``closed`` has no period_teams in real flows (teams are created by
+    # start-draft), so no-show is no longer accepted there.
     res = _post_no_show(
         app_client,
         period_id,
         {"team_id": team_id, "player_id": captain, "note": "关车门后到点未到"},
+        expect=409,
+    )
+    assert res["code"] == "state_conflict"
+    assert "当前期次状态不能登记放鸽子" in res["detail"]
+    assert _roster_rows(period_id) == []
+    assert _rows("SELECT * FROM points_ledger WHERE season_id = :s", {"s": season_id}) == []
+
+    # Once drafting starts, an ordinary pokemon no-show is allowed without
+    # any captain penalty or membership change.
+    _set_period_status(period_id, "drafting")
+    pokemon_player = setup["pokemon"][0]
+    res = _post_no_show(
+        app_client,
+        period_id,
+        {
+            "team_id": team_id,
+            "player_id": pokemon_player,
+            "note": "选人开始后普通选手未到",
+        },
     )
     assert res["ok"] is True and res["kind"] == "no_show"
+    assert res["captain"] is False
     assert res["linzhentaotao"] is None
     with db.connect() as conn:
         assert rc.team_members_now(conn, team_id) == before_members
@@ -1248,7 +1270,7 @@ def test_no_show_allowed_after_close_without_captain_penalty(
         " WHERE period_id = :p AND kind = 'no_show'",
         {"p": period_id},
     )
-    assert rows == [{"kind": "no_show", "out_player_id": captain}]
+    assert rows == [{"kind": "no_show", "out_player_id": pokemon_player}]
     assert (
         _rows(
             "SELECT * FROM points_ledger WHERE season_id = :s",

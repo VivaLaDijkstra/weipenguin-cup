@@ -961,15 +961,19 @@ def get_honors(conn: Connection, *, period: Any = "all") -> dict[str, Any]:
     settled_period_ids = {_to_int(row.get("id")) for row in settled_periods}
 
     ledger_rows = standings.load_ledger_rows(conn, sid)
-    season_caps = standings.season_captain_ids(conn, sid)
     nickname_map = standings.load_nicknames(conn)
 
+    # Each historical record attributes once_mixed rows with the captain
+    # identity serving at that period's ``settled_at``; later promotions or
+    # withdrawals therefore never rewrite an already-settled period.
     history = [
         _build_period_record(
             row,
             ledger_rows=ledger_rows,
             settled_period_ids=settled_period_ids,
-            season_caps=season_caps,
+            season_caps=standings.season_captain_ids(
+                conn, sid, as_of=row.get("settled_at") or None
+            ),
             nickname_map=nickname_map,
         )
         for row in settled_periods
@@ -1009,7 +1013,7 @@ def get_honors(conn: Connection, *, period: Any = "all") -> dict[str, Any]:
         season,
         settled_periods,
         ledger_rows,
-        season_caps,
+        standings.season_captain_ids(conn, sid),
         nickname_map,
     )
 

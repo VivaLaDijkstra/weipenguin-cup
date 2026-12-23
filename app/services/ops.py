@@ -779,6 +779,8 @@ def delete_player(
     if prow.get("anonymized_at") not in (None, ""):
         raise _error(409, "该玩家已删除（已匿名化）", "state_conflict")
 
+    cleanup_stage = stage in ("finished", "ended_early")
+
     active_captain = conn.execute(
         text(
             "SELECT 1 FROM season_captains "
@@ -787,7 +789,7 @@ def delete_player(
         ),
         {"season_id": season_id, "player_id": pid},
     ).first()
-    if active_captain is not None:
+    if active_captain is not None and not cleanup_stage:
         raise _error(
             409,
             "该玩家是在任话事人，须先登记弃权/退出（由候补递补）",
@@ -800,7 +802,6 @@ def delete_player(
     candidate_ids = {int(c["id"]) for c in candidates}
     target_registered = pid in registered_ids
     target_candidate = pid in candidate_ids
-    cleanup_stage = stage in ("finished", "ended_early")
 
     if target_candidate:
         if stage in ("signup", "score_public", "score_locked"):
@@ -1740,6 +1741,22 @@ def _latest_period_row(conn: Connection, season_id: int) -> dict[str, Any] | Non
     return dict(row) if row is not None else None
 
 
+def _clear_presence_for_ids(
+    conn: Connection,
+    period_id: int,
+    player_ids: set[int] | list[int],
+    now_db: str,
+) -> None:
+    for uid in player_ids:
+        conn.execute(
+            text(
+                "UPDATE period_captain_presence SET present = 0, updated_at = :now "
+                " WHERE period_id = :pid AND player_id = :uid"
+            ),
+            {"pid": int(period_id), "uid": int(uid), "now": now_db},
+        )
+
+
 def _apply_idle_period_effect(
     conn: Connection,
     season_id: int,
@@ -1765,14 +1782,7 @@ def _apply_idle_period_effect(
             },
             "deferred_to_next_period",
         )
-    for uid in cleared_player_ids:
-        conn.execute(
-            text(
-                "UPDATE period_captain_presence SET present = 0, updated_at = :now "
-                " WHERE period_id = :pid AND player_id = :uid"
-            ),
-            {"pid": period_id, "uid": int(uid), "now": now_db},
-        )
+    _clear_presence_for_ids(conn, period_id, cleared_player_ids, now_db)
     period_service.recompute_seats(conn, period_id, int(season_id), now_db)
     return (
         {
@@ -1783,6 +1793,51 @@ def _apply_idle_period_effect(
         },
         "applied",
     )
+
+
+def _preview_candidate_period_effect(
+    conn: Connection, season_id: int
+) -> tuple[dict[str, Any] | None, str]:
+    """Period summary/effect for a backfilled substitute (before mutations)."""
+    period = _latest_period_row(conn, season_id)
+    if period is None:
+        return None, "no_period"
+    status = period["status"]
+    effect = "applied" if status == "idle" else "deferred_to_next_period"
+    return (
+        {
+            "id": int(period["id"]),
+            "period_no": int(period["period_no"]),
+            "status": status,
+            "effect": effect,
+        },
+        effect,
+    )
+
+
+def _clear_decline_presence(
+    conn: Connection,
+    season_id: int,
+    player_id: int,
+    now_db: str,
+) -> None:
+    """Clear a declining substitute's presence without changing seats identity.
+
+    Idle/boarding recalculate ``period_captains``; closed only clears presence
+    (the frozen snapshot is untouched); drafting and later are irrelevant.
+    Call this *after* the decline audit row is written so boarding recalc can
+    roll back the deferred captain change to the launch identity.
+    """
+    period = _latest_period_row(conn, season_id)
+    if period is None:
+        return
+    status = period["status"]
+    if status not in ("idle", "boarding", "closed"):
+        return
+    period_id = int(period["id"])
+    _clear_presence_for_ids(conn, period_id, {int(player_id)}, now_db)
+    if status in ("idle", "boarding"):
+        period_service.recompute_seats(conn, period_id, int(season_id), now_db)
 
 
 def _period_snapshot_without_change(
@@ -1926,9 +1981,7 @@ def withdraw_captain(
         )
         season_status_after = status
     else:
-        end_reason = "话事人弃权/退出且候补用尽，赛季提前结束" + (
-            f"：{reason_text}" if reason_text else ""
-        )
+        end_reason = "话事人弃权/退出且候补用尽，赛季提前结束"
         ended_info = season_service.end_season(
             conn, reason=end_reason, now_ms=now
         )
@@ -2177,26 +2230,23 @@ def decline_captain(
     ended_early = False
     ended_info: dict[str, Any] | None = None
     season_status_after = status
+    apply_decline_presence = False
     if not vacancy_after:
         # Proactive refusal / withdrawal by a bench substitute while all four
         # seats are still filled: record the decline + penalty, no backfill.
+        # Still drop them from the current period's attendance/seats.
         period_summary, effect = _period_snapshot_without_change(
             conn, season, season_id
         )
+        apply_decline_presence = True
     elif candidate is not None:
         promoted, seeds_info = _promote_substitute_and_reseed(
             conn, season_id=season_id, candidate=candidate, now_db=now_db
         )
-        period_summary, effect = _apply_idle_period_effect(
-            conn,
-            season_id,
-            cleared_player_ids={pid} if removed_active else set(),
-            now_db=now_db,
-        )
+        period_summary, effect = _preview_candidate_period_effect(conn, season_id)
+        apply_decline_presence = True
     else:
-        end_reason = "候补拒绝递补且候补用尽，赛季提前结束" + (
-            f"：{reason_text}" if reason_text else ""
-        )
+        end_reason = "候补拒绝递补且候补用尽，赛季提前结束"
         ended_info = season_service.end_season(
             conn, reason=end_reason, now_ms=now
         )
@@ -2215,6 +2265,7 @@ def decline_captain(
                 },
                 "frozen",
             )
+        apply_decline_presence = True
 
     active = _active_captains(conn, season_id)
     audit_payload: dict[str, Any] = {
@@ -2224,6 +2275,10 @@ def decline_captain(
         "nickname": player.get("nickname"),
         "reason": reason_text,
         "declined_at": now_db,
+        "seed_no_before": int(row["seed_no"]) if row is not None else None,
+        "elected_via_before": (
+            row.get("elected_via") if row is not None else None
+        ),
         "removed_active": removed_active,
         "vacancy_open": vacancy_after,
         "penalty": {
@@ -2264,6 +2319,10 @@ def decline_captain(
         payload=audit_payload,
         created_at=now_db,
     )
+    if apply_decline_presence:
+        # Recalc after the audit is visible so boarding recompute reflects the
+        # launch identity (with this deferred change rolled back).
+        _clear_decline_presence(conn, season_id, pid, now_db)
 
     return {
         "ok": True,

@@ -77,11 +77,52 @@ def load_nicknames(conn: Connection) -> dict[int, str]:
     return {int(row["id"]): row["nickname"] for row in rows}
 
 
-def season_captain_ids(conn: Connection, season_id: int) -> set[int]:
-    """All ``season_captains`` player ids (active + withdrawn + substitutes)."""
+def _elected_captain_ids(
+    conn: Connection, season_id: int, *, as_of: str | None = None
+) -> set[int]:
+    """Captains elected by ``as_of`` (any status: active or withdrawn)."""
+    params: dict[str, Any] = {"sid": int(season_id)}
+    clause = ""
+    if as_of:
+        params["as_of"] = str(as_of)
+        clause = " AND elected_at <= :as_of"
     rows = conn.execute(
-        text("SELECT player_id FROM season_captains WHERE season_id = :sid"),
-        {"sid": int(season_id)},
+        text(
+            "SELECT player_id FROM season_captains "
+            f" WHERE season_id = :sid{clause}"
+        ),
+        params,
+    ).scalars().all()
+    return {int(pid) for pid in rows if pid is not None}
+
+
+def season_captain_ids(
+    conn: Connection,
+    season_id: int,
+    as_of: str | None = None,
+) -> set[int]:
+    """All ``season_captains`` player ids (active + withdrawn + substitutes).
+
+    With ``as_of`` (UTC ISO timestamp) return only captains serving at that
+    instant: ``elected_at <= as_of`` and not yet withdrawn
+    (``withdrawn_at IS NULL OR withdrawn_at > as_of``).  Used to attribute
+    historical ``once_mixed`` rows at their period's ``settled_at``.
+    """
+    cutoff = as_of or None
+    params: dict[str, Any] = {"sid": int(season_id)}
+    clause = ""
+    if cutoff is not None:
+        params["as_of"] = str(cutoff)
+        clause = (
+            " AND elected_at <= :as_of"
+            " AND (withdrawn_at IS NULL OR withdrawn_at > :as_of)"
+        )
+    rows = conn.execute(
+        text(
+            "SELECT player_id FROM season_captains "
+            f" WHERE season_id = :sid{clause}"
+        ),
+        params,
     ).scalars().all()
     return {int(pid) for pid in rows if pid is not None}
 
@@ -124,13 +165,27 @@ def _period_filter_sql(max_period_no: int | None, alias: str = "p") -> str:
 
 
 def season_entrant_ids(
-    conn: Connection, season_id: int, *, max_period_no: int | None = None
+    conn: Connection,
+    season_id: int,
+    *,
+    max_period_no: int | None = None,
+    as_of: str | None = None,
 ) -> set[int]:
-    """Who appears on the leaderboard (FR-9.1 / §14#9)."""
+    """Who appears on the leaderboard (FR-9.1 / §14#9).
+
+    ``as_of`` (UTC ISO timestamp) bounds the two history-sensitive sources:
+    ``season_captains`` rows elected by then (withdrawn included: they were
+    still entrants) and 临阵脱逃 ledger rows created by then.
+    """
+    cutoff = as_of or None
     params: dict[str, Any] = {"sid": int(season_id)}
     if max_period_no is not None:
         params["max_period_no"] = int(max_period_no)
+    if cutoff is not None:
+        params["as_of"] = str(cutoff)
     period_clause = _period_filter_sql(max_period_no)
+    captain_cutoff = " AND sc.elected_at <= :as_of" if cutoff is not None else ""
+    linzhen_cutoff = " AND pl.created_at <= :as_of" if cutoff is not None else ""
     out: set[int] = set()
 
     queries_sql = (
@@ -148,7 +203,8 @@ def season_entrant_ids(
         "UNION "
         # Season captains (all statuses, incl. withdrawn / promoted subs).
         "SELECT sc.player_id AS pid FROM season_captains sc "
-        " WHERE sc.season_id = :sid "
+        " WHERE sc.season_id = :sid"
+        f"{captain_cutoff} "
         "UNION "
         # Acting captains (顶班候补) for periods up to the cutoff.
         "SELECT pc.player_id AS pid FROM period_captains pc "
@@ -163,6 +219,7 @@ def season_entrant_ids(
         # 临阵脱逃: always on the board even if never played.
         "SELECT pl.player_id AS pid FROM points_ledger pl "
         " WHERE pl.season_id = :sid AND pl.title_code = 'linzhentaotao'"
+        f"{linzhen_cutoff}"
     )
     for pid in conn.execute(text(queries_sql), params).scalars().all():
         if pid is not None:
@@ -171,16 +228,28 @@ def season_entrant_ids(
 
 
 def season_track_roles(
-    conn: Connection, season_id: int, *, max_period_no: int | None = None
+    conn: Connection,
+    season_id: int,
+    *,
+    max_period_no: int | None = None,
+    as_of: str | None = None,
 ) -> dict[str, set[int]]:
-    """Players with each track opened (captain / pokemon), for track views."""
+    """Players with each track opened (captain / pokemon), for track views.
+
+    ``as_of`` (UTC ISO timestamp) keeps historical views from being rewritten
+    by later captain promotions / 临阵脱逃 rows: captain roles only include
+    captains elected by then, NULL-period ledger rows are bounded by
+    ``created_at <= as_of``, and ``once_mixed`` attribution uses the captain
+    identity serving at ``as_of``.
+    """
     sid = int(season_id)
+    cutoff = as_of or None
     params: dict[str, Any] = {"sid": sid}
     if max_period_no is not None:
         params["max_period_no"] = int(max_period_no)
     period_clause = _period_filter_sql(max_period_no)
-    season_caps = season_captain_ids(conn, sid)
-    captain_roles: set[int] = set(season_caps)
+    season_caps = season_captain_ids(conn, sid, as_of=cutoff)
+    captain_roles: set[int] = _elected_captain_ids(conn, sid, as_of=cutoff)
     pokemon_roles: set[int] = set()
 
     def _collect(sql: str) -> set[int]:
@@ -219,6 +288,10 @@ def season_track_roles(
         if max_period_no is not None:
             period_no = row.get("period_no")
             if period_no is not None and int(period_no) > int(max_period_no):
+                continue
+        if cutoff is not None and row.get("period_id") is None:
+            created = row.get("created_at")
+            if created and str(created) > str(cutoff):
                 continue
         pid = int(row["player_id"])
         board = row.get("board")
@@ -567,21 +640,36 @@ def get_standings(
                 provisional_applied = True
 
     ledger_rows = load_ledger_rows(conn, sid)
+    # Historical period scope: a settled period's view is a snapshot as of its
+    # ``settled_at``.  Later captain promotions / 临阵脱逃 / once_mixed rows must
+    # not rewrite it (the default ``all`` view keeps FR-9.1 read-time
+    # attribution from the current ``season_captains`` rows).
+    as_of_cutoff: str | None = None
+    if (
+        scope_kind == "period"
+        and target_period is not None
+        and target_period.get("status") == "settled"
+    ):
+        as_of_cutoff = target_period.get("settled_at") or None
     if scope_kind == "all":
         base_rows = ledger_rows
     else:
         assert target_period is not None
         target_id = int(target_period["id"])
-        base_rows = [
-            row
-            for row in ledger_rows
-            if row.get("period_id") is None
-            or int(row["period_id"]) == target_id
-        ]
+        base_rows = []
+        for row in ledger_rows:
+            if row.get("period_id") is None:
+                if as_of_cutoff:
+                    created = row.get("created_at")
+                    if created and str(created) > as_of_cutoff:
+                        continue
+                base_rows.append(row)
+            elif int(row["period_id"]) == target_id:
+                base_rows.append(row)
 
-    season_caps = season_captain_ids(conn, sid)
+    season_caps = season_captain_ids(conn, sid, as_of=as_of_cutoff)
     acc = aggregate_ledger_rows(base_rows, season_caps)
-    roles = season_track_roles(conn, sid)
+    roles = season_track_roles(conn, sid, as_of=as_of_cutoff)
     if provisional_applied:
         for event in provisional_info["events"]:
             add_event_to_aggregate(acc, event, season_caps)
@@ -589,7 +677,7 @@ def get_standings(
             if board in CATEGORY_TRACKS:
                 roles[board].add(int(event["player_id"]))
 
-    entrant_ids = season_entrant_ids(conn, sid)
+    entrant_ids = season_entrant_ids(conn, sid, as_of=as_of_cutoff)
     nickname_map = load_nicknames(conn)
     rows = build_standings_rows(
         acc,

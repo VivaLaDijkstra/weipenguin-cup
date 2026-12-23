@@ -352,19 +352,22 @@ def get_match_report(conn: Connection, match_id: int) -> dict[str, Any]:
     if mid not in included_match_ids:
         included_match_ids.append(mid)
 
-    season_caps = standings.season_captain_ids(conn, sid)
-    entrant_ids = standings.season_entrant_ids(
-        conn, sid, max_period_no=period_no
-    )
-    ledger_rows = standings.load_ledger_rows(conn, sid)
     # NULL-period ledger rows (once_mixed 老六/错付, 临阵脱逃) have no period
     # pointer; bound them by event time so later-period events never leak into
-    # an earlier match's before/after cumulative snapshot (FR-13.4).
+    # an earlier match's before/after cumulative snapshot (FR-13.4).  The same
+    # cutoff bounds captain identity and entrant/penalty sources so a later
+    # promotion or no-show penalty cannot rewrite an earlier report.
     null_cutoff = (
         (period.get("settled_at") or match.get("played_at") or "")
         if official
         else (match.get("played_at") or "")
     )
+    cutoff = null_cutoff or None
+    season_caps = standings.season_captain_ids(conn, sid, as_of=cutoff)
+    entrant_ids = standings.season_entrant_ids(
+        conn, sid, max_period_no=period_no, as_of=cutoff
+    )
+    ledger_rows = standings.load_ledger_rows(conn, sid)
 
     def _null_row_in_scope(row: Mapping[str, Any]) -> bool:
         if not null_cutoff:

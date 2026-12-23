@@ -1167,6 +1167,142 @@ def test_honors_history_ignores_future_null_period_ledger_rows(
     assert [p["player_id"] for p in _honor(after, "leader_goose")["players"]] == [c0]
 
 
+def test_honors_history_and_standings_snapshot_at_period_settled_at(
+    app_client, fixed_clock, db_path
+):
+    """Later captain promotion must not rewrite a settled period's honors."""
+    scene = seed_scene(
+        finalize=False,
+        period_status="settled",
+        with_draft_state=False,
+    )
+    sid, pid = scene["season_id"], scene["period_id"]
+    c3 = scene["captains"][3]
+    p5, p10, p0 = (
+        scene["pokemon"][5],
+        scene["pokemon"][10],
+        scene["pokemon"][0],
+    )
+    # Period board: p5 and p10 tie at 4 pokemon points; p0 also has 4 before
+    # paying 错付.  p5's once_mixed 老六 +5 makes p5 the sole strongest
+    # pokemon (9) as long as attribution uses the captain identity at period
+    # settlement (p5 was a pokemon then), not today's season_captains rows.
+    insert_ledger(sid, pid, p5, "daozhen", 1, board="pokemon", event_key="snap:p1:p5:dz")
+    insert_ledger(sid, pid, p5, "pozhen", 3, board="pokemon", event_key="snap:p1:p5:pz")
+    insert_ledger(sid, pid, p10, "daozhen", 1, board="pokemon", event_key="snap:p1:p10:dz")
+    insert_ledger(sid, pid, p10, "pozhen", 3, board="pokemon", event_key="snap:p1:p10:pz")
+    insert_ledger(sid, pid, p0, "daozhen", 1, board="pokemon", event_key="snap:p1:p0:dz")
+    insert_ledger(sid, pid, p0, "pozhen", 3, board="pokemon", event_key="snap:p1:p0:pz")
+    insert_ledger(
+        sid, None, p5, "laoliu", 5, board=None,
+        counterpart_id=p0, event_key="snap:once:p5:laoliu",
+    )
+    insert_ledger(
+        sid, None, p0, "cuofu", -5, board=None,
+        counterpart_id=p5, event_key="snap:once:p0:cuofu",
+    )
+    # Closed vote result: p5 is ranking substitute #5, so a real withdraw
+    # promotes them into season_captains with a later elected_at.
+    vote_result = json.dumps(
+        {
+            "ranking": [
+                {"rank": 5, "player_id": p5, "nickname": "宝可梦06"},
+                {"rank": 6, "player_id": p10, "nickname": "宝可梦11"},
+            ],
+            "substitutes": [
+                {"rank": 5, "player_id": p5, "nickname": "宝可梦06"},
+                {"rank": 6, "player_id": p10, "nickname": "宝可梦11"},
+            ],
+        },
+        ensure_ascii=False,
+    )
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO captain_vote_rounds "
+                "  (season_id, round_no, status, slots, result, opened_at, closed_at) "
+                "VALUES (:sid, 1, 'closed', 4, :result, :at, :at)"
+            ),
+            {"sid": sid, "result": vote_result, "at": iso(FIXED_NOW_MS)},
+        )
+
+    before_all = _get_honors(app_client)
+    before_p1 = _get_honors(app_client, "period=1")
+    strongest_before = _honor(before_all, "strongest_pokemon")
+    assert {p["player_id"] for p in strongest_before["players"]} == {p5}
+    assert strongest_before["players"][0]["value"] == 9
+    leader_before = _honor(before_all, "leader_goose")
+    assert [p["player_id"] for p in leader_before["players"]] == [p5]
+    assert before_all["history"][0]["honors"] == before_all["honors"]
+    assert before_p1["honors"] == before_all["honors"]
+
+    standings_before = app_client.get("/api/standings").json()
+    p5_live_before = next(
+        row for row in standings_before["rows"] if row["player_id"] == p5
+    )
+    assert p5_live_before["total"] == 9
+    assert p5_live_before["track_pokemon"] == 9
+    assert p5_live_before["track_captain"] == 0
+    p1_standings_before = app_client.get("/api/standings?period=1").json()
+
+    settled_at = rows(
+        "SELECT settled_at FROM periods WHERE id = :pid", {"pid": pid}
+    )[0]["settled_at"]
+    assert settled_at
+
+    # Later: a real captain withdraw books 临阵脱逃 and promotes p5.
+    fixed_clock.advance(60_000)
+    ops_login(app_client)
+    resp = app_client.post(
+        f"/api/ops/season/captains/{c3}/withdraw",
+        json={"reason": "回归测试递补"},
+    )
+    assert resp.status_code == 200, resp.text
+    wd = resp.json()
+    assert wd["withdrawn"] is True
+    assert wd["substitute"]["player_id"] == p5
+    assert wd["substitute"]["elected_via"] == "substitute"
+    assert wd["penalty"]["title_code"] == "linzhentaotao"
+    assert wd["penalty"]["inserted"] is True
+    assert wd["penalty"]["delta"] == -7
+    cap_rows = {
+        int(r["player_id"]): r
+        for r in rows(
+            "SELECT player_id, status, elected_at, withdrawn_at "
+            "  FROM season_captains WHERE season_id = :sid",
+            {"sid": sid},
+        )
+    }
+    assert cap_rows[p5]["status"] == "active"
+    assert cap_rows[p5]["elected_at"] > settled_at
+    assert cap_rows[c3]["status"] == "withdrawn"
+    assert cap_rows[c3]["withdrawn_at"] > settled_at
+
+    # Settled period-1 honors/history are immutable snapshots: p5's 老六 +5
+    # stays on the pokemon track because p5 was not a captain at settled_at.
+    after_all = _get_honors(app_client)
+    after_p1 = _get_honors(app_client, "period=1")
+    assert after_all["history"] == before_all["history"]
+    assert after_p1["honors"] == before_p1["honors"]
+    assert _honor(after_all, "strongest_pokemon") == strongest_before
+    assert _honor(after_all, "leader_goose") == leader_before
+
+    # Live standings keep FR-9.1 read-time attribution (current captains rows):
+    # p5's total is unchanged but 老六 now attributes to the captain track.
+    standings_after = app_client.get("/api/standings").json()
+    p5_live_after = next(
+        row for row in standings_after["rows"] if row["player_id"] == p5
+    )
+    assert p5_live_after["total"] == 9
+    assert p5_live_after["track_captain"] == 5
+    assert p5_live_after["track_pokemon"] == 4
+
+    # Period-filtered standings use the period's settled_at cutoff, so the
+    # historical period-1 view matches its pre-withdraw snapshot.
+    p1_standings_after = app_client.get("/api/standings?period=1").json()
+    assert p1_standings_after["rows"] == p1_standings_before["rows"]
+
+
 def test_standings_rows_carry_current_honor_markers(
     app_client, fixed_clock, db_path
 ):

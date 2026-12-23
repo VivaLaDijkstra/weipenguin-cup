@@ -1883,6 +1883,20 @@ def _preview_response(
         "season_finished": period_no >= int(season["periods_total"]),
         "summary": preview_summary,
         "matches": preview_summary["matches"],
+        "roster_changes": [
+            {
+                "id": row.get("id"),
+                "team_id": row.get("team_id"),
+                "kind": row.get("kind"),
+                "seq": row.get("seq"),
+                "out_player_id": row.get("out_player_id"),
+                "in_player_id": row.get("in_player_id"),
+                "note": row.get("note"),
+                "decided_by": row.get("decided_by"),
+                "created_at": row.get("created_at"),
+            }
+            for row in ctx.get("roster_changes", ())
+        ],
         "final": preview_summary["final"],
         "final_teams": preview_summary["final_teams"],
         "teams": preview_summary["teams"],

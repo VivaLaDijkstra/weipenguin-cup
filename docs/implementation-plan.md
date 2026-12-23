@@ -161,9 +161,9 @@
 - **依赖**：P2-A、P0-C。
 - **文件边界**：`app/services/draft.py`、`app/routers/draft.py`、`frontend/src/draft.*`。
 - **关键实现约定**：
-  - `draft_picks` 一行代表一个最终 pick，`outcome` 只表达最终是否选中。
+  - `draft_picks` 一行代表一个最终 pick（**无 `outcome` 列**）；`selection_mode` 标记 `manual` / `auto_timeout`（自动归队 `actor_id` 为 NULL）。
   - 超时让位写 `draft_events`，不占用 `draft_picks.pick_no`。
-  - 自动归队的最终 pick 仍进入 `draft_picks`，用 `selection_mode='auto_timeout'` 标记。
+  - 自动归队的最终 pick 仍进入 `draft_picks`，`selection_mode='auto_timeout'`。
   - `draft_state.pick_order` 保存让位后的最终顺序，`draft_events` 保存变更原因。
 - **验收**：TC-12–19、TC-26、TC-27；多人长时间不访问时，下一次请求能按固定 `void_at` 顺序补完所有超时。
 - **并行度**：中。服务端状态机先于页面合入，前端只消费冻结 API。

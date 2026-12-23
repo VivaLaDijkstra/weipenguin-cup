@@ -307,7 +307,7 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 - **上车序号**：`boardings.seq` 取自 `periods.boarding_seq` 单调递增（取号在锁 `periods` 行的写事务内 `boarding_seq += 1` 后取新值），**清车/重新开门都不清零**（旧行已删，新 `seq` 仍更大），按 `seq` 升序取前 16 位为本期宝可梦；重新开门后 `seq` 不变，顺序即此前的「最新上车顺序」。
 - **24h 惰性锁定**：`score_public` 期间任何读请求发现 `now >= score_lock_at` 即落库转 `score_locked` 并拒绝更正（`score-correct` 返回 409）；运营也可提前 `POST /api/ops/season/lock-score`。
 - **选人宽限**：`turn_void_at_ms = turn_started_at_ms + 60_000 + grace_ms`（`config`：`draft.grace_ms = 1500`）；`pick` 在 `now_ms <= turn_void_at_ms` 内到达都算按时，`advance()` 以 `turn_void_at_ms` 判超时并执行让位（需求 FR-5.6）。
-- **放鸽子**：`roster_changes.kind='no_show'`（运营人工标记，仅提示/记录）；**不改变成员集合、不扣分、不影响任何称号结算**（与需求 FR-7.6 一致；是否请奶茶由群内人工执行）。**单次 60 秒超时让位不算放鸽子**（不写 `no_show`）。**例外**：被标记者是**在任话事人且本期已开始选人** → 同事务写「临阵脱逃」−7（`event_key=s{season}:linzhentaotao:{player}`，`board='captain'`，`period_id=NULL`）。
+- **放鸽子**：`roster_changes.kind='no_show'`（运营人工标记，仅提示/记录）；**不改变成员集合、不扣分、不影响任何称号结算**（与需求 FR-7.6 一致；是否请奶茶由群内人工执行）。**单次 60 秒超时让位不算放鸽子**（不写 `no_show`）。**例外**：被标记者是**在任话事人且本期已开始选人** → 同事务写「临阵脱逃」−7（`event_key=s{season}:linzhentaotao:{player}`，`board='captain'`，`period_id=NULL`）。**no_show 标记本身不改成员集合**：选人开始后话事人放鸽子的场次排除/补位，按 FR-7.5 另登记 `roster_changes(kind='substitute'|'less_one', out_player_id=该话事人)`；结算成员集合只看 `roster_changes` 的 `less_one`/`substitute`（`no_show` 永远不参与 `members()`）。
 - **一次性混填的归属**：`points_ledger.board` 对 `once_mixed` 写 NULL，读取时按「`player_id` 是否在 `season_captains`」归 track；其余行写入时确定。
 
 ## 3. API 设计

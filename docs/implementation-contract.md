@@ -8,8 +8,8 @@
 |---|---|
 | `eligible_registered_players(season)` | `players.status IN ('registered','active')` 且 `anonymized_at IS NULL`；`season_exclusions` 只影响候选口径，不减有效报名者 |
 | `eligible_captain_candidates(season)` | 上者中 `willing_captain = 1` 且不在 `season_exclusions` |
-| `active_period_players(period)` | `period_roster` 的 20 人（`role='captain'` 的当期在任 4 席 + 16 宝可梦） |
-| `members(team_id, match_id)` | `period_roster` 该队成员 − 在 `match.played_at` 之前/等于已登记的 `roster_changes(kind IN ('less_one','substitute'))` 的 `out_player` + 同条件的 `substitute.in_player`；`no_show` 不改成员集合；已打完场次不追溯 |
+| `active_period_players(period)` | `period_roster` 的 20 人（`role='captain'` 的当期在任 4 席 + 16 宝可梦）；不含 `roster_changes` 后的换人（按场次用 `members()`） |
+| `members(team_id, match_id)` | `period_teams.captain_id` ∪ `draft_picks(team_id)` 为 base − 在 `match.played_at` 之前/等于已登记的 `roster_changes(kind IN ('less_one','substitute'))` 的 `out_player` + 同条件的 `substitute.in_player`；`no_show` **永远不参与**成员集合（选人开始后话事人放鸽子的场次排除/补位，须按 FR-7.5 另登记 `substitute`/`less_one`，`out_player_id`=该话事人）；已打完场次不追溯；**结算只对 `done`/`forfeit` 调 `members()`**，`pending` 仅用于展示/预演 |
 | `acting_captains(period)` | 读 `period_captains` 表：当期在任 4 席（`source IN ('captain','acting')`），按 `seed_no` 排序 |
 
 ## 2. 出勤 / 在任 4 席（`periods`）
@@ -32,6 +32,7 @@
 - 状态机：原成员 `active→out` 一次；替补 `substitute_in→out` 一次；`in_player_id` 全期唯一（`WHERE in_player_id IS NOT NULL`）；`out_player_id` 唯一（`WHERE kind IN ('less_one','substitute')`）；不能重复/再入。
 - 结算成员集合按 `roster_changes.seq` 回放，`created_at <= match.played_at` 的变更对未开打/当时场次生效；登记前已打完场次按当时集合保留。
 - 替补 = 普通宝可梦身份（记宝可梦 track）。
+- **`no_show` 与成员集合正交**：`no_show` 只作提示/罚则触发（在任话事人 drafting 后 → 临阵脱逃 −7），**不改 `members()`**；要移除缺席者必须另登记 `substitute`（`out_player_id`=缺席者、`in_player_id`=替补）或 `less_one`（`out_player_id`=缺席者）。
 
 ## 5. 比赛结果与称号口径
 

@@ -864,9 +864,11 @@ export async function renderScoreboard(view, ctx) {
         fresh.score_public !== payload.score_public ||
         fresh.published !== payload.published ||
         fresh.new_feedback_open !== payload.new_feedback_open;
+      const unpublishedCountChanged =
+        !fresh.published && fresh.signup_count !== payload.signup_count;
       const playersSig = JSON.stringify(payload.players || []);
       payload = fresh;
-      if (phaseChanged) {
+      if (phaseChanged || unpublishedCountChanged) {
         renderContent();
       } else {
         syncSummaryClock();

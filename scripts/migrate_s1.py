@@ -9,7 +9,7 @@
     3. 校验 title_defs 恰好 22 条 + PRAGMA foreign_key_check 无违规。
 - PostgreSQL（DATABASE_URL）：
     执行 db/migrations/2026-12-s1.sql（幂等：CREATE IF NOT EXISTS /
-    ADD COLUMN IF NOT EXISTS / ON CONFLICT DO NOTHING），再校验 title_defs = 22。
+    ADD COLUMN IF NOT EXISTS；title_defs 按 code UPSERT 纠正分值），再校验 title_defs = 22。
 - 新库（无 players 表）直接按 schema 全新建库；本脚本幂等，可重复执行。
 - `--check`：只校验当前库（不执行迁移）。
 

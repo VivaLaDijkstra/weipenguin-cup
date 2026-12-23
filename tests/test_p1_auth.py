@@ -1,0 +1,1250 @@
+"""P1-A tests: signup, login, logout, /api/me, /api/home, invite gate,
+player/ops session helpers and related security behavior.
+
+All data is synthetic; every test uses the per-test isolated SQLite DB from
+``tests/conftest.py``.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import text
+from starlette.responses import Response
+
+from app import db, session
+from app.routers import pages
+from app.services import players
+
+PASSWORD = "pw-123456"
+DAY_MS = 24 * 60 * 60 * 1000
+_MISSING = object()
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _rows(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    with db.connect() as conn:
+        return [
+            dict(row)
+            for row in conn.execute(text(sql), params or {}).mappings().all()
+        ]
+
+
+def _scalar(sql: str, params: dict[str, Any] | None = None) -> Any:
+    with db.connect() as conn:
+        return conn.execute(text(sql), params or {}).scalar_one()
+
+
+def _create_season(
+    *,
+    status: str = "signup",
+    registration_closed_at: str | None = None,
+    league_url: str | None = None,
+    periods_total: int = 4,
+) -> int:
+    with db.write_connect() as conn:
+        row = conn.execute(
+            text(
+                "INSERT INTO seasons "
+                "  (name, status, periods_total, registration_closed_at, league_url) "
+                "VALUES ('S1', :status, :periods_total, :closed_at, :league_url) "
+                "RETURNING id"
+            ),
+            {
+                "status": status,
+                "periods_total": periods_total,
+                "closed_at": registration_closed_at,
+                "league_url": league_url,
+            },
+        ).scalar_one()
+    return int(row)
+
+
+def _close_registration(status: str = "score_public") -> None:
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "UPDATE seasons SET status = :status, registration_closed_at = :closed_at"
+            ),
+            {"status": status, "closed_at": "2026-01-02T00:00:00.000000+00:00"},
+        )
+
+
+def _payload(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "nickname": "测试玩家",
+        "password": PASSWORD,
+        "mmr": 5000,
+        "steam_friend_code": "123456789",
+        "positions": [1, 3],
+        "allies": [],
+        "rivals": [],
+        "intro": "图一乐",
+        "willing_captain": False,
+    }
+    for key, value in overrides.items():
+        if value is _MISSING:
+            data.pop(key, None)
+        else:
+            data[key] = value
+    return data
+
+
+def _signup(client, *, headers: dict[str, str] | None = None, **overrides: Any):
+    return client.post("/api/signup", json=_payload(**overrides), headers=headers)
+
+
+def _cookie_token(response, name: str = session.PLAYER_SESSION_COOKIE) -> str:
+    return response.cookies[name]
+
+
+# ---------------------------------------------------------------------------
+# Signup happy path & privacy
+# ---------------------------------------------------------------------------
+
+
+def test_signup_happy_path_cookie_session_and_relations(app_client, fixed_clock):
+    _create_season()
+    now_ms = fixed_clock.now_ms
+    resp = _signup(
+        app_client,
+        nickname="  测试  玩家  ",
+        positions=[3, 1, 3],
+        allies=["  朋友甲  ", ""],
+        rivals=["宿敌乙"],
+        intro="  你好 \n 世界  ",
+        willing_captain=True,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"ok": True}
+
+    set_cookie = resp.headers.get("set-cookie", "")
+    lowered = set_cookie.lower()
+    assert "player_session=" in set_cookie
+    assert "httponly" in lowered
+    assert "samesite=lax" in lowered
+    assert "path=/" in lowered
+    assert "max-age=604800" in lowered
+    assert "secure" not in lowered
+
+    token = _cookie_token(resp)
+    assert len(token) == 43
+
+    player_rows = _rows("SELECT * FROM players")
+    assert len(player_rows) == 1
+    player = player_rows[0]
+    assert player["nickname"] == "测试 玩家"
+    assert player["mmr"] == 5000
+    assert player["steam_friend_code"] == "123456789"
+    assert player["positions"] == "1,3"
+    assert player["intro"] == "你好 世界"
+    assert player["willing_captain"] == 1
+    assert player["status"] == "registered"
+    assert player["needs_review"] == 0
+    password_hash = player["password_hash"]
+    assert password_hash.startswith("scrypt$")
+    assert len(password_hash.split("$")) == 3
+    assert PASSWORD not in password_hash
+    assert player["signup_ip_hash"] == hashlib.sha256(b"testclient").hexdigest()
+    assert player["created_at"] == "2026-01-01T00:00:00.000000+00:00"
+    assert player["updated_at"] == "2026-01-01T00:00:00.000000+00:00"
+
+    session_rows = _rows("SELECT * FROM player_sessions")
+    assert len(session_rows) == 1
+    assert session_rows[0]["player_id"] == player["id"]
+    assert session_rows[0]["token_hash"] == hashlib.sha256(token.encode()).hexdigest()
+    assert session_rows[0]["expires_at"] == now_ms // 1000 + 7 * 86400
+
+    relations = _rows(
+        "SELECT from_player, to_player, to_nickname, kind FROM player_relations "
+        "ORDER BY id"
+    )
+    assert relations == [
+        {
+            "from_player": player["id"],
+            "to_player": None,
+            "to_nickname": "朋友甲",
+            "kind": "ally",
+        },
+        {
+            "from_player": player["id"],
+            "to_player": None,
+            "to_nickname": "宿敌乙",
+            "kind": "rival",
+        },
+    ]
+
+    # GET /api/me exposes own private fields, never password/ip-hash material.
+    me_resp = app_client.get("/api/me")
+    assert me_resp.status_code == 200, me_resp.text
+    me = me_resp.json()
+    assert me["player_id"] == player["id"]
+    assert me["nickname"] == "测试 玩家"
+    assert me["mmr"] == 5000
+    assert me["sp"] == 50
+    assert me["positions"] == [1, 3]
+    assert me["intro"] == "你好 世界"
+    assert me["steam_friend_code"] == "123456789"
+    assert me["willing_captain"] is True
+    assert me["allies"] == ["朋友甲"]
+    assert me["rivals"] == ["宿敌乙"]
+    assert me["role"] == "player"
+    assert me["season_status"] == "signup"
+    assert me["can_edit"] is True
+    serialized = json.dumps(me, ensure_ascii=False)
+    assert "password_hash" not in me
+    assert "signup_ip_hash" not in me
+    assert "scrypt" not in serialized
+    assert PASSWORD not in serialized
+
+    # Public home must never leak private fields.
+    home_resp = app_client.get("/api/home")
+    assert home_resp.status_code == 200
+    home = home_resp.json()
+    assert home["signup_count"] == 1
+    assert home["season"]["status"] == "signup"
+    assert home["signup_open"] is True
+    assert home["my"] == {
+        "player_id": player["id"],
+        "nickname": "测试 玩家",
+        "role": "player",
+        "willing_captain": True,
+        "can_edit": True,
+    }
+    assert "123456789" not in home_resp.text
+    assert "scrypt" not in home_resp.text
+    assert PASSWORD not in home_resp.text
+
+
+def test_relation_to_registered_player_resolved_unknown_stays_pending(
+    app_client, fixed_clock
+):
+    _create_season()
+    assert _signup(app_client, nickname="已报名者").status_code == 200
+    target = _rows("SELECT id FROM players WHERE nickname = '已报名者'")[0]
+
+    assert (
+        _signup(
+            app_client,
+            nickname="填写者",
+            allies=["已报名者", "尚未报名者"],
+            rivals=["never-seen"],
+        ).status_code
+        == 200
+    )
+    filler = _rows("SELECT id FROM players WHERE nickname = '填写者'")[0]
+    relations = {
+        row["to_nickname"]: row
+        for row in _rows(
+            "SELECT to_player, to_nickname, kind FROM player_relations "
+            "WHERE from_player = :pid",
+            {"pid": filler["id"]},
+        )
+    }
+    assert relations["已报名者"]["to_player"] == target["id"]
+    assert relations["已报名者"]["kind"] == "ally"
+    assert relations["尚未报名者"]["to_player"] is None
+    assert relations["尚未报名者"]["kind"] == "ally"
+    assert relations["never-seen"]["to_player"] is None
+    assert relations["never-seen"]["kind"] == "rival"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_fragment"),
+    [
+        ({"nickname": _MISSING}, "参赛昵称"),
+        ({"nickname": "   "}, "参赛昵称"),
+        ({"nickname": "长" * 33}, "32"),
+        ({"password": _MISSING}, "密码"),
+        ({"password": "12345"}, "6"),
+        ({"password": "p" * 33}, "32"),
+        ({"password": "      "}, "空白"),
+        ({"mmr": _MISSING}, "MMR"),
+        ({"mmr": 0}, "1–20000"),
+        ({"mmr": 20001}, "1–20000"),
+        ({"mmr": "abc"}, "整数"),
+        ({"mmr": 5000.5}, "整数"),
+        ({"steam_friend_code": _MISSING}, "Steam"),
+        ({"steam_friend_code": "1234"}, "5–20"),
+        ({"steam_friend_code": "1" * 21}, "5–20"),
+        ({"steam_friend_code": "12ab56"}, "5–20"),
+        ({"positions": _MISSING}, "位置"),
+        ({"positions": None}, "位置"),
+        ({"positions": []}, "位置"),
+        ({"positions": "1,2"}, "格式"),
+        ({"positions": [0, 6]}, "1–5"),
+        ({"positions": ["x"]}, "1–5"),
+        ({"positions": [True]}, "1–5"),
+        ({"intro": "字" * 121}, "120"),
+        ({"allies": ["甲", "乙", "丙"]}, "最多"),
+        ({"rivals": ["甲", "乙", "丙"]}, "最多"),
+        ({"allies": ["测试玩家"]}, "自己"),
+        ({"rivals": ["  测试玩家  "]}, "自己"),
+        ({"allies": ["某人"], "rivals": ["某人"]}, "同时"),
+        ({"allies": ["某人", "某人"]}, "重复"),
+        ({"allies": "某人"}, "列表"),
+        ({"allies": [123]}, "格式"),
+        ({"willing_captain": "yes"}, "布尔"),
+    ],
+)
+def test_signup_validation_errors(
+    app_client, fixed_clock, overrides, expected_fragment
+):
+    _create_season()
+    # Distinct source IP per case so the signup failure counter never trips.
+    idx = int(hashlib.sha256(expected_fragment.encode()).hexdigest()[:8], 16) % 200 + 1
+    token = app_client.post(
+        "/api/signup",
+        json=_payload(**overrides),
+        headers={"x-forwarded-for": f"203.0.113.{idx}"},
+    )
+    assert token.status_code == 400, token.text
+    body = token.json()
+    assert expected_fragment in body["detail"]
+    assert body["code"] == "validation_error"
+    assert _scalar("SELECT COUNT(*) FROM players") == 0
+    assert _scalar("SELECT COUNT(*) FROM player_sessions") == 0
+
+
+def test_signup_validation_missing_and_non_object_body(app_client, fixed_clock):
+    _create_season()
+    headers = {"x-forwarded-for": "203.0.113.201"}
+    assert app_client.post("/api/signup", headers=headers).status_code == 400
+    resp = app_client.post("/api/signup", json=["not", "object"], headers=headers)
+    assert resp.status_code == 400
+    assert "JSON 对象" in resp.json()["detail"]
+    bad = app_client.post(
+        "/api/signup",
+        content=b"{not-json",
+        headers={**headers, "content-type": "application/json"},
+    )
+    assert bad.status_code == 400
+    assert _scalar("SELECT COUNT(*) FROM players") == 0
+
+
+def test_signup_duplicate_nickname_409(app_client, fixed_clock):
+    _create_season()
+    assert _signup(app_client, nickname="重复 昵称").status_code == 200
+    dup = _signup(app_client, nickname="重复 昵称", headers={"x-forwarded-for": "203.0.113.5"})
+    assert dup.status_code == 409
+    body = dup.json()
+    assert body["code"] == "state_conflict"
+    assert "已被使用" in body["detail"]
+    # Whitespace compression makes "重复  昵称" collide with "重复 昵称".
+    dup2 = _signup(
+        app_client, nickname="重复   昵称", headers={"x-forwarded-for": "203.0.113.6"}
+    )
+    assert dup2.status_code == 409
+    assert _scalar("SELECT COUNT(*) FROM players") == 1
+
+
+def test_signup_closed_registration_409(app_client, fixed_clock):
+    # No season row yet -> not open.
+    assert _signup(app_client).status_code == 409
+
+    _create_season()
+    _close_registration("score_public")
+    closed = _signup(app_client, headers={"x-forwarded-for": "203.0.113.7"})
+    assert closed.status_code == 409
+    assert closed.json()["code"] == "state_conflict"
+    assert _scalar("SELECT COUNT(*) FROM players") == 0
+
+    # registration_closed_at alone also closes signup.
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "UPDATE seasons SET status = 'signup', registration_closed_at = :t"
+            ),
+            {"t": "2026-01-01T00:00:00.000000+00:00"},
+        )
+    assert (
+        _signup(app_client, headers={"x-forwarded-for": "203.0.113.8"}).status_code
+        == 409
+    )
+
+    # Reopening (reopen-registration) makes signup possible again.
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "UPDATE seasons SET status = 'signup', registration_closed_at = NULL"
+            )
+        )
+    reopened = _signup(app_client, nickname="重开报名者", headers={"x-forwarded-for": "203.0.113.9"})
+    assert reopened.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Invite gate
+# ---------------------------------------------------------------------------
+
+
+def test_invite_gating_and_cookie(app_client, fixed_clock, monkeypatch):
+    _create_season()
+    monkeypatch.setenv("INVITE_CODE", "invite-123")
+    app_client.cookies.clear()
+
+    # No invite at all -> 403.
+    denied = _signup(app_client, headers={"x-forwarded-for": "203.0.113.10"})
+    assert denied.status_code == 403
+    assert denied.json()["code"] == "forbidden"
+    assert "邀请码" in denied.json()["detail"]
+    assert _scalar("SELECT COUNT(*) FROM players") == 0
+
+    # /api/invite input validation.
+    assert app_client.post("/api/invite", json={}).status_code == 400
+    assert app_client.post("/api/invite", json={"invite": "   "}).status_code == 400
+    wrong = app_client.post("/api/invite", json={"invite": "bad-code"})
+    assert wrong.status_code == 403
+    assert "邀请码" in wrong.json()["detail"]
+    assert app_client.cookies.get(session.INVITE_COOKIE) is None
+
+    # Correct invite sets HttpOnly cookie.
+    ok = app_client.post("/api/invite", json={"invite": "  invite-123  "})
+    assert ok.status_code == 200
+    assert ok.json() == {"ok": True}
+    invite_cookie = ok.headers.get("set-cookie", "")
+    assert "invite=invite-123" in invite_cookie
+    assert "httponly" in invite_cookie.lower()
+    assert "samesite=lax" in invite_cookie.lower()
+    assert "path=/" in invite_cookie.lower()
+    assert app_client.cookies.get(session.INVITE_COOKIE) == "invite-123"
+
+    # Cookie alone satisfies signup.
+    first = _signup(app_client, nickname="有邀请甲", headers={"x-forwarded-for": "203.0.113.11"})
+    assert first.status_code == 200
+
+    # Body invite_code works without cookie.
+    app_client.cookies.clear()
+    second = _signup(
+        app_client,
+        nickname="有邀请乙",
+        invite_code="invite-123",
+        headers={"x-forwarded-for": "203.0.113.12"},
+    )
+    assert second.status_code == 200
+
+    # Wrong body code + no cookie -> 403.
+    app_client.cookies.clear()
+    third = _signup(
+        app_client,
+        nickname="有邀请丙",
+        invite_code="bad-code",
+        headers={"x-forwarded-for": "203.0.113.13"},
+    )
+    assert third.status_code == 403
+    assert _scalar("SELECT COUNT(*) FROM players") == 2
+
+    # No INVITE_CODE configured: /api/invite returns ok without cookie; signup open.
+    monkeypatch.delenv("INVITE_CODE", raising=False)
+    app_client.cookies.clear()
+    no_gate = app_client.post("/api/invite", json={})
+    assert no_gate.status_code == 200
+    assert no_gate.json() == {"ok": True}
+    assert "set-cookie" not in no_gate.headers
+    fourth = _signup(app_client, nickname="无邀请丁", headers={"x-forwarded-for": "203.0.113.14"})
+    assert fourth.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Login / logout
+# ---------------------------------------------------------------------------
+
+
+def test_login_success_wrong_password_hash_and_missing(app_client, fixed_clock):
+    _create_season()
+    assert _signup(app_client, nickname="登录甲").status_code == 200
+    signup_token = app_client.cookies.get(session.PLAYER_SESSION_COOKIE)
+    assert signup_token
+    stored_hash = _scalar("SELECT password_hash FROM players WHERE nickname = '登录甲'")
+    assert stored_hash.startswith("scrypt$")
+    assert PASSWORD not in stored_hash
+
+    app_client.cookies.clear()
+
+    # Missing fields -> 400.
+    missing = app_client.post("/api/login", json={"nickname": "登录甲"})
+    assert missing.status_code == 400
+    assert missing.json()["code"] == "validation_error"
+    empty_pw = app_client.post(
+        "/api/login", json={"nickname": "登录甲", "password": ""}
+    )
+    assert empty_pw.status_code == 400
+    assert app_client.post("/api/login", json={}).status_code == 400
+
+    # Wrong credentials -> 401 with identical Chinese detail.
+    unknown = app_client.post(
+        "/api/login", json={"nickname": "不存在的人", "password": PASSWORD}
+    )
+    wrong_pw = app_client.post(
+        "/api/login", json={"nickname": "登录甲", "password": "wrong-pass"}
+    )
+    assert unknown.status_code == 401
+    assert wrong_pw.status_code == 401
+    assert unknown.json() == wrong_pw.json()
+    assert "昵称或密码错误" in wrong_pw.json()["detail"]
+    assert unknown.json()["code"] == "unauthorized"
+
+    assert (
+        _scalar(
+            "SELECT COUNT(*) FROM rate_limit_events WHERE bucket = 'login_fail_ip'"
+        )
+        == 2
+    )
+    assert (
+        _scalar(
+            "SELECT COUNT(*) FROM rate_limit_events WHERE bucket = 'login_fail_nick'"
+        )
+        == 2
+    )
+
+    # Correct login -> 200 + fresh session cookie.
+    good = app_client.post(
+        "/api/login", json={"nickname": "  登录甲  ", "password": PASSWORD}
+    )
+    assert good.status_code == 200, good.text
+    assert good.json() == {"ok": True}
+    login_cookie = good.headers.get("set-cookie", "")
+    assert "player_session=" in login_cookie
+    assert "httponly" in login_cookie.lower()
+    login_token = _cookie_token(good)
+    assert login_token != signup_token
+
+    sessions = _rows("SELECT * FROM player_sessions ORDER BY expires_at, player_id")
+    assert len(sessions) == 2
+    hashes = {row["token_hash"] for row in sessions}
+    assert hashlib.sha256(login_token.encode()).hexdigest() in hashes
+    assert hashlib.sha256(signup_token.encode()).hexdigest() in hashes
+    assert all(row["expires_at"] == fixed_clock.now_ms // 1000 + 7 * 86400 for row in sessions)
+
+    # Successful login clears this IP's and this nickname's failure counters.
+    assert (
+        _scalar(
+            "SELECT COUNT(*) FROM rate_limit_events WHERE bucket = 'login_fail_ip'"
+        )
+        == 0
+    )
+    assert (
+        _scalar(
+            "SELECT COUNT(*) FROM rate_limit_events "
+            " WHERE bucket = 'login_fail_nick' AND key_hash = :key",
+            {"key": players.hash_key("nickname", "登录甲")},
+        )
+        == 0
+    )
+    assert app_client.get("/api/me").status_code == 200
+
+    # Same password for two users yields different per-user salts/hashes.
+    assert _signup(app_client, nickname="登录乙").status_code == 200
+    other_hash = _scalar("SELECT password_hash FROM players WHERE nickname = '登录乙'")
+    assert other_hash != stored_hash
+    assert other_hash.startswith("scrypt$")
+
+    # Withdrawn/anonymized accounts cannot log in.
+    with db.write_connect() as conn:
+        conn.execute(
+            text("UPDATE players SET status = 'withdrawn' WHERE nickname = '登录乙'")
+        )
+    app_client.cookies.clear()
+    withdrawn = app_client.post(
+        "/api/login", json={"nickname": "登录乙", "password": PASSWORD}
+    )
+    assert withdrawn.status_code == 401
+    assert "昵称或密码错误" in withdrawn.json()["detail"]
+
+
+def test_login_rate_limit_ip_and_nickname(app_client, fixed_clock):
+    _create_season()
+    assert _signup(app_client, nickname="限速用户").status_code == 200
+    app_client.cookies.clear()
+
+    # 10 failures from one IP -> 11th blocked with 429 even with right password.
+    for _ in range(10):
+        resp = app_client.post(
+            "/api/login",
+            json={"nickname": "限速用户", "password": "wrong-pass"},
+            headers={"x-forwarded-for": "198.51.100.10"},
+        )
+        assert resp.status_code == 401
+    blocked = app_client.post(
+        "/api/login",
+        json={"nickname": "限速用户", "password": PASSWORD},
+        headers={"x-forwarded-for": "198.51.100.10"},
+    )
+    assert blocked.status_code == 429
+    assert blocked.json()["code"] == "rate_limited"
+
+    # After 15 minutes the window expires and login works again.
+    fixed_clock.advance(15 * 60 * 1000 + 1000)
+    recovered = app_client.post(
+        "/api/login",
+        json={"nickname": "限速用户", "password": PASSWORD},
+        headers={"x-forwarded-for": "198.51.100.10"},
+    )
+    assert recovered.status_code == 200
+
+    # Nickname dimension: 10 failures across different IPs block the nickname.
+    app_client.cookies.clear()
+    for index in range(10):
+        resp = app_client.post(
+            "/api/login",
+            json={"nickname": "限速用户", "password": "wrong-pass"},
+            headers={"x-forwarded-for": f"198.51.100.{20 + index}"},
+        )
+        assert resp.status_code == 401
+    blocked_nick = app_client.post(
+        "/api/login",
+        json={"nickname": "限速用户", "password": PASSWORD},
+        headers={"x-forwarded-for": "198.51.100.30"},
+    )
+    assert blocked_nick.status_code == 429
+    fixed_clock.advance(15 * 60 * 1000 + 1000)
+    ok = app_client.post(
+        "/api/login",
+        json={"nickname": "限速用户", "password": PASSWORD},
+        headers={"x-forwarded-for": "198.51.100.30"},
+    )
+    assert ok.status_code == 200
+
+
+def test_login_ip_attempt_cap(app_client, fixed_clock, monkeypatch):
+    _create_season()
+    assert _signup(app_client, nickname="尝试上限").status_code == 200
+    app_client.cookies.clear()
+    monkeypatch.setattr(pages, "LOGIN_IP_ATTEMPT_LIMIT", 3)
+    headers = {"x-forwarded-for": "198.51.100.50"}
+    for _ in range(3):
+        resp = app_client.post(
+            "/api/login",
+            json={"nickname": "尝试上限", "password": PASSWORD},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+    capped = app_client.post(
+        "/api/login",
+        json={"nickname": "尝试上限", "password": PASSWORD},
+        headers=headers,
+    )
+    assert capped.status_code == 429
+
+
+def test_logout_deletes_current_session_and_clears_cookie(app_client, fixed_clock):
+    _create_season()
+    signup_resp = _signup(app_client, nickname="登出用户")
+    assert signup_resp.status_code == 200
+    token1 = _cookie_token(signup_resp)
+
+    login_resp = app_client.post(
+        "/api/login", json={"nickname": "登出用户", "password": PASSWORD}
+    )
+    assert login_resp.status_code == 200
+    token2 = _cookie_token(login_resp)
+    assert token2 != token1
+    assert _scalar("SELECT COUNT(*) FROM player_sessions") == 2
+
+    out = app_client.post("/api/logout")
+    assert out.status_code == 200
+    assert out.json() == {"ok": True}
+    clear_header = out.headers.get("set-cookie", "")
+    assert "player_session=" in clear_header
+    assert "max-age=0" in clear_header.lower()
+
+    # Only the current session row is removed.
+    remaining = _rows("SELECT token_hash FROM player_sessions")
+    assert len(remaining) == 1
+    assert remaining[0]["token_hash"] == hashlib.sha256(token1.encode()).hexdigest()
+
+    # Cleared cookie -> 401; old token2 -> 401; other token1 still valid.
+    app_client.cookies.clear()
+    assert app_client.get("/api/me").status_code == 401
+    stale = app_client.get(
+        "/api/me", headers={"cookie": f"player_session={token2}"}
+    )
+    assert stale.status_code == 401
+    alive = app_client.get(
+        "/api/me", headers={"cookie": f"player_session={token1}"}
+    )
+    assert alive.status_code == 200
+    assert alive.json()["nickname"] == "登出用户"
+
+    # Logout without any session -> 401.
+    assert app_client.post("/api/logout").status_code == 401
+
+    # Logging out via explicit cookie removes the remaining session.
+    out2 = app_client.post(
+        "/api/logout", headers={"cookie": f"player_session={token1}"}
+    )
+    assert out2.status_code == 200
+    assert _scalar("SELECT COUNT(*) FROM player_sessions") == 0
+
+
+# ---------------------------------------------------------------------------
+# GET / PUT /api/me
+# ---------------------------------------------------------------------------
+
+
+def test_me_requires_auth(app_client, fixed_clock):
+    _create_season()
+    me = app_client.get("/api/me")
+    assert me.status_code == 401
+    assert me.json()["code"] == "unauthorized"
+    put = app_client.put("/api/me", json={"mmr": 6000})
+    assert put.status_code == 401
+
+
+def test_put_me_updates_relations_password_and_locks_after_close(
+    app_client, fixed_clock
+):
+    _create_season()
+    assert _signup(app_client, nickname="已报名对手", mmr=4100).status_code == 200
+    target_id = _scalar("SELECT id FROM players WHERE nickname = '已报名对手'")
+
+    assert (
+        _signup(
+            app_client,
+            nickname="资料用户",
+            allies=["朋友甲"],
+            rivals=["宿敌乙"],
+        ).status_code
+        == 200
+    )
+    my_id = _scalar("SELECT id FROM players WHERE nickname = '资料用户'")
+    created_at = _scalar("SELECT created_at FROM players WHERE id = :id", {"id": my_id})
+
+    # Partial update: only provided fields change.
+    fixed_clock.advance(1000)
+    resp = app_client.put(
+        "/api/me",
+        json={
+            "mmr": 6400,
+            "positions": [2, 4, 2],
+            "intro": "  更新后的 介绍 ",
+            "steam_friend_code": "987654321",
+            "willing_captain": True,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"ok": True}
+    me = app_client.get("/api/me").json()
+    assert me["mmr"] == 6400
+    assert me["sp"] == 64
+    assert me["positions"] == [2, 4]
+    assert me["intro"] == "更新后的 介绍"
+    assert me["steam_friend_code"] == "987654321"
+    assert me["willing_captain"] is True
+    assert me["nickname"] == "资料用户"
+    assert me["allies"] == ["朋友甲"]
+    assert me["rivals"] == ["宿敌乙"]
+    row = _rows("SELECT * FROM players WHERE id = :id", {"id": my_id})[0]
+    assert row["created_at"] == created_at
+    assert row["updated_at"] == "2026-01-01T00:00:01.000000+00:00"
+
+    # Nickname is immutable.
+    rename = app_client.put("/api/me", json={"nickname": "改名"})
+    assert rename.status_code == 400
+    assert "不可修改" in rename.json()["detail"]
+    same_name = app_client.put("/api/me", json={"nickname": "资料用户"})
+    assert same_name.status_code == 200
+
+    # Relations: provided kinds are replaced, pending targets stored with NULL id.
+    rel = app_client.put(
+        "/api/me",
+        json={"allies": ["已报名对手", "待报名甲"], "rivals": []},
+    )
+    assert rel.status_code == 200
+    assert rel.json() == {"ok": True}
+    rel_rows = _rows(
+        "SELECT to_player, to_nickname, kind FROM player_relations "
+        "WHERE from_player = :pid ORDER BY id",
+        {"pid": my_id},
+    )
+    assert rel_rows[0]["to_nickname"] == "已报名对手"
+    assert rel_rows[0]["to_player"] == target_id
+    assert rel_rows[0]["kind"] == "ally"
+    assert rel_rows[1]["to_nickname"] == "待报名甲"
+    assert rel_rows[1]["to_player"] is None
+    assert rel_rows[1]["kind"] == "ally"
+    me = app_client.get("/api/me").json()
+    assert me["allies"] == ["已报名对手", "待报名甲"]
+    assert me["rivals"] == []
+
+    # Only provided kind is replaced; the other is preserved.
+    assert app_client.put("/api/me", json={"rivals": ["朋友丙"]}).status_code == 200
+    me = app_client.get("/api/me").json()
+    assert me["allies"] == ["已报名对手", "待报名甲"]
+    assert me["rivals"] == ["朋友丙"]
+
+    # Cross-kind conflict against existing relations is rejected.
+    conflict = app_client.put("/api/me", json={"allies": ["朋友丙"]})
+    assert conflict.status_code == 400
+    assert "同时" in conflict.json()["detail"]
+    self_rel = app_client.put("/api/me", json={"allies": ["资料用户"]})
+    assert self_rel.status_code == 400
+    too_many = app_client.put("/api/me", json={"allies": ["甲", "乙", "丙"]})
+    assert too_many.status_code == 400
+    me = app_client.get("/api/me").json()
+    assert me["allies"] == ["已报名对手", "待报名甲"]
+    assert me["rivals"] == ["朋友丙"]
+
+    # Password change.
+    old_hash = _scalar("SELECT password_hash FROM players WHERE id = :id", {"id": my_id})
+    changed = app_client.put("/api/me", json={"password": "new-pass2"})
+    assert changed.status_code == 200
+    new_hash = _scalar("SELECT password_hash FROM players WHERE id = :id", {"id": my_id})
+    assert new_hash != old_hash and new_hash.startswith("scrypt$")
+    old_login = app_client.post(
+        "/api/login", json={"nickname": "资料用户", "password": PASSWORD}
+    )
+    assert old_login.status_code == 401
+    new_login = app_client.post(
+        "/api/login", json={"nickname": "资料用户", "password": "new-pass2"}
+    )
+    assert new_login.status_code == 200
+
+    # Empty/omitted password leaves it unchanged.
+    empty_pw = app_client.put("/api/me", json={"password": ""})
+    assert empty_pw.status_code == 200
+    assert (
+        app_client.post(
+            "/api/login", json={"nickname": "资料用户", "password": "new-pass2"}
+        ).status_code
+        == 200
+    )
+    short_pw = app_client.put("/api/me", json={"password": "123"})
+    assert short_pw.status_code == 400
+    assert "6" in short_pw.json()["detail"]
+
+    # Close registration: reads still work with can_edit False, writes 409.
+    _close_registration("score_public")
+    me_after = app_client.get("/api/me")
+    assert me_after.status_code == 200
+    assert me_after.json()["can_edit"] is False
+    assert me_after.json()["season_status"] == "score_public"
+    assert me_after.json()["mmr"] == 6400
+    locked = app_client.put("/api/me", json={"mmr": 7000})
+    assert locked.status_code == 409
+    assert locked.json()["code"] == "state_conflict"
+    assert "报名" in locked.json()["detail"]
+    locked_invalid = app_client.put("/api/me", json={"mmr": 0})
+    assert locked_invalid.status_code == 409
+    assert _scalar("SELECT mmr FROM players WHERE id = :id", {"id": my_id}) == 6400
+
+    new_signup = _signup(
+        app_client, nickname="截止后新用户", headers={"x-forwarded-for": "203.0.113.50"}
+    )
+    assert new_signup.status_code == 409
+    assert _scalar("SELECT COUNT(*) FROM players WHERE nickname = '截止后新用户'") == 0
+
+
+def test_me_session_expiry_and_sliding_renewal(app_client, fixed_clock):
+    _create_season()
+    signup = _signup(app_client, nickname="会话用户")
+    assert signup.status_code == 200
+    token = _cookie_token(signup)
+    expires_at = fixed_clock.now_ms // 1000 + 7 * 86400
+    assert _scalar("SELECT expires_at FROM player_sessions") == expires_at
+
+    # remaining == exactly 3 days: neither GET nor PUT renews (strict < 3 days).
+    fixed_clock.advance(4 * DAY_MS)
+    assert app_client.get("/api/me").status_code == 200
+    assert _scalar("SELECT expires_at FROM player_sessions") == expires_at
+    put_boundary = app_client.put("/api/me", json={"mmr": 5001})
+    assert put_boundary.status_code == 200
+    assert "set-cookie" not in put_boundary.headers
+    assert _scalar("SELECT expires_at FROM player_sessions") == expires_at
+
+    # remaining == 2 days: GET still read-only, PUT renews to now + 7d + re-sends cookie.
+    fixed_clock.advance(1 * DAY_MS)
+    assert app_client.get("/api/me").status_code == 200
+    assert _scalar("SELECT expires_at FROM player_sessions") == expires_at
+    put_renew = app_client.put("/api/me", json={"mmr": 5002})
+    assert put_renew.status_code == 200
+    renew_header = put_renew.headers.get("set-cookie", "")
+    assert "player_session=" in renew_header
+    assert "max-age=604800" in renew_header.lower()
+    new_expires = fixed_clock.now_ms // 1000 + 7 * 86400
+    assert _scalar("SELECT expires_at FROM player_sessions") == new_expires
+    assert _cookie_token(put_renew) == token
+
+    # Still valid before renewed expiry.
+    fixed_clock.advance(6 * DAY_MS)
+    assert app_client.get("/api/me").status_code == 200
+
+    # Past renewed expiry: session invalid; GET/PUT 401; password login recovers.
+    fixed_clock.advance(2 * DAY_MS)
+    expired = app_client.get("/api/me")
+    assert expired.status_code == 401
+    assert app_client.put("/api/me", json={"mmr": 5003}).status_code == 401
+    relogin = app_client.post(
+        "/api/login", json={"nickname": "会话用户", "password": PASSWORD}
+    )
+    assert relogin.status_code == 200
+    assert app_client.get("/api/me").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# /api/home
+# ---------------------------------------------------------------------------
+
+
+def test_home_empty_schema_and_summary(app_client, fixed_clock, monkeypatch):
+    empty = app_client.get("/api/home")
+    assert empty.status_code == 200
+    body = empty.json()
+    assert body["season"] is None
+    assert body["league_url"] is None
+    assert body["signup_open"] is False
+    assert body["signup_count"] == 0
+    assert body["invite_required"] is False
+    assert body["period"] is None
+    assert body["my"] is None
+    assert [todo["key"] for todo in body["todos"]] == ["login"]
+
+    season_id = _create_season(league_url="https://example.invalid/league")
+    with db.write_connect() as conn:
+        period_id = int(
+            conn.execute(
+                text(
+                    "INSERT INTO periods (season_id, period_no, status) "
+                    "VALUES (:sid, 1, 'boarding') RETURNING id"
+                ),
+                {"sid": season_id},
+            ).scalar_one()
+        )
+
+    monkeypatch.setenv("INVITE_CODE", "invite-xyz")
+    body = app_client.get("/api/home").json()
+    assert body["season"]["status"] == "signup"
+    assert body["league_url"] == "https://example.invalid/league"
+    assert body["signup_open"] is True
+    assert body["invite_required"] is True
+    assert body["period"]["id"] == period_id
+    assert body["period"]["period_no"] == 1
+    assert body["period"]["status"] == "boarding"
+    assert body["period"]["boarding_count"] == 0
+    assert body["period"]["roster_count"] == 0
+    assert body["period"]["captains_present"] == 0
+    assert [todo["key"] for todo in body["todos"]] == ["signup", "login"]
+    monkeypatch.delenv("INVITE_CODE", raising=False)
+
+    # Signup (with invite code in body) -> home shows my role & effective count.
+    signed = _signup(
+        app_client,
+        nickname="大厅用户",
+        invite_code="invite-xyz",
+        willing_captain=True,
+    )
+    assert signed.status_code == 200
+    player_id = _scalar("SELECT id FROM players WHERE nickname = '大厅用户'")
+    body = app_client.get("/api/home").json()
+    assert body["signup_count"] == 1
+    assert body["my"]["role"] == "player"
+    assert body["my"]["willing_captain"] is True
+    assert body["my"]["can_edit"] is True
+    assert [todo["key"] for todo in body["todos"]] == ["me"]
+
+    # Withdrawn players are not counted as effective signups.
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO players (nickname, status) VALUES ('已退出', 'withdrawn')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO boardings (period_id, player_id, status, seq) "
+                "VALUES (:pid, :player_id, 'on', 1)"
+            ),
+            {"pid": period_id, "player_id": player_id},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO period_captain_presence (period_id, player_id, present) "
+                "VALUES (:pid, :player_id, 1)"
+            ),
+            {"pid": period_id, "player_id": player_id},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO period_roster "
+                "  (period_id, player_id, role, slot_no, mmr, sp) "
+                "VALUES (:pid, :player_id, 'pokemon', 1, 5000, 50)"
+            ),
+            {"pid": period_id, "player_id": player_id},
+        )
+    body = app_client.get("/api/home").json()
+    assert body["signup_count"] == 1
+    assert body["period"]["boarding_count"] == 1
+    assert body["period"]["roster_count"] == 1
+    assert body["period"]["captains_present"] == 1
+
+    # Active elected captain -> role "captain"; closed signup -> can_edit false + vote todo.
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO season_captains "
+                "  (season_id, player_id, seed_no, elected_via, status) "
+                "VALUES (:sid, :pid, 1, 'main', 'active')"
+            ),
+            {"sid": season_id, "pid": player_id},
+        )
+    _close_registration("captain_vote")
+    body = app_client.get("/api/home").json()
+    assert body["signup_open"] is False
+    assert body["my"]["role"] == "captain"
+    assert body["my"]["can_edit"] is False
+    assert [todo["key"] for todo in body["todos"]] == ["me", "vote"]
+
+
+# ---------------------------------------------------------------------------
+# Rate limits on the other write endpoints + CSRF guard
+# ---------------------------------------------------------------------------
+
+
+def test_invite_me_and_signup_rate_limits(app_client, fixed_clock, monkeypatch):
+    _create_season()
+
+    # /api/invite: per-IP limit; XFF uses the last (edge-appended) entry.
+    monkeypatch.setattr(pages, "INVITE_IP_LIMIT", 2)
+    headers_a = {"x-forwarded-for": "203.0.113.60, 198.51.100.70"}
+    assert app_client.post("/api/invite", json={"invite": "x"}, headers=headers_a).status_code == 200
+    assert app_client.post("/api/invite", json={"invite": "x"}, headers=headers_a).status_code == 200
+    limited = app_client.post("/api/invite", json={"invite": "x"}, headers=headers_a)
+    assert limited.status_code == 429
+    assert limited.json()["code"] == "rate_limited"
+    other_ip = {"x-forwarded-for": "10.0.0.1, 198.51.100.71"}
+    assert app_client.post("/api/invite", json={"invite": "x"}, headers=other_ip).status_code == 200
+
+    # /api/signup: failures only; limit trips after configured failure count.
+    monkeypatch.setattr(pages, "SIGNUP_FAIL_IP_LIMIT", 2)
+    bad_ip = {"x-forwarded-for": "198.51.100.80"}
+    for _ in range(2):
+        resp = _signup(app_client, mmr=0, headers=bad_ip)
+        assert resp.status_code == 400
+    blocked = _signup(app_client, nickname="被限速", headers=bad_ip)
+    assert blocked.status_code == 429
+    assert _scalar("SELECT COUNT(*) FROM players") == 0
+    different_ip = _signup(
+        app_client, nickname="没被限速", headers={"x-forwarded-for": "198.51.100.81"}
+    )
+    assert different_ip.status_code == 200
+
+    # /api/me: counted per player_id (not IP).
+    monkeypatch.setattr(pages, "ME_UPDATE_PLAYER_LIMIT", 2)
+    assert app_client.put("/api/me", json={"mmr": 5001}).status_code == 200
+    assert app_client.put("/api/me", json={"mmr": 5002}).status_code == 200
+    me_limited = app_client.put("/api/me", json={"mmr": 5003})
+    assert me_limited.status_code == 429
+    assert me_limited.json()["code"] == "rate_limited"
+
+
+def test_write_endpoints_reject_cross_site_requests(app_client, fixed_clock):
+    _create_season()
+    evil = {"origin": "https://evil.invalid"}
+    cross = _signup(app_client, headers=evil)
+    assert cross.status_code == 403
+    assert cross.json()["code"] == "forbidden"
+    assert _scalar("SELECT COUNT(*) FROM players") == 0
+
+    assert (
+        app_client.post("/api/invite", json={"invite": "x"}, headers=evil).status_code
+        == 403
+    )
+    assert (
+        app_client.post(
+            "/api/login", json={"nickname": "a", "password": "b"}, headers=evil
+        ).status_code
+        == 403
+    )
+    cross_site = _signup(app_client, headers={"sec-fetch-site": "cross-site"})
+    assert cross_site.status_code == 403
+
+    same_origin = _signup(
+        app_client,
+        headers={
+            "origin": str(app_client.base_url).rstrip("/"),
+            "sec-fetch-site": "same-origin",
+        },
+    )
+    assert same_origin.status_code == 200
+
+    # Logout/me PUT also guarded; session stays valid after rejected logout.
+    assert app_client.post("/api/logout", headers=evil).status_code == 403
+    assert app_client.get("/api/me").status_code == 200
+    assert (
+        app_client.put(
+            "/api/me",
+            json={"mmr": 5100},
+            headers={"sec-fetch-site": "cross-site"},
+        ).status_code
+        == 403
+    )
+    assert app_client.get("/api/me").json()["mmr"] == 5000
+
+
+# ---------------------------------------------------------------------------
+# Session helpers (direct unit tests)
+# ---------------------------------------------------------------------------
+
+
+def test_session_helpers_and_cookie_flags(app_client, fixed_clock, monkeypatch):
+    now_ms = fixed_clock.now_ms
+    assert session.digest("abc") == hashlib.sha256(b"abc").hexdigest()
+    token_a, token_b = session.make_token(), session.make_token()
+    assert len(token_a) == 43 and token_a != token_b
+
+    with db.write_connect() as conn:
+        player_id = int(
+            conn.execute(
+                text("INSERT INTO players (nickname) VALUES ('直连用户') RETURNING id")
+            ).scalar_one()
+        )
+        player_token = session.issue_player_session(conn, player_id)
+
+    with db.connect() as conn:
+        looked = session.lookup_player_session(conn, player_token)
+        assert looked is not None
+        assert looked["id"] == player_id
+        assert looked["player_id"] == player_id
+        assert looked["nickname"] == "直连用户"
+        assert looked["session_expires_at"] == now_ms // 1000 + 7 * 86400
+        assert "password_hash" not in looked
+        assert session.lookup_player_session(conn, "nope") is None
+        assert session.lookup_player_session(conn, None) is None
+
+        # Remaining 5 days: touch does nothing.
+        with db.write_tx(conn):
+            session.touch_player_session(
+                conn, player_token, now_ms=now_ms + 2 * DAY_MS
+            )
+        assert (
+            conn.execute(
+                text("SELECT expires_at FROM player_sessions WHERE player_id = :pid"),
+                {"pid": player_id},
+            ).scalar_one()
+            == now_ms // 1000 + 7 * 86400
+        )
+
+        # Remaining 2 days: touch extends to now + 7d.
+        later_ms = now_ms + 5 * DAY_MS
+        with db.write_tx(conn):
+            session.touch_player_session(conn, player_token, now_ms=later_ms)
+        assert (
+            conn.execute(
+                text("SELECT expires_at FROM player_sessions WHERE player_id = :pid"),
+                {"pid": player_id},
+            ).scalar_one()
+            == later_ms // 1000 + 7 * 86400
+        )
+
+    # Expired token is rejected.
+    with db.connect() as conn:
+        assert (
+            session.lookup_player_session(conn, player_token, now_ms=later_ms + 7 * DAY_MS)
+            is None
+        )
+
+    # Ops sessions: 12h TTL; require_ops 401 missing / 403 invalid.
+    with db.write_connect() as conn:
+        ops_token = session.issue_ops_session(conn)
+    assert len(ops_token) == 43
+    with db.connect() as conn:
+        ops = session.lookup_ops_session(conn, ops_token)
+        assert ops is not None
+        assert ops["token_hash"] == session.digest(ops_token)
+        assert ops["expires_at"] == now_ms // 1000 + 12 * 3600
+        assert ops["created_at"] == "2026-01-01T00:00:00.000000+00:00"
+        assert session.lookup_ops_session(conn, "bad") is None
+
+        good_req = SimpleNamespace(cookies={session.OPS_SESSION_COOKIE: ops_token})
+        assert session.require_ops(conn, good_req) is None
+
+        with pytest.raises(HTTPException) as missing_exc:
+            session.require_ops(conn, SimpleNamespace(cookies={}))
+        assert missing_exc.value.status_code == 401
+        assert missing_exc.value.detail["code"] == "unauthorized"
+
+        with pytest.raises(HTTPException) as bad_exc:
+            session.require_ops(
+                conn,
+                SimpleNamespace(cookies={session.OPS_SESSION_COOKIE: "bad-token"}),
+            )
+        assert bad_exc.value.status_code == 403
+        assert bad_exc.value.detail["code"] == "forbidden"
+
+    with db.connect() as conn:
+        assert (
+            session.lookup_ops_session(conn, ops_token) is not None
+        )
+    fixed_clock.advance(12 * 3600 * 1000 + 1000)
+    with db.connect() as conn:
+        assert session.lookup_ops_session(conn, ops_token) is None
+        with pytest.raises(HTTPException) as expired_exc:
+            session.require_ops(
+                conn,
+                SimpleNamespace(cookies={session.OPS_SESSION_COOKIE: ops_token}),
+            )
+        assert expired_exc.value.status_code == 403
+
+    # Cookie helpers: HttpOnly + SameSite=Lax + Path=/; Secure only on Vercel.
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
+    plain = Response()
+    session.set_session_cookie(plain, "player_session", "tok", 600)
+    plain_header = plain.headers.get("set-cookie", "")
+    assert "HttpOnly" in plain_header
+    assert "SameSite=lax" in plain_header
+    assert "Path=/" in plain_header
+    assert "Max-Age=600" in plain_header
+    assert "Secure" not in plain_header
+
+    cleared = Response()
+    session.clear_session_cookie(cleared, "player_session")
+    cleared_header = cleared.headers.get("set-cookie", "")
+    assert "Max-Age=0" in cleared_header
+    assert "Path=/" in cleared_header
+
+    ops_resp = Response()
+    session.set_session_cookie(ops_resp, "ops_session", "tok", 600, path="/api/ops")
+    assert "Path=/api/ops" in ops_resp.headers.get("set-cookie", "")
+
+    monkeypatch.setenv("VERCEL", "1")
+    secure_resp = Response()
+    session.set_session_cookie(secure_resp, "player_session", "tok", 600)
+    assert "Secure" in secure_resp.headers.get("set-cookie", "")
+    secure_cleared = Response()
+    session.clear_session_cookie(secure_cleared, "player_session")
+    assert "Secure" in secure_cleared.headers.get("set-cookie", "")
+
+
+def test_players_service_public_serializer_redacts_private_fields():
+    row = {
+        "id": 7,
+        "nickname": "公开昵称",
+        "mmr": 4850,
+        "positions": "1,3,2",
+        "intro": "介绍",
+        "steam_friend_code": "999888777",
+        "password_hash": "scrypt$aa$bb",
+        "wechat_nick": "wx",
+    }
+    public = players.serialize_public_player(row)
+    assert public == {
+        "player_id": 7,
+        "nickname": "公开昵称",
+        "mmr": 4850,
+        "sp": 49,
+        "positions": [1, 2, 3],
+        "intro": "介绍",
+    }
+    serialized = json.dumps(public, ensure_ascii=False)
+    assert "999888777" not in serialized
+    assert "scrypt" not in serialized
+    assert "wx" not in serialized

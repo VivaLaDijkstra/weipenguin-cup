@@ -59,8 +59,14 @@ test("P4 路由 /standings /grudges /report 注册了页面渲染器", () => {
   assert.equal(matched.route.page, "report");
 });
 
+test("P5 路由 /honors 注册了页面渲染器", () => {
+  assert.equal(ROUTES["/honors"].title, "荣誉与名人堂");
+  assert.equal(ROUTES["/honors"].page, "honors");
+  assert.equal(typeof PAGES.honors, "function", "/honors 的页面渲染器未实现");
+});
+
 test("未实现的 P5+ 路由仍保留标题且不会误指向已实现页面", () => {
-  for (const path of ["/honors", "/ops"]) {
+  for (const path of ["/ops"]) {
     assert.ok(ROUTES[path], `缺少路由 ${path}`);
     assert.ok(!ROUTES[path].page, `${path} 不应绑定到已实现页面`);
   }

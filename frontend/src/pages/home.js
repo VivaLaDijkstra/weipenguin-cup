@@ -24,6 +24,7 @@ const LIVE_TODO_HREFS = new Set([
   "/bracket",
   "/standings",
   "/grudges",
+  "/honors",
 ]);
 
 export async function renderHome(view, ctx) {
@@ -284,6 +285,26 @@ export async function renderHome(view, ctx) {
         { class: "quick-link", href: "/standings" },
         el("strong", null, "排行榜"),
         el("span", null, standingsSub),
+      ),
+    );
+
+    // 荣誉与名人堂入口（流动荣誉 / 各期记录 / 赛季名人堂）
+    let honorsSub;
+    if (status === "ended_early") {
+      honorsSub = "赛季提前结束 · 已确认各期荣誉保留，赛季大奖空缺";
+    } else if (status === "finished") {
+      honorsSub = "查看赛季名人堂与最终荣誉";
+    } else if (period && period.status === "settled") {
+      honorsSub = "流动荣誉与各期记录 · 名人堂待完赛";
+    } else {
+      honorsSub = "流动荣誉、各期记录与赛季名人堂";
+    }
+    quickGrid.append(
+      el(
+        "a",
+        { class: "quick-link", href: "/honors" },
+        el("strong", null, "荣誉与名人堂"),
+        el("span", null, honorsSub),
       ),
     );
 

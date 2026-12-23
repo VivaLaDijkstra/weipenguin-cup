@@ -1780,3 +1780,181 @@ input[type="file"] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ---------- P5: honors / hall of fame ---------- */
+.honors-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.honor-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+.honor-card.is-vacant {
+  border-style: dashed;
+}
+
+.honor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.honor-name {
+  font-size: 1.02rem;
+  color: #dbe5f5;
+  overflow-wrap: anywhere;
+}
+
+.honor-desc {
+  margin: 0;
+}
+
+.honor-vacant {
+  margin: 2px 0;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.honor-winners {
+  display: grid;
+  gap: 4px;
+  margin: 2px 0 0;
+  min-width: 0;
+}
+
+.honor-winner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.honor-player {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.honor-player-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.honor-pair-sep {
+  color: var(--muted);
+}
+
+.honor-value {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.honor-scout-pokemon {
+  margin: 0;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.honor-rank-note {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.honor-rank-note.is-tied {
+  color: var(--warn);
+}
+
+.honor-ranking {
+  margin-top: 2px;
+  border-top: 1px dashed var(--border);
+  padding-top: 2px;
+  min-width: 0;
+}
+
+.honor-ranking summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 0.86rem;
+}
+
+.honor-ranking-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 4px;
+  display: grid;
+  gap: 4px;
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+
+.honor-ranking-list li {
+  overflow-wrap: anywhere;
+}
+
+.honor-history-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.honor-history-item {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+.honor-history-item.is-current {
+  border-color: #355c42;
+  background: #14241a;
+}
+
+.honor-history-item .status-line {
+  margin-bottom: 0;
+}
+
+.honor-history-summary {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+
+.honor-history-summary li {
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 640px) {
+  .honors-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

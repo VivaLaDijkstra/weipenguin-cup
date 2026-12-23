@@ -32,6 +32,7 @@ ROUTER_MODULES = (
     "ops",
     "standings",
     "reports",
+    "honors",
 )
 
 CSP_HEADER = (

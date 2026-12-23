@@ -12,6 +12,7 @@ import { renderBracket } from "./bracket.js";
 import { renderStandings } from "./standings.js";
 import { renderGrudges } from "./grudges.js";
 import { renderReport } from "./report.js";
+import { renderHonors } from "./honors.js";
 
 export const PAGES = {
   home: renderHome,
@@ -26,4 +27,5 @@ export const PAGES = {
   standings: renderStandings,
   grudges: renderGrudges,
   report: renderReport,
+  honors: renderHonors,
 };

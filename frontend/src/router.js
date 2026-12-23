@@ -18,7 +18,7 @@ export const ROUTES = {
   "/standings": { title: "排行榜", page: "standings" },
   "/report": { title: "单局战报", prefix: true, page: "report" },
   "/grudges": { title: "恩怨板", page: "grudges" },
-  "/honors": { title: "荣誉与名人堂" },
+  "/honors": { title: "荣誉与名人堂", page: "honors" },
   "/ops": { title: "运营台", prefix: true },
 };
 

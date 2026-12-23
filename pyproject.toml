@@ -1,0 +1,9 @@
+[project]
+name = "weipenguin-cup"
+version = "0.1.0"
+description = "微企鹅杯 S1 后端与工具"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,10 @@
+# 微企鹅杯 S1 · 后端依赖
+fastapi>=0.168,<1
+sqlalchemy>=2.1,<3
+httpx>=0.29,<1
+PyYAML>=6.0,<7
+python-multipart>=0.0.37,<1
+pytest>=9,<10
+uvicorn>=0.58,<1
+# Neon PostgreSQL 驱动（SQLAlchemy 以 postgresql+psycopg:// 使用）
+psycopg[binary]>=3.2,<4

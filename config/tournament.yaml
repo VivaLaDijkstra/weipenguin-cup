@@ -1,0 +1,13 @@
+# 微企鹅杯 S1 · 非敏感配置
+# 模型服务地址 / 模型名 / 密钥一律只从环境变量读取（FISH_* / VISION_*），不得写入本文件。
+tournament:
+  name: 微企鹅杯
+  season: S1
+  periods_total: 4
+draft:
+  turn_ms: 60000
+  grace_ms: 1500
+agent:
+  display_name: 万能的大肥鱼
+vision:
+  confidence_threshold: 0.8

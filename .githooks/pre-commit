@@ -1,0 +1,10 @@
+#!/bin/sh
+# Public-repo guard: scan the staged snapshot before committing.
+set -eu
+repo_root=$(git rev-parse --show-toplevel)
+if [ -x "$repo_root/.venv/bin/python" ]; then
+  python_bin="$repo_root/.venv/bin/python"
+else
+  python_bin="${PYTHON:-python3}"
+fi
+exec "$python_bin" "$repo_root/scripts/check_public_config.py" --repo "$repo_root"

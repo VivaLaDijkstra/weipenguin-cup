@@ -1,0 +1,53 @@
+{
+  "framework": null,
+  "installCommand": "npm --prefix frontend install",
+  "buildCommand": "npm --prefix frontend run build",
+  "outputDirectory": "frontend/dist",
+  "functions": {
+    "app/main.py": {
+      "runtime": "python3.12",
+      "maxDuration": 60,
+      "includeFiles": "{config/tournament.yaml,frontend/dist/**}"
+    }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/app/main" },
+    { "source": "/signup", "destination": "/index.html" },
+    { "source": "/login", "destination": "/index.html" },
+    { "source": "/me", "destination": "/index.html" },
+    { "source": "/scoreboard", "destination": "/index.html" },
+    { "source": "/vote", "destination": "/index.html" },
+    { "source": "/period", "destination": "/index.html" },
+    { "source": "/period/:path*", "destination": "/index.html" },
+    { "source": "/draft", "destination": "/index.html" },
+    { "source": "/draft/:path*", "destination": "/index.html" },
+    { "source": "/bracket", "destination": "/index.html" },
+    { "source": "/standings", "destination": "/index.html" },
+    { "source": "/honors", "destination": "/index.html" },
+    { "source": "/grudges", "destination": "/index.html" },
+    { "source": "/report/:path*", "destination": "/index.html" },
+    { "source": "/ops", "destination": "/index.html" },
+    { "source": "/ops/:path*", "destination": "/index.html" }
+  ],
+  "redirects": [
+    { "source": "/candidates", "destination": "/vote", "permanent": false }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"
+        },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" }
+      ]
+    },
+    {
+      "source": "/api/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "private, no-store" }]
+    }
+  ],
+  "crons": [{ "path": "/api/season", "schedule": "0 0 * * *" }]
+}

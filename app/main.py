@@ -21,7 +21,18 @@ from app.config import REPO_ROOT
 
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
 
-ROUTER_MODULES = ("pages", "fish", "season", "reviews", "period", "draft", "bracket", "ops")
+ROUTER_MODULES = (
+    "pages",
+    "fish",
+    "season",
+    "reviews",
+    "period",
+    "draft",
+    "bracket",
+    "ops",
+    "standings",
+    "reports",
+)
 
 CSP_HEADER = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "

@@ -54,6 +54,7 @@ from app.services import bracket as bracket_service
 from app.services import ops as ops_service
 from app.services import roster_changes as roster_changes_service
 from app.services import season as season_service
+from app.services import settlement as settlement_service
 
 router = APIRouter(tags=["ops"])
 
@@ -1051,6 +1052,45 @@ def ops_no_show(
             data.get("team_id"),
             data.get("player_id"),
             note=data.get("note"),
+            actor="ops",
+            now_ms=now_ms,
+        )
+
+
+@router.post("/ops/periods/{period_id}/settle")
+def ops_settle_period(
+    period_id: int, request: Request, payload: Any = Body(default=None)
+) -> dict[str, Any]:
+    """Preview (no body / ``confirm:false``) or confirm period settlement.
+
+    A single call with ``confirm:true`` computes all 22 titles, writes the
+    idempotent ledger/encounters/settlement snapshot and sets the period to
+    ``settled`` inside one write transaction.  Repeating on a settled period
+    returns the stored snapshot (200).  Preconditions (three matches all
+    ``done``/``forfeit``) failing -> 409 ``state_conflict``.
+    """
+    players.enforce_same_origin(request)
+    data = _body_or_empty(payload)
+    confirm = data.get("confirm", False)
+    if not isinstance(confirm, bool):
+        raise _error(400, "confirm 必须是布尔值", "validation_error")
+    now_ms = clock.now_ms()
+    if confirm:
+        with db.write_connect() as conn:
+            session.require_ops(conn, request)
+            return settlement_service.settle_period(
+                conn,
+                period_id,
+                confirm=True,
+                actor="ops",
+                now_ms=now_ms,
+            )
+    with db.connect() as conn:
+        session.require_ops(conn, request)
+        return settlement_service.settle_period(
+            conn,
+            period_id,
+            confirm=False,
             actor="ops",
             now_ms=now_ms,
         )

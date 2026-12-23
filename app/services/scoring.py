@@ -161,6 +161,129 @@ TITLE_SCOPES: dict[str, str] = {
     "qiguxiangdang": "pokemon",
 }
 
+#: Canonical title codes ordered by ``title_defs.sort_no`` (FR-8.2 #1-#22).
+TITLE_ORDER: tuple[str, ...] = (
+    "daozhen",
+    "pozhen",
+    "duoguan",
+    "jizhang",
+    "yongqi",
+    "shouren",
+    "fuzhu",
+    "nuofu",
+    "mianzi",
+    "tuojiadaikou",
+    "baobanhunyin",
+    "yimadangxian",
+    "mashiqianti",
+    "heima",
+    "xiaciyiding",
+    "laoliu",
+    "cuofu",
+    "meiyingguo",
+    "dajiehe",
+    "linzhentaotao",
+    "fenyoushenme",
+    "qiguxiangdang",
+)
+
+#: Final point values for all 22 titles (matches the ``title_defs`` seed).
+TITLE_POINTS: dict[str, int] = {
+    "daozhen": 1,
+    "pozhen": 3,
+    "duoguan": 5,
+    "jizhang": 5,
+    "yongqi": -5,
+    "shouren": 7,
+    "fuzhu": -7,
+    "nuofu": -3,
+    "mianzi": -3,
+    "tuojiadaikou": 1,
+    "baobanhunyin": 3,
+    "yimadangxian": 3,
+    "mashiqianti": -3,
+    "heima": 3,
+    "xiaciyiding": -3,
+    "laoliu": 5,
+    "cuofu": -5,
+    "meiyingguo": 0,
+    "dajiehe": 0,
+    "linzhentaotao": -7,
+    "fenyoushenme": 7,
+    "qiguxiangdang": 1,
+}
+
+#: Chinese display names for all 22 titles (matches the ``title_defs`` seed).
+TITLE_NAMES: dict[str, str] = {
+    "daozhen": "到阵",
+    "pozhen": "破阵",
+    "duoguan": "夺冠",
+    "jizhang": "击掌",
+    "yongqi": "拥泣",
+    "shouren": "手刃",
+    "fuzhu": "伏诛",
+    "nuofu": "懦夫",
+    "mianzi": "都给我个面子",
+    "tuojiadaikou": "拖家带口",
+    "baobanhunyin": "包办婚姻",
+    "yimadangxian": "一马当先",
+    "mashiqianti": "马失前蹄",
+    "heima": "黑马",
+    "xiaciyiding": "下次一定",
+    "laoliu": "老六",
+    "cuofu": "错付",
+    "meiyingguo": "没赢过？",
+    "dajiehe": "世纪特么大和解",
+    "linzhentaotao": "临阵脱逃",
+    "fenyoushenme": "分有什么用？",
+    "qiguxiangdang": "旗鼓相当的对手",
+}
+
+#: ``sort_no`` (1..22) for each title code.
+TITLE_SORT_NO: dict[str, int] = {
+    code: index + 1 for index, code in enumerate(TITLE_ORDER)
+}
+
+
+def title_sort_no(code: Any) -> int:
+    """Return the canonical sort number for a title code (unknown -> 999)."""
+    if isinstance(code, str) and code in TITLE_SORT_NO:
+        return TITLE_SORT_NO[code]
+    return 999
+
+
+#: ``period_matches.status`` values that count as a completed result.
+RESULT_STATUSES: tuple[str, ...] = ("done", "forfeit")
+
+
+def match_order_key(match: Any) -> tuple[int, int]:
+    """Fixed report/settlement order: 半决赛 A → 半决赛 B → 决赛."""
+    stage = _get(match, "stage")
+    slot = _get(match, "slot")
+    try:
+        slot_no = int(slot)
+    except (TypeError, ValueError):
+        slot_no = 0
+    return (0 if stage == "semi" else 1, slot_no)
+
+
+def is_countable_match(match: Any) -> bool:
+    """True when a match has a usable result (``done``/``forfeit`` + winner).
+
+    ``pending`` and ``void`` matches never produce events (FR-8.2 判负与口径).
+    """
+    if _get(match, "status") not in RESULT_STATUSES:
+        return False
+    team_a = _get(match, "team_a")
+    team_b = _get(match, "team_b")
+    winner = _get(match, "winner_team")
+    if team_a is None or team_b is None or winner is None:
+        return False
+    try:
+        return int(winner) in (int(team_a), int(team_b))
+    except (TypeError, ValueError):
+        return False
+
 
 def title_scope(title_code: Any) -> str:
     """Return ``both`` / ``captain`` / ``pokemon`` for a title code or title_defs row."""

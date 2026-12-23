@@ -31,8 +31,12 @@ Presence and acting captains (FR-3.10 / FR-4.2 / contract §2)
   withdrawn/removed-active player) so ``boarding``/``closed``/``drafting``/
   ``drafted`` display, seats, boarding, close, start-draft and substitute
   eligibility stay stable; the promoted substitute applies from the next
-  period.  An ``idle`` period uses the current active rows (immediate).
-  Substitute captains are derived from the
+  period.  Only captain changes recorded **after** the latest completed
+  launch (idle ``depart`` 4/4 -> ``boarding``) or completed ``clear``
+  (``clear`` 2/4 -> ``idle``) audit are rolled back; an earlier launch's
+  deferred change must not leak across a completed clear and re-launch.
+  Incomplete clear clicks are not boundaries.  An ``idle`` period uses the
+  current active rows (immediate).  Substitute captains are derived from the
   latest closed ``captain_vote_rounds.result['ranking']`` entries at ranks 5
   and 6, excluding promoted captains (except mid-period promotions in a
   non-idle period) and ``captain_declines`` rows.
@@ -467,6 +471,48 @@ def _safe_int(value: Any) -> int | None:
         return None
 
 
+def _period_identity_boundary_audit_id(
+    conn: Connection, period_id: int
+) -> int | None:
+    """Latest completed launch/clear audit id for the period's identity.
+
+    A launch is a ``period.depart`` audit with ``transitioned: True``
+    (idle -> boarding); a completed clear is a ``period.clear`` audit that
+    returned the period to ``idle`` (``status_after == 'idle'``; completion
+    audits also carry ``valid_clicker_ids``).  Intermediate clear clicks keep
+    the old status and are ignored.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT id, action, payload FROM audit_logs "
+            " WHERE target_type = 'period' AND target_id = :pid "
+            "   AND action IN ('period.depart', 'period.clear') "
+            " ORDER BY id ASC"
+        ),
+        {"pid": int(period_id)},
+    ).mappings().all()
+    boundary: int | None = None
+    for row in rows:
+        payload = _json_loads(row.get("payload"), None)
+        if not isinstance(payload, dict):
+            continue
+        payload_period = _safe_int(payload.get("period_id"))
+        if payload_period is not None and payload_period != int(period_id):
+            continue
+        action = str(row.get("action") or "")
+        completed = False
+        if action == "period.depart":
+            completed = payload.get("transitioned") is True
+        elif action == "period.clear":
+            completed = (
+                payload.get("status_after") == "idle"
+                or payload.get("transitioned") is True
+            )
+        if completed:
+            boundary = int(row["id"])
+    return boundary
+
+
 def _deferred_captain_change_events(
     conn: Connection, season_id: int, period_id: int
 ) -> list[dict[str, Any]]:
@@ -477,14 +523,22 @@ def _deferred_captain_change_events(
     underway (``boarding``/``closed``/``drafting``/``drafted``/``settled``)
     or the season ends early.  They are rolled back in memory so the current
     period keeps its launch formal/substitute identity.
+
+    Only changes recorded after the period's latest completed launch/clear
+    audit count: a completed clear resets the period identity and a later
+    re-launch must not roll back captain changes from the earlier launch.
     """
-    rows = conn.execute(
-        text(
-            "SELECT id, action, payload FROM audit_logs "
-            " WHERE action IN ('ops.captain_withdraw', 'ops.captain_decline') "
-            " ORDER BY id ASC"
-        )
-    ).mappings().all()
+    boundary_id = _period_identity_boundary_audit_id(conn, period_id)
+    sql = (
+        "SELECT id, action, payload FROM audit_logs "
+        " WHERE action IN ('ops.captain_withdraw', 'ops.captain_decline') "
+    )
+    params: dict[str, Any] = {}
+    if boundary_id is not None:
+        sql += " AND id > :boundary_id "
+        params["boundary_id"] = boundary_id
+    sql += " ORDER BY id ASC"
+    rows = conn.execute(text(sql), params).mappings().all()
     events: list[dict[str, Any]] = []
     for row in rows:
         payload = _json_loads(row.get("payload"), None)
@@ -765,6 +819,48 @@ def _load_period_captains(conn: Connection, period_id: int) -> list[dict[str, An
             }
         )
     return out
+
+
+def captain_identity(
+    conn: Connection,
+    season_id: int,
+    period: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Current-period captain identity for ops state / substitute filtering.
+
+    Uses the same launch-identity context as ``GET /api/period`` (a non-idle
+    period keeps its launch formal/substitute identity even after a deferred
+    withdraw/decline) and the current ``period_captains`` seats.  Stable for
+    every period status, including ``idle``.
+    """
+    if period is None:
+        period = _load_period(conn, int(season_id))
+    if period is None:
+        return {
+            "formal_ids": [],
+            "substitute_ids": [],
+            "seated_ids": [],
+            "formal": [],
+        }
+    ctx = _load_captain_context(conn, int(season_id), period)
+    seats = _load_period_captains(conn, int(period["id"]))
+    seated_ids = {int(s["player_id"]) for s in seats}
+    formal = [
+        {
+            "player_id": int(f["player_id"]),
+            "nickname": f.get("nickname"),
+            "base_seed_no": int(f["base_seed_no"]),
+            "elected_via": f.get("elected_via"),
+            "seated": int(f["player_id"]) in seated_ids,
+        }
+        for f in ctx["formal"]
+    ]
+    return {
+        "formal_ids": sorted(int(pid) for pid in ctx["formal_ids"]),
+        "substitute_ids": sorted(int(pid) for pid in ctx["substitute_ids"]),
+        "seated_ids": sorted(seated_ids),
+        "formal": formal,
+    }
 
 
 def _boarding_rows(

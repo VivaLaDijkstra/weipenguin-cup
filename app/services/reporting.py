@@ -354,11 +354,15 @@ def get_match_report(conn: Connection, match_id: int) -> dict[str, Any]:
 
     # NULL-period ledger rows (once_mixed 老六/错付, 临阵脱逃) have no period
     # pointer; bound them by event time so later-period events never leak into
-    # an earlier match's before/after cumulative snapshot (FR-13.4).  The same
-    # cutoff bounds captain identity and entrant/penalty sources so a later
-    # promotion or no-show penalty cannot rewrite an earlier report.
+    # an earlier match's before/after cumulative snapshot (FR-13.4).  The
+    # snapshot instant is the target match's ``played_at`` (falling back to the
+    # period's ``settled_at`` only for legacy rows without it): matches are
+    # never rewritten retroactively, so a roster change registered after this
+    # match was played must not enter its entrant set or rewrite its ranking.
+    # The same cutoff bounds captain identity and entrant/penalty sources so a
+    # later promotion or no-show penalty cannot rewrite an earlier report.
     null_cutoff = (
-        (period.get("settled_at") or match.get("played_at") or "")
+        (match.get("played_at") or period.get("settled_at") or "")
         if official
         else (match.get("played_at") or "")
     )

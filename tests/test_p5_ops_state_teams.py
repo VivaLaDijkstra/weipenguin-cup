@@ -96,6 +96,12 @@ def test_ops_state_exposes_teams_while_drafting_when_bracket_empty(
     assert cp["status"] == "drafting"
     assert len(cp["teams"]) == 4
     assert all(len(t["members"]) == 5 for t in cp["teams"])
+    identity = cp["captain_identity"]
+    captain_ids = [int(c) for c in scene["captains"]]
+    assert identity["formal_ids"] == sorted(captain_ids)
+    assert identity["seated_ids"] == sorted(captain_ids)
+    assert identity["substitute_ids"] == []
+    assert [int(f["player_id"]) for f in identity["formal"]] == captain_ids
     # Public bracket intentionally hides teams until drafted.
     bracket = app_client.get("/api/bracket").json()
     assert bracket["teams"] == []

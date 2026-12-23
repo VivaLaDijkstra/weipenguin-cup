@@ -306,25 +306,39 @@ def _player_in_period_teams(
 
 
 def _is_season_or_period_captain(
-    conn: Connection, season_id: int, period_id: int, player_id: int
+    conn: Connection,
+    season_id: int,
+    period: dict[str, Any],
+    player_id: int,
 ) -> bool:
+    """Current-period captain exclusion for roster-change substitutes.
+
+    Seated captains (``period_captains`` / ``period_teams.captain_id``) are
+    always excluded.  For a non-idle period the remaining excluded set is the
+    period's launch formal identity (``period._load_captain_context``), so a
+    player promoted to active ``season_captains`` for the *next* period (due
+    to a deferred withdraw/decline) is NOT treated as a current-period captain
+    unless they are also a launch formal captain here.  An ``idle`` period
+    uses the current active ``season_captains`` rows.
+    """
+    pid = int(player_id)
+    period_id = int(period["id"])
+    if _is_seated_captain(conn, period_id, pid):
+        return True
+    if period.get("status") != "idle":
+        # Local import avoids a module-level cycle (period does not import
+        # roster_changes, but keep the dependency one-way and lazy).
+        from app.services import period as period_service
+
+        ctx = period_service._load_captain_context(conn, int(season_id), period)
+        return pid in {int(x) for x in ctx["formal_ids"]}
     row = conn.execute(
         text(
             "SELECT 1 FROM season_captains "
             " WHERE season_id = :sid AND player_id = :pid AND status = 'active' "
-            "UNION ALL "
-            "SELECT 1 FROM period_captains "
-            " WHERE period_id = :period_id AND player_id = :pid "
-            "UNION ALL "
-            "SELECT 1 FROM period_teams "
-            " WHERE period_id = :period_id AND captain_id = :pid "
             " LIMIT 1"
         ),
-        {
-            "sid": int(season_id),
-            "period_id": int(period_id),
-            "pid": int(player_id),
-        },
+        {"sid": int(season_id), "pid": pid},
     ).first()
     return row is not None
 
@@ -417,7 +431,7 @@ def register_roster_change(
         }
         if in_id not in eligible:
             raise _error(400, "替补必须是有效报名者", "validation_error")
-        if _is_season_or_period_captain(conn, sid, pid, in_id):
+        if _is_season_or_period_captain(conn, sid, period, in_id):
             raise _error(400, "话事人不能作为替补", "validation_error")
         existing_in = conn.execute(
             text(

@@ -964,8 +964,9 @@ def get_honors(conn: Connection, *, period: Any = "all") -> dict[str, Any]:
     nickname_map = standings.load_nicknames(conn)
 
     # Each historical record attributes once_mixed rows with the captain
-    # identity serving at that period's ``settled_at``; later promotions or
-    # withdrawals therefore never rewrite an already-settled period.
+    # identity elected by that period's ``settled_at`` (ever-elected
+    # semantics: later withdrawals do not flip attribution); later promotions
+    # therefore never rewrite an already-settled period.
     history = [
         _build_period_record(
             row,

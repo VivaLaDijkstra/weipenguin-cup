@@ -899,6 +899,431 @@ def test_boarding_active_substitute_decline_recomputes_launch_seats(
     ) == 4
 
 
+def test_clear_then_relaunch_uses_new_identity_without_stale_rollback(
+    app_client, db_path, fixed_clock, fixed_rng, ops_env
+):
+    """FR-4.6/TC-11: a completed clear resets the launch-identity boundary.
+
+    A withdraws during boarding (deferred; launch identity ABCD), B/C clear
+    2/4 -> idle with active 5/B/C/D, then 5/B/C/D launch again.  The old A
+    withdraw must NOT be rolled back for the re-launch: formal identity is
+    5/B/C/D and A (withdrawn, not a launch captain/substitute) gets 403.
+    """
+    db.init_db()
+    scene = _captain_scene(season_status="captains_set", periods_total=2)
+    sid = scene["season_id"]
+    c1, c2, c3, c4 = scene["formal"]
+    s5, s6 = scene["subs"]
+    ops_token = _login_ops(app_client)
+    headers = _ops_headers(ops_token)
+    period_id = _drive_to_boarding(app_client, headers, scene)
+
+    # A withdraws during boarding: deferred to next period, active is 5/B/C/D.
+    w = app_client.post(
+        f"/api/ops/season/captains/{c1}/withdraw",
+        json={"reason": "boarding 退出"},
+        headers=headers,
+    )
+    assert w.status_code == 200, w.text
+    assert w.json()["current_period_effect"] == "deferred_to_next_period"
+    assert {x["player_id"] for x in w.json()["captains"]} == {s5, c2, c3, c4}
+    # Before clear the launch identity still rolls back A's withdraw.
+    p = _get_period(app_client)["period"]
+    assert [f["player_id"] for f in p["formal_captains"]] == [c1, c2, c3, c4]
+    assert [s["player_id"] for s in p["substitutes"]] == [s5, s6]
+
+    # B + C clear (2/4) -> idle, seats/presence/boardings reset.
+    first_clear = _post_ok(app_client, "/api/period/clear", c2)
+    assert first_clear["period"]["status"] == "boarding"
+    assert first_clear["period"]["action_counts"]["clear"] == 1
+    cleared = _post_ok(app_client, "/api/period/clear", c3)
+    assert cleared["period"]["status"] == "idle"
+    clear_audit = _audit_rows("period.clear")[-1]["payload"]
+    assert clear_audit["status_after"] == "idle"
+    assert set(clear_audit["valid_clicker_ids"]) == {c2, c3}
+
+    idle_state = _get_period(app_client)["period"]
+    assert idle_state["status"] == "idle"
+    assert idle_state["captains"] == []
+    assert [f["player_id"] for f in idle_state["formal_captains"]] == [s5, c2, c3, c4]
+    assert [s["player_id"] for s in idle_state["substitutes"]] == [s6]
+    # Idle ops-state identity follows the reset period (no seats yet).
+    ci = app_client.get("/api/ops/state", headers=headers).json()[
+        "current_period"
+    ]["captain_identity"]
+    assert set(ci["formal_ids"]) == {s5, c2, c3, c4}
+    assert ci["seated_ids"] == []
+
+    # 5/B/C/D launch again: a new successful launch audit is the boundary.
+    last: dict[str, Any] = {}
+    for pid in (s5, c2, c3, c4):
+        last = _post_ok(app_client, "/api/period/depart", pid)
+    assert last["period"]["status"] == "boarding"
+    assert last["period"]["action_counts"]["depart"] == 4
+    p = _get_period(app_client)["period"]
+    assert [f["player_id"] for f in p["formal_captains"]] == [s5, c2, c3, c4]
+    assert [f["base_seed_no"] for f in p["formal_captains"]] == [1, 2, 3, 4]
+    assert [s["player_id"] for s in p["substitutes"]] == [s6]
+    assert {c["player_id"] for c in p["captains"]} == {s5, c2, c3, c4}
+
+    # The stale A withdraw is NOT rolled back: A is a plain player (403) and
+    # cannot evict 5 or touch seats.
+    a_view = _get_period(app_client, c1)
+    assert a_view["my_role"] == "player"
+    assert a_view["my"]["can_depart"] is False
+    for action in ("depart", "undepart"):
+        denied = _post_ok(app_client, f"/api/period/{action}", c1, expect=403)
+        assert denied["code"] == "forbidden"
+    p = _get_period(app_client)["period"]
+    assert [f["player_id"] for f in p["formal_captains"]] == [s5, c2, c3, c4]
+    assert {c["player_id"] for c in p["captains"]} == {s5, c2, c3, c4}
+
+    # Re-launched captains still operate normally (undepart/re-depart recalc).
+    und = _post_ok(app_client, "/api/period/undepart", s5)
+    assert und["period"]["status"] == "boarding"
+    assert und["period"]["action_counts"]["depart"] == 3
+    assert {c["player_id"] for c in und["period"]["captains"]} == {c2, c3, c4}
+    red = _post_ok(app_client, "/api/period/depart", s5)
+    assert red["period"]["status"] == "boarding"
+    assert {c["player_id"] for c in red["period"]["captains"]} == {s5, c2, c3, c4}
+    assert [f["player_id"] for f in red["period"]["formal_captains"]] == [s5, c2, c3, c4]
+    assert _scalar(
+        "SELECT COUNT(*) FROM period_captains WHERE period_id = :pid AND player_id = :cid",
+        {"pid": period_id, "cid": c1},
+    ) == 0
+    assert _scalar(
+        "SELECT COUNT(*) FROM period_captains WHERE period_id = :pid AND player_id = :cid",
+        {"pid": period_id, "cid": s5},
+    ) == 1
+
+    # A captain change AFTER the re-launch is still deferred/rolled back:
+    # B withdraws -> 6 promoted next period, but launch identity stays 5/B/C/D.
+    w2 = app_client.post(
+        f"/api/ops/season/captains/{c2}/withdraw",
+        json={"reason": "复赛后退出"},
+        headers=headers,
+    )
+    assert w2.status_code == 200, w2.text
+    assert w2.json()["current_period_effect"] == "deferred_to_next_period"
+    assert w2.json()["substitute"]["player_id"] == s6
+    p = _get_period(app_client)["period"]
+    assert [f["player_id"] for f in p["formal_captains"]] == [s5, c2, c3, c4]
+    assert [s["player_id"] for s in p["substitutes"]] == [s6]
+    assert {c["player_id"] for c in p["captains"]} == {s5, c2, c3, c4}
+    # A remains a plain player after the second deferred change too.
+    denied_again = _post_ok(app_client, "/api/period/depart", c1, expect=403)
+    assert denied_again["code"] == "forbidden"
+
+
+def test_incomplete_clear_click_does_not_reset_identity_boundary(
+    app_client, db_path, fixed_clock, fixed_rng, ops_env
+):
+    """A single non-completing clear click must not act as a boundary."""
+    db.init_db()
+    scene = _captain_scene(season_status="captains_set", periods_total=2)
+    c1, c2, c3, c4 = scene["formal"]
+    s5, s6 = scene["subs"]
+    ops_token = _login_ops(app_client)
+    headers = _ops_headers(ops_token)
+    _drive_to_boarding(app_client, headers, scene)
+
+    w = app_client.post(
+        f"/api/ops/season/captains/{c1}/withdraw",
+        json={"reason": "boarding 退出"},
+        headers=headers,
+    )
+    assert w.status_code == 200, w.text
+    assert w.json()["current_period_effect"] == "deferred_to_next_period"
+
+    # B clicks clear once: 1/2, state stays boarding, audit not completed.
+    one = _post_ok(app_client, "/api/period/clear", c2)
+    assert one["period"]["status"] == "boarding"
+    assert one["period"]["action_counts"]["clear"] == 1
+    clear_audit = _audit_rows("period.clear")[-1]["payload"]
+    assert clear_audit["status_after"] == "boarding"
+    assert "valid_clicker_ids" not in clear_audit
+
+    # Deferred A withdraw is still rolled back: launch identity remains ABCD.
+    p = _get_period(app_client)["period"]
+    assert [f["player_id"] for f in p["formal_captains"]] == [c1, c2, c3, c4]
+    assert [s["player_id"] for s in p["substitutes"]] == [s5, s6]
+    assert {c["player_id"] for c in p["captains"]} == {c1, c2, c3, c4}
+    a_view = _get_period(app_client, c1)
+    assert a_view["my_role"] == "captain"
+    assert a_view["my"]["is_formal_captain"] is True
+
+    # A still operates as launch captain despite the stray clear click.
+    und = _post_ok(app_client, "/api/period/undepart", c1)
+    assert und["period"]["status"] == "boarding"
+    assert {c["player_id"] for c in und["period"]["captains"]} == {c2, c3, c4}
+    red = _post_ok(app_client, "/api/period/depart", c1)
+    assert {c["player_id"] for c in red["period"]["captains"]} == {c1, c2, c3, c4}
+    assert [f["player_id"] for f in red["period"]["formal_captains"]] == [c1, c2, c3, c4]
+
+
+def _swap_rank5_substitute(season_id: int, old_pid: int, new_pid: int) -> None:
+    """Replace the rank-5 ranking substitute in the closed vote result."""
+    with db.write_connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT id, candidate_ids, result FROM captain_vote_rounds "
+                " WHERE season_id = :sid AND round_no = 1 AND status = 'closed' "
+                " ORDER BY id DESC LIMIT 1"
+            ),
+            {"sid": int(season_id)},
+        ).mappings().first()
+        assert row is not None
+        result = json.loads(row["result"])
+        ranking = result.get("ranking", [])
+        replaced = 0
+        for item in ranking:
+            if (
+                isinstance(item, dict)
+                and int(item.get("rank") or 0) == 5
+                and int(item.get("player_id") or 0) == int(old_pid)
+            ):
+                item["player_id"] = int(new_pid)
+                replaced += 1
+        assert replaced == 1
+        candidates = json.loads(row["candidate_ids"]) if row["candidate_ids"] else []
+        candidates = [
+            int(new_pid) if int(x) == int(old_pid) else int(x) for x in candidates
+        ]
+        conn.execute(
+            text(
+                "UPDATE captain_vote_rounds "
+                "   SET candidate_ids = :cands, result = :result "
+                " WHERE id = :rid"
+            ),
+            {
+                "cands": json.dumps(candidates),
+                "result": json.dumps(result, ensure_ascii=False),
+                "rid": int(row["id"]),
+            },
+        )
+
+
+def test_drafted_next_period_promotion_remains_current_period_substitute(
+    app_client, db_path, fixed_clock, fixed_rng, ops_env
+):
+    """FR-3.10/7.5: current-period substitute eligibility uses launch identity.
+
+    A withdraws while drafted -> bench rank-5 candidate promoted to active
+    ``season_captains`` for the NEXT period.  For the current period the
+    promoted candidate is still a launch substitute (not a formal captain),
+    so they remain eligible as a roster-change substitute, and no-show
+    penalties still apply only to current seated captains.
+    """
+    db.init_db()
+    scene = _captain_scene(season_status="captains_set", periods_total=2)
+    sid = scene["season_id"]
+    c1, c2, c3, c4 = scene["formal"]
+    s5, s6 = scene["subs"]
+    # Registered bench player #21 (not boarded/drafted in this period).
+    bench = _add_player(
+        "候补路人", mmr=4300, willing_captain=1, steam="9876560099"
+    )
+    _swap_rank5_substitute(sid, s5, bench)
+    ops_token = _login_ops(app_client)
+    headers = _ops_headers(ops_token)
+    period_id = _drive_to_drafting(app_client, headers, scene)
+    draft = _complete_draft(app_client)
+    assert draft["status"] == "done"
+
+    before = _get_period(app_client)["period"]
+    assert before["status"] == "drafted"
+    assert [f["player_id"] for f in before["formal_captains"]] == [c1, c2, c3, c4]
+    assert [(s["player_id"], s["rank"]) for s in before["substitutes"]] == [
+        (bench, 5),
+        (s6, 6),
+    ]
+
+    # A withdraws during drafted: deferred; bench promoted for NEXT period.
+    w = app_client.post(
+        f"/api/ops/season/captains/{c1}/withdraw",
+        json={"reason": "选人完成后退赛"},
+        headers=headers,
+    )
+    assert w.status_code == 200, w.text
+    wbody = w.json()
+    assert wbody["current_period_effect"] == "deferred_to_next_period"
+    assert wbody["substitute"]["player_id"] == bench
+    assert {x["player_id"] for x in wbody["captains"]} == {bench, c2, c3, c4}
+
+    # Public period state keeps launch identity: A formal, bench substitute.
+    period = _get_period(app_client)["period"]
+    assert period["status"] == "drafted"
+    assert [f["player_id"] for f in period["formal_captains"]] == [c1, c2, c3, c4]
+    assert [s["player_id"] for s in period["substitutes"]] == [bench, s6]
+    assert bench not in {f["player_id"] for f in period["formal_captains"]}
+    bench_view = _get_period(app_client, bench)
+    assert bench_view["my_role"] == "substitute"
+    assert bench_view["my"]["is_formal_captain"] is False
+
+    # Ops state exposes current launch identity for the frontend substitute
+    # menu and keeps season-level active captains separate (bench active).
+    ops_state = app_client.get("/api/ops/state", headers=headers).json()
+    cp = ops_state["current_period"]
+    ci = cp["captain_identity"]
+    assert set(ci["formal_ids"]) == {c1, c2, c3, c4}
+    assert bench not in ci["formal_ids"]
+    assert set(ci["substitute_ids"]) == {bench, s6}
+    assert set(ci["seated_ids"]) == {c1, c2, c3, c4}
+    assert [f["player_id"] for f in ci["formal"]] == [c1, c2, c3, c4]
+    assert {int(c["player_id"]) for c in cp["captains"]} == {
+        c1,
+        c2,
+        c3,
+        c4,
+    }
+    active_caps = {
+        c["player_id"] for c in ops_state["captains"] if c["status"] == "active"
+    }
+    assert active_caps == {bench, c2, c3, c4}
+
+    teams = cp["teams"]
+    assert len(teams) == 4
+
+    # Current formal captain A is still rejected as a substitute.
+    a_team = next(t for t in teams if int(t["captain_id"]) == c1)
+    a_out = next(
+        int(m["player_id"])
+        for m in a_team["members"]
+        if int(m["player_id"]) != c1
+    )
+    bad = app_client.post(
+        f"/api/ops/periods/{period_id}/roster-change",
+        json={
+            "team_id": int(a_team["team_id"]),
+            "kind": "substitute",
+            "out_player_id": a_out,
+            "in_player_id": c1,
+        },
+        headers=headers,
+    )
+    assert bad.status_code == 400, bad.text
+    assert bad.json()["code"] == "validation_error"
+    assert "话事人不能作为替补" in bad.json()["detail"]
+
+    # Bench (only active for NEXT period) IS eligible as a current substitute.
+    target_team = next(t for t in teams if int(t["captain_id"]) != c1)
+    target_team_id = int(target_team["team_id"])
+    out_pid = next(
+        int(m["player_id"])
+        for m in target_team["members"]
+        if int(m["player_id"]) != int(target_team["captain_id"])
+    )
+    ok = app_client.post(
+        f"/api/ops/periods/{period_id}/roster-change",
+        json={
+            "team_id": target_team_id,
+            "kind": "substitute",
+            "out_player_id": out_pid,
+            "in_player_id": bench,
+            "note": "下一期话事人本期仍可替补",
+        },
+        headers=headers,
+    )
+    assert ok.status_code == 200, ok.text
+    ok_body = ok.json()
+    assert ok_body["ok"] is True
+    assert ok_body["in_player_id"] == bench
+    assert bench in ok_body["members"] and out_pid not in ok_body["members"]
+
+    # No-show: bench is not a seated current-period captain -> no -7 penalty.
+    ns = app_client.post(
+        f"/api/ops/periods/{period_id}/no-show",
+        json={"team_id": target_team_id, "player_id": bench},
+        headers=headers,
+    )
+    assert ns.status_code == 200, ns.text
+    ns_body = ns.json()
+    assert ns_body["captain"] is False
+    assert ns_body["linzhentaotao"] is None
+    assert _rows(
+        "SELECT * FROM points_ledger WHERE event_key = :key",
+        {"key": f"s{sid}:linzhentaotao:{bench}"},
+    ) == []
+
+    # A current seated captain (B) still gets the 临阵脱逃 -7 penalty.
+    b_team = next(t for t in teams if int(t["captain_id"]) == c2)
+    ns_b = app_client.post(
+        f"/api/ops/periods/{period_id}/no-show",
+        json={"team_id": int(b_team["team_id"]), "player_id": c2},
+        headers=headers,
+    )
+    assert ns_b.status_code == 200, ns_b.text
+    ns_b_body = ns_b.json()
+    assert ns_b_body["captain"] is True
+    assert ns_b_body["linzhentaotao"]["applied"] is True
+    assert ns_b_body["linzhentaotao"]["inserted"] is True
+    assert ns_b_body["linzhentaotao"]["event_key"] == f"s{sid}:linzhentaotao:{c2}"
+
+
+def test_ops_state_captain_identity_across_period_statuses(
+    app_client, db_path, fixed_clock, fixed_rng, ops_env
+):
+    """``current_period.captain_identity`` is populated for every status."""
+    db.init_db()
+    scene = _captain_scene(season_status="captains_set", periods_total=2)
+    c1, c2, c3, c4 = scene["formal"]
+    s5, s6 = scene["subs"]
+    ops_token = _login_ops(app_client)
+    headers = _ops_headers(ops_token)
+    opened = app_client.post("/api/ops/periods/open", headers=headers)
+    assert opened.status_code == 200, opened.text
+
+    def _identity() -> dict[str, Any]:
+        state = app_client.get("/api/ops/state", headers=headers).json()
+        ci = state["current_period"]["captain_identity"]
+        assert state["current_period"]["status"] in (
+            "idle",
+            "boarding",
+            "closed",
+            "drafting",
+            "drafted",
+        )
+        return ci
+
+    # idle (no seats yet)
+    ci = _identity()
+    assert ci["formal_ids"] == sorted([c1, c2, c3, c4])
+    assert ci["substitute_ids"] == sorted([s5, s6])
+    assert ci["seated_ids"] == []
+    assert [f["player_id"] for f in ci["formal"]] == [c1, c2, c3, c4]
+    assert all(f["seated"] is False for f in ci["formal"])
+
+    # boarding (launch seats ABCD)
+    for cid in (c1, c2, c3, c4):
+        _post_ok(app_client, "/api/period/depart", cid)
+    ci = _identity()
+    assert ci["formal_ids"] == sorted([c1, c2, c3, c4])
+    assert ci["seated_ids"] == sorted([c1, c2, c3, c4])
+    assert all(f["seated"] is True for f in ci["formal"])
+
+    # closed
+    for pid in [*scene["subs"], *scene["pokemon"]]:
+        _post_ok(app_client, "/api/period/board", pid)
+    for cid in (c1, c2, c3, c4):
+        _post_ok(app_client, "/api/period/close", cid)
+    ci = _identity()
+    assert ci["formal_ids"] == sorted([c1, c2, c3, c4])
+    assert ci["seated_ids"] == sorted([c1, c2, c3, c4])
+    assert ci["substitute_ids"] == sorted([s5, s6])
+
+    # drafting then drafted
+    for cid in (c1, c2, c3, c4):
+        _post_ok(app_client, "/api/period/start-draft", cid)
+    ci = _identity()
+    assert ci["formal_ids"] == sorted([c1, c2, c3, c4])
+    assert ci["seated_ids"] == sorted([c1, c2, c3, c4])
+    _complete_draft(app_client)
+    ci = _identity()
+    assert ci["formal_ids"] == sorted([c1, c2, c3, c4])
+    assert ci["seated_ids"] == sorted([c1, c2, c3, c4])
+    assert ci["substitute_ids"] == sorted([s5, s6])
+
+
 # ---------------------------------------------------------------------------
 # Privacy: automatic season end reason
 # ---------------------------------------------------------------------------

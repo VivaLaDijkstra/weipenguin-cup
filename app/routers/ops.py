@@ -54,6 +54,7 @@ from app import clock, config, db, session
 from app.services import audit, players, queries
 from app.services import bracket as bracket_service
 from app.services import ops as ops_service
+from app.services import period as period_service
 from app.services import roster_changes as roster_changes_service
 from app.services import season as season_service
 from app.services import settlement as settlement_service
@@ -513,6 +514,11 @@ def _latest_period_summary(conn: Connection, season_id: int) -> dict[str, Any] |
         ).scalar_one()
     )
     summary["captains"] = queries.acting_captains(conn, period_id)
+    # Current-period launch identity (formal/substitute) + seated ids for
+    # substitute filtering; season-level ``state.captains`` stays intact.
+    summary["captain_identity"] = period_service.captain_identity(
+        conn, int(summary["season_id"]), summary
+    )
     summary.update(_period_ops_roster(conn, period_id))
     return summary
 

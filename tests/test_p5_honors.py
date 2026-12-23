@@ -1369,3 +1369,39 @@ def test_standings_rows_carry_current_honor_markers(
     for row in filtered["rows"]:
         pid_ = int(row["player_id"])
         assert {i["name"] for i in row["honors"]} == expected.get(pid_, set())
+
+
+def test_honors_history_once_mixed_withdrawn_captain_keeps_captain_track(
+    app_client, fixed_clock, db_path
+):
+    """Withdrawal before settlement must not flip a captain's 老六 track."""
+    scene = seed_scene(
+        finalize=False,
+        period_status="settled",
+        with_draft_state=False,
+    )
+    sid, pid = scene["season_id"], scene["period_id"]
+    c0 = scene["captains"][0]
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "UPDATE season_captains SET status = 'withdrawn', withdrawn_at = :at "
+                " WHERE season_id = :sid AND player_id = :pid"
+            ),
+            {"sid": sid, "pid": c0, "at": iso(FIXED_NOW_MS + 500)},
+        )
+    insert_ledger(sid, pid, c0, "yongqi", -2, board="captain", event_key="hw:c0:cap")
+    insert_ledger(sid, pid, c0, "yongqi", -7, board="pokemon", event_key="hw:c0:poke")
+    insert_ledger(sid, None, c0, "laoliu", 5, board=None, event_key="hw:c0:once")
+
+    body = _get_honors(app_client)
+    assert body["history"][0]["honors"] == body["honors"]
+    captain_king = _honor(body, "captain_king")
+    assert [p["player_id"] for p in captain_king["players"]] == [c0]
+    assert captain_king["players"][0]["value"] == 3
+    assert captain_king["players"][0]["track_captain"] == 3
+    assert captain_king["players"][0]["track_pokemon"] == -7
+    strongest = _honor(body, "strongest_pokemon")
+    assert [p["player_id"] for p in strongest["players"]] == [c0]
+    assert strongest["players"][0]["value"] == -7
+    assert _get_honors(app_client, "period=1")["honors"] == body["honors"]

@@ -825,3 +825,100 @@ def test_report_official_excludes_future_null_period_ledger_rows(
     after = _get_report(app_client, semi_a)
     assert after["rank_changes"] == before["rank_changes"]
     assert after["events"] == before["events"]
+
+
+def test_report_snapshot_ignores_roster_change_registered_after_played_at(
+    app_client, fixed_clock, db_path
+):
+    """A later substitute for semi B must not rewrite semi A's rank changes."""
+    scene = _tc39_scene()
+    sid, pid = scene["season_id"], scene["period_id"]
+    t1, t2, t3, t4, semi_a, semi_b, final_id = _tc39_teams(scene)
+    extra0 = scene["extras"][0]
+    p2 = scene["pokemon"][2]  # team 3 (semi B) member, later substituted out
+    p7 = scene["pokemon"][7]  # team 1 negative scorer in semi A
+
+    ops_login(app_client)
+    # t+10min: semi A played at t+5min (before the roster change); T2 wins.
+    fixed_clock.advance(10 * 60_000)
+    played_a = iso(FIXED_NOW_MS + 5 * 60_000)
+    post_result(app_client, semi_a, t2, played_at=played_a)
+
+    before = _get_report(app_client, semi_a)
+    assert before["status"] == "provisional"
+    before_changes = {c["player_id"]: c for c in before["rank_changes"]}
+    # 10 zero-point bench players outrank p0/p15 (-2) and p7 (-6); a new
+    # zero-point entrant would push their ranks 18 -> 19 and 20 -> 21.
+    assert len(before["rank_changes"]) == 10
+    assert before_changes[scene["pokemon"][0]]["total_after"] == -2
+    assert before_changes[scene["pokemon"][0]]["rank_after"] == 18
+    assert before_changes[p7]["total_after"] == -6
+    assert before_changes[p7]["rank_after"] == 20
+
+    # t+20min: register a real substitute for semi B's team (p2 -> extra0).
+    fixed_clock.set(FIXED_NOW_MS + 20 * 60_000)
+    rc = app_client.post(
+        f"/api/ops/periods/{pid}/roster-change",
+        json={
+            "team_id": t3,
+            "kind": "substitute",
+            "out_player_id": p2,
+            "in_player_id": extra0,
+            "note": "半决赛 B 前替补",
+        },
+    )
+    assert rc.status_code == 200, rc.text
+
+    # Semi A provisional report is unchanged by the later roster change.
+    after_rc = _get_report(app_client, semi_a)
+    assert _event_tuples(after_rc["events"]) == _event_tuples(before["events"])
+    assert _rank_tuples(after_rc["rank_changes"]) == _rank_tuples(
+        before["rank_changes"]
+    )
+
+    # t+30min: semi B (T3 wins) and final (T2 wins) played at t+25min.
+    fixed_clock.set(FIXED_NOW_MS + 30 * 60_000)
+    played_b = iso(FIXED_NOW_MS + 25 * 60_000)
+    post_result(app_client, semi_b, t3, played_at=played_b)
+    post_result(app_client, final_id, t2, played_at=played_b)
+
+    # Match B and the live current view see the substitute.
+    rep_b = _get_report(app_client, semi_b)
+    assert rep_b["status"] == "provisional"
+    extra_events_b = [e for e in rep_b["events"] if e["player_id"] == extra0]
+    assert [(e["title_code"], e["delta"]) for e in extra_events_b] == [
+        ("daozhen", 1),
+        ("pozhen", 3),
+    ]
+    live = app_client.get("/api/standings").json()
+    assert live["status"] == "provisional"
+    live_extra = next(
+        (row for row in live["rows"] if row["player_id"] == extra0), None
+    )
+    assert live_extra is not None
+    assert live_extra["total"] == 4
+    p1_live = app_client.get("/api/standings?period=1").json()
+    p1_extra = next(
+        (row for row in p1_live["rows"] if row["player_id"] == extra0), None
+    )
+    assert p1_extra is not None
+    assert p1_extra["total"] == 4
+
+    # Settling the period keeps semi A's official report identical to its
+    # provisional snapshot while semi B still reflects the substitute.
+    settle(app_client, pid, confirm=True)
+    official_a = _get_report(app_client, semi_a)
+    assert official_a["status"] == "official"
+    assert _event_tuples(official_a["events"]) == _event_tuples(before["events"])
+    assert _rank_tuples(official_a["rank_changes"]) == _rank_tuples(
+        before["rank_changes"]
+    )
+    official_b = _get_report(app_client, semi_b)
+    assert official_b["status"] == "official"
+    extra_events_official = [
+        e for e in official_b["events"] if e["player_id"] == extra0
+    ]
+    assert [(e["title_code"], e["delta"]) for e in extra_events_official] == [
+        ("daozhen", 1),
+        ("pozhen", 3),
+    ]

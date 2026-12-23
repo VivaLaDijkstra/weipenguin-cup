@@ -761,3 +761,122 @@ def test_standings_old_period_filter_excludes_current_provisional(
         official_totals[team_captain] + 4
     )
     assert all_body["settled_periods"] == 1
+
+
+def test_standings_settled_period_snapshot_ignores_later_period_entrants(
+    app_client, fixed_clock, db_path
+):
+    """A settled period=1 snapshot keeps its 20 entrants after period 2 starts."""
+    from tests.p4_helpers import DAY_MS, add_period
+
+    scene = _tc39_scene()
+    sid, pid = scene["season_id"], scene["period_id"]
+    t2, t3 = scene["teams"][2], scene["teams"][3]
+    semi_a, semi_b, final_id = (
+        scene["matches"][("semi", 1)],
+        scene["matches"][("semi", 2)],
+        scene["matches"][("final", 1)],
+    )
+    ops_login(app_client)
+    post_result(app_client, semi_a, t2)
+    post_result(app_client, semi_b, t3)
+    post_result(app_client, final_id, t2)
+    settle(app_client, pid, confirm=True)
+
+    p1_before = _get_standings(app_client, "period=1")
+    assert len(p1_before["rows"]) == 20
+    assert p1_before["status"] == "official"
+    p1_captain_before = _get_standings(app_client, "period=1&track=captain")
+    assert len(p1_captain_before["rows"]) == 4
+
+    # Period 2 starts: one substitute (real roster-change API) and one acting
+    # captain seat (period_captains) join period 2 after period 1 settled.
+    fixed_clock.advance(DAY_MS)
+    p2 = add_period(
+        scene, period_no=2, completed_ms=clock.now_ms(), finalize=True
+    )
+    p2_id = p2["period_id"]
+    ops_login(app_client)  # refresh 12h ops session
+    extra_sub, extra_acting = scene["extras"][0], scene["extras"][1]
+    rc = app_client.post(
+        f"/api/ops/periods/{p2_id}/roster-change",
+        json={
+            "team_id": p2["teams"][1],
+            "kind": "substitute",
+            "out_player_id": scene["pokemon"][0],
+            "in_player_id": extra_sub,
+            "note": "第二期替补",
+        },
+    )
+    assert rc.status_code == 200, rc.text
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "UPDATE period_captains SET player_id = :acting, source = 'acting', "
+                "       replaced_player_id = :replaced, created_at = :at "
+                " WHERE period_id = :pid AND seed_no = 4"
+            ),
+            {
+                "acting": extra_acting,
+                "replaced": scene["captains"][3],
+                "at": clock.db_now(),
+                "pid": p2_id,
+            },
+        )
+
+    # Settled period-1 snapshot: same 20 rows, ranks and captain track.
+    p1_after = _get_standings(app_client, "period=1")
+    assert p1_after["rows"] == p1_before["rows"]
+    assert len(p1_after["rows"]) == 20
+    p1_captain_after = _get_standings(app_client, "period=1&track=captain")
+    assert p1_captain_after["rows"] == p1_captain_before["rows"]
+
+    # The live all view is realtime: both new period-2 entrants appear.
+    live = _get_standings(app_client)
+    live_pids = {row["player_id"] for row in live["rows"]}
+    assert len(live["rows"]) == 22
+    assert extra_sub in live_pids
+    assert extra_acting in live_pids
+    assert _row_by_pid(live, extra_sub)["tracks_open"] == ["pokemon"]
+    assert _row_by_pid(live, extra_acting)["tracks_open"] == ["captain"]
+    live_captain_pids = {
+        row["player_id"] for row in _get_standings(app_client, "track=captain")["rows"]
+    }
+    assert extra_acting in live_captain_pids
+    assert extra_sub not in live_captain_pids
+
+
+def test_standings_once_mixed_withdrawn_captain_consistent_live_and_period(
+    app_client, fixed_clock, db_path
+):
+    """A captain who withdrew before settlement keeps captain attribution."""
+    scene = seed_scene(
+        finalize=False,
+        period_status="settled",
+        with_draft_state=False,
+    )
+    sid, pid = scene["season_id"], scene["period_id"]
+    c0 = scene["captains"][0]
+    # Elected at FIXED_NOW_MS but withdrawn before settled_at (FIXED_NOW_MS+1000).
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "UPDATE season_captains SET status = 'withdrawn', withdrawn_at = :at "
+                " WHERE season_id = :sid AND player_id = :pid"
+            ),
+            {"sid": sid, "pid": c0, "at": iso(FIXED_NOW_MS + 500)},
+        )
+    insert_ledger(sid, pid, c0, "yongqi", -2, board="captain", event_key="wd:c0:cap")
+    insert_ledger(sid, pid, c0, "yongqi", -7, board="pokemon", event_key="wd:c0:poke")
+    insert_ledger(sid, None, c0, "laoliu", 5, board=None, event_key="wd:c0:once")
+
+    live = _get_standings(app_client)
+    period1 = _get_standings(app_client, "period=1")
+    for body in (live, period1):
+        row = _row_by_pid(body, c0)
+        assert row["total"] == -4
+        # -2 explicit captain board + 5 老六 (ever-captain attribution).
+        assert row["track_captain"] == 3
+        assert row["track_pokemon"] == -7
+        assert row["tracks_open"] == ["captain", "pokemon"]
+    assert _row_by_pid(live, c0)["rank"] == _row_by_pid(period1, c0)["rank"]

@@ -1180,7 +1180,7 @@ def test_no_show_state_guards_auth_and_same_origin(
     _set_period_status(period_id, "settled")
     res = _post_no_show(app_client, period_id, body, expect=409)
     assert res["code"] == "already_settled"
-    for bad_status in ("closed", "boarding", "idle"):
+    for bad_status in ("boarding", "idle"):
         _set_period_status(period_id, bad_status)
         res = _post_no_show(app_client, period_id, body, expect=409)
         assert res["code"] == "state_conflict"
@@ -1216,3 +1216,43 @@ def test_no_show_state_guards_auth_and_same_origin(
     assert resp.status_code == 400
     assert _roster_rows(period_id) == []
     assert _rows("SELECT * FROM points_ledger") == []
+
+
+def test_no_show_allowed_after_close_without_captain_penalty(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_roster_scene(
+        season_status="ongoing",
+        period_status="closed",
+        with_matches=False,
+        nickname_suffix="C",
+    )
+    season_id = setup["season_id"]
+    period_id = setup["period_id"]
+    team_id = setup["teams"][1]
+    captain = setup["captains"][0]
+    _ops_login(app_client)
+    with db.connect() as conn:
+        before_members = rc.team_members_now(conn, team_id)
+    res = _post_no_show(
+        app_client,
+        period_id,
+        {"team_id": team_id, "player_id": captain, "note": "关车门后到点未到"},
+    )
+    assert res["ok"] is True and res["kind"] == "no_show"
+    assert res["linzhentaotao"] is None
+    with db.connect() as conn:
+        assert rc.team_members_now(conn, team_id) == before_members
+    rows = _rows(
+        "SELECT kind, out_player_id FROM roster_changes "
+        " WHERE period_id = :p AND kind = 'no_show'",
+        {"p": period_id},
+    )
+    assert rows == [{"kind": "no_show", "out_player_id": captain}]
+    assert (
+        _rows(
+            "SELECT * FROM points_ledger WHERE season_id = :s",
+            {"s": season_id},
+        )
+        == []
+    )

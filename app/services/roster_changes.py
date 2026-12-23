@@ -40,7 +40,8 @@ from app.services import audit, players, queries, scoring
 
 TERMINAL_SEASON_STATUSES = frozenset({"ended_early", "finished"})
 REGISTRATION_KINDS = frozenset({"substitute", "less_one"})
-NO_SHOW_STARTED_STATUSES = frozenset({"drafting", "drafted"})
+NO_SHOW_ALLOWED_STATUSES = frozenset({"closed", "drafting", "drafted"})
+NO_SHOW_PENALTY_STATUSES = frozenset({"drafting", "drafted"})
 MAX_NOTE_LEN = 500
 
 _SEASON_COLUMNS = (
@@ -614,9 +615,9 @@ def register_no_show(
     season, period = _lock_and_check_state(conn, period_id)
     pid = int(period["id"])
     sid = int(season["id"])
-    if period.get("status") not in NO_SHOW_STARTED_STATUSES:
+    if period.get("status") not in NO_SHOW_ALLOWED_STATUSES:
         raise _error(
-            409, "本期尚未开始选人，不能登记放鸽子", "state_conflict"
+            409, "当前期次状态不能登记放鸽子（需已关车门或之后）", "state_conflict"
         )
     tid, team = _require_period_team(conn, pid, team_id)
     player = _coerce_player_id(player_id, "玩家 ID")
@@ -660,7 +661,7 @@ def register_no_show(
         created_at = existing["created_at"]
         stored_note = existing["note"]
         changed = False
-        if is_captain and period.get("status") in NO_SHOW_STARTED_STATUSES:
+        if is_captain and period.get("status") in NO_SHOW_PENALTY_STATUSES:
             penalty = _mark_no_show_penalty(
                 conn,
                 season=season,
@@ -700,7 +701,7 @@ def register_no_show(
         created_at = now_db
         stored_note = note_text
         changed = True
-        if is_captain and period.get("status") in NO_SHOW_STARTED_STATUSES:
+        if is_captain and period.get("status") in NO_SHOW_PENALTY_STATUSES:
             penalty = _mark_no_show_penalty(
                 conn,
                 season=season,

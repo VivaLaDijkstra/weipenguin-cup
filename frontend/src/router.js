@@ -19,7 +19,7 @@ export const ROUTES = {
   "/report": { title: "单局战报", prefix: true, page: "report" },
   "/grudges": { title: "恩怨板", page: "grudges" },
   "/honors": { title: "荣誉与名人堂", page: "honors" },
-  "/ops": { title: "运营台", prefix: true },
+  "/ops": { title: "运营台", prefix: true, page: "ops" },
 };
 
 // 顶部导航：玩家侧入口（登录/退出由 main.js 按会话状态追加）。

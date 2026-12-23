@@ -13,6 +13,7 @@ import { renderStandings } from "./standings.js";
 import { renderGrudges } from "./grudges.js";
 import { renderReport } from "./report.js";
 import { renderHonors } from "./honors.js";
+import { renderOps } from "./ops.js";
 
 export const PAGES = {
   home: renderHome,
@@ -28,4 +29,5 @@ export const PAGES = {
   grudges: renderGrudges,
   report: renderReport,
   honors: renderHonors,
+  ops: renderOps,
 };

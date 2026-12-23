@@ -124,8 +124,8 @@ export async function renderBracket(view, ctx) {
 
   function updatePollNote() {
     footnote.textContent = isBracketTerminal(data)
-      ? "本页只读：赛果由运营在运营台录入/修改；赛季/本期已结束，不再自动刷新。"
-      : `本页只读：赛果由运营在运营台录入/修改 · 每 ${Math.round(BRACKET_POLL_MS / 1000)} 秒自动刷新（后台暂停）。`;
+      ? "本页只读：赛果由运营录入/修改；赛季/本期已结束，不再自动刷新。"
+      : `本页只读：赛果由运营录入/修改 · 每 ${Math.round(BRACKET_POLL_MS / 1000)} 秒自动刷新（后台暂停）。`;
   }
 
   // ---------- 赛季与期次（含联赛链接） ----------

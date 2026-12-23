@@ -12,7 +12,7 @@ import {
 } from "../format.js";
 import { periodStatusLabel } from "../period-utils.js";
 
-// 待办里只展示已上线的玩家侧页面入口，避免指向尚未完成的模块（P5+）。
+// 待办里只展示已上线的玩家侧页面入口。
 const LIVE_TODO_HREFS = new Set([
   "/signup",
   "/login",

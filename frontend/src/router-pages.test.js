@@ -4,12 +4,14 @@ import assert from "node:assert/strict";
 import { NAV_ITEMS, ROUTES } from "./router.js";
 import { PAGES } from "./pages/index.js";
 
-test("顶部导航包含首页 / 报名 / 公示 / 投票 / 我的", () => {
+test("顶部导航包含首页 / 报名 / 公示 / 投票 / 本期 / 选人 / 我的", () => {
   assert.deepEqual(NAV_ITEMS, [
     ["/", "首页"],
     ["/signup", "报名"],
     ["/scoreboard", "公示"],
     ["/vote", "投票"],
+    ["/period", "本期"],
+    ["/draft", "选人"],
     ["/me", "我的"],
   ]);
 });
@@ -23,9 +25,18 @@ test("P1 路由都注册了页面渲染器", () => {
   }
 });
 
-test("未实现的 P2+ 路由仍保留标题且不会误指向 P1 页面", () => {
-  for (const path of ["/period", "/draft", "/bracket", "/standings", "/grudges", "/honors", "/ops", "/report"]) {
+test("P2 路由 /period 与 /draft 注册了页面渲染器", () => {
+  assert.equal(ROUTES["/period"].title, "本期出勤");
+  assert.equal(ROUTES["/period"].page, "period");
+  assert.equal(typeof PAGES.period, "function", "/period 的页面渲染器未实现");
+  assert.equal(ROUTES["/draft"].title, "选人页");
+  assert.equal(ROUTES["/draft"].page, "draft");
+  assert.equal(typeof PAGES.draft, "function", "/draft 的页面渲染器未实现");
+});
+
+test("未实现的 P3+ 路由仍保留标题且不会误指向已实现页面", () => {
+  for (const path of ["/bracket", "/standings", "/grudges", "/honors", "/ops", "/report"]) {
     assert.ok(ROUTES[path], `缺少路由 ${path}`);
-    assert.ok(!ROUTES[path].page, `${path} 不应绑定到 P1 页面`);
+    assert.ok(!ROUTES[path].page, `${path} 不应绑定到已实现页面`);
   }
 });

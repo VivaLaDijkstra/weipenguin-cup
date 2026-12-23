@@ -12,8 +12,8 @@ export const ROUTES = {
   "/me": { title: "我的报名", page: "me" },
   "/scoreboard": { title: "分数公示与异议", page: "scoreboard" },
   "/vote": { title: "投票选话事人", page: "vote" },
-  "/period": { title: "本期出勤" },
-  "/draft": { title: "选人页" },
+  "/period": { title: "本期出勤", page: "period" },
+  "/draft": { title: "选人页", page: "draft" },
   "/bracket": { title: "分组与对阵" },
   "/standings": { title: "排行榜" },
   "/report": { title: "单局战报", prefix: true },
@@ -22,12 +22,14 @@ export const ROUTES = {
   "/ops": { title: "运营台", prefix: true },
 };
 
-// 顶部导航：P1 玩家侧五个入口（登录/退出由 main.js 按会话状态追加）。
+// 顶部导航：玩家侧入口（登录/退出由 main.js 按会话状态追加）。
 export const NAV_ITEMS = [
   ["/", "首页"],
   ["/signup", "报名"],
   ["/scoreboard", "公示"],
   ["/vote", "投票"],
+  ["/period", "本期"],
+  ["/draft", "选人"],
   ["/me", "我的"],
 ];
 

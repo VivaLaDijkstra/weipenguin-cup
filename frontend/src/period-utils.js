@@ -1,0 +1,449 @@
+// 本期出勤页 `/period` 纯函数：状态/动作文案、按钮可用性与条件提示、名单排序、
+// 状态指纹与写操作反馈。不依赖 DOM，可在 node --test 中直接导入。
+
+export const PERIOD_STATUS_LABELS = {
+  idle: "未发车",
+  boarding: "已发车",
+  closed: "已关车门",
+  drafting: "选人中",
+  drafted: "选人完成",
+  settled: "已结算",
+};
+
+export function periodStatusLabel(status) {
+  if (!status) return "未知状态";
+  return PERIOD_STATUS_LABELS[status] || String(status);
+}
+
+/**
+ * 五个可执行动作及其默认门槛（实际展示以后端 actions[key].required 为准）。
+ * key 与后端 period_actions/actions payload 一致。
+ */
+export const ACTION_DEFS = Object.freeze([
+  { key: "depart", label: "发车", required: 4 },
+  { key: "close", label: "关车门", required: 4 },
+  { key: "reopen", label: "重新开门", required: 3 },
+  { key: "clear", label: "清车", required: 2 },
+  { key: "start_draft", label: "开始选人", required: 4 },
+]);
+
+export const ACTION_LABELS = Object.freeze(
+  Object.fromEntries(ACTION_DEFS.map((def) => [def.key, def.label])),
+);
+
+export const ACTION_DEFAULT_REQUIRED = Object.freeze(
+  Object.fromEntries(ACTION_DEFS.map((def) => [def.key, def.required])),
+);
+
+export const ACTION_ENDPOINTS = Object.freeze({
+  board: "/api/period/board",
+  leave: "/api/period/leave",
+  depart: "/api/period/depart",
+  undepart: "/api/period/undepart",
+  close: "/api/period/close",
+  reopen: "/api/period/reopen",
+  clear: "/api/period/clear",
+  start_draft: "/api/period/start-draft",
+  "start-draft": "/api/period/start-draft",
+});
+
+export function periodActionEndpoint(action) {
+  return ACTION_ENDPOINTS[action] || "";
+}
+
+export const PERIOD_ACTION_MESSAGES = Object.freeze({
+  board: "已上车",
+  leave: "已下车",
+  depart: "已发车",
+  undepart: "已取消来",
+  close: "已关车门",
+  reopen: "已重新开门",
+  clear: "已清车",
+  start_draft: "已开始选人",
+  "start-draft": "已开始选人",
+});
+
+/** 写操作成功提示；changed=false 也给出无害提示（幂等重复点击）。 */
+export function actionResultMessage(action, changed = true) {
+  if (changed === false) return "已记录（状态未变化）";
+  return PERIOD_ACTION_MESSAGES[action] || "操作成功";
+}
+
+function toPositiveInt(value, fallback) {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : fallback;
+}
+
+function toNonNegInt(value, fallback = 0) {
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? Math.floor(num) : fallback;
+}
+
+export function actionLabel(key) {
+  return ACTION_LABELS[key] || String(key || "");
+}
+
+/** e.g. "发车 3/4" / "重新开门 0/3"；required 优先取后端 actions[key].required。 */
+export function actionProgressLabel(actionKey, actionState) {
+  const label = actionLabel(actionKey);
+  const fallbackRequired = ACTION_DEFAULT_REQUIRED[actionKey] || 0;
+  const required = toPositiveInt(actionState && actionState.required, fallbackRequired);
+  const count = toNonNegInt(actionState && actionState.count, 0);
+  return `${label} ${count}/${required}`;
+}
+
+function isTerminal(data) {
+  const seasonStatus = data && data.season ? data.season.status : null;
+  const periodStatus = data && data.period ? data.period.status : null;
+  return (
+    seasonStatus === "ended_early" ||
+    seasonStatus === "finished" ||
+    periodStatus === "settled"
+  );
+}
+
+/** 页面轮询是否可停止：赛季结束或本期已结算后状态不再变化。 */
+export function isPeriodTerminal(data) {
+  return isTerminal(data);
+}
+
+/**
+ * 话事人动作按钮是否可点 + 不满足条件时的中文提示。
+ * 后端 allowed 仅反映状态机+可写；这里补充人数等前端可判定的前置条件
+ * （后端仍会再次校验，409 以服务端为准）。
+ */
+export function actionAvailability(actionKey, data) {
+  const period = data && data.period;
+  if (!period) return { disabled: true, hint: "当前没有进行中的期次" };
+  const status = period.status;
+  if (isTerminal(data)) {
+    const seasonStatus = data && data.season ? data.season.status : null;
+    const hint =
+      seasonStatus === "ended_early"
+        ? "赛季已提前结束，不可操作"
+        : seasonStatus === "finished"
+          ? "赛季已结束，不可操作"
+          : "本期已结算，不可操作";
+    return { disabled: true, hint };
+  }
+  const my = data && data.my;
+  if (!my) return { disabled: true, hint: "登录后由在任话事人操作" };
+  if (!my.can_click_actions) {
+    if (my.is_seated_captain && (status === "drafting" || status === "drafted")) {
+      return { disabled: true, hint: "选人已开始，出勤操作已冻结" };
+    }
+    return { disabled: true, hint: "仅当前在任话事人可操作" };
+  }
+  const actions = (period && period.actions) || {};
+  const actionState = actions[actionKey] || {};
+  if (actionState.completed) return { disabled: true, hint: "本轮已完成" };
+  if (data.my_actions && data.my_actions[actionKey]) {
+    return { disabled: true, hint: "你已点过，等待其他话事人" };
+  }
+  if (actionKey === "close") {
+    if (status !== "boarding") {
+      return { disabled: true, hint: "需「已发车」状态才能关车门（4/4 话事人同意）" };
+    }
+    const boarding = period.boarding || {};
+    const limit = toPositiveInt(boarding.limit, 16);
+    const onBoard = toNonNegInt(boarding.on_board_count, 0);
+    if (onBoard < limit) {
+      return {
+        disabled: true,
+        hint: `需「已发车」且车上满 ${limit} 位宝可梦（4/4 同意；当前 ${onBoard}/${limit}）`,
+      };
+    }
+  } else if (actionKey === "reopen") {
+    if (status !== "closed") {
+      return { disabled: true, hint: "需「已关车门」状态才能重新开门（3/4 话事人同意）" };
+    }
+  } else if (actionKey === "clear") {
+    if (status !== "boarding" && status !== "closed") {
+      return {
+        disabled: true,
+        hint: "仅「已发车 / 已关车门」状态可清车（2/4 话事人同意；选人开始后不可清车）",
+      };
+    }
+  } else if (actionKey === "start_draft") {
+    if (status !== "closed") {
+      return {
+        disabled: true,
+        hint: "需 4/4 关车门（已关车门状态）后才能开始选人（4/4 话事人同意）",
+      };
+    }
+  } else if (actionKey === "depart") {
+    if (status !== "idle" && status !== "boarding" && status !== "closed") {
+      return { disabled: true, hint: "当前状态不可发车" };
+    }
+  }
+  if (!actionState.allowed) {
+    return { disabled: true, hint: "当前状态不可操作" };
+  }
+  return { disabled: false, hint: "" };
+}
+
+/** 把 actions[key].captains 归一化为渲染友好的结构（含本人勾选状态）。 */
+export function normalizeActionClickers(actionState) {
+  const list = actionState && Array.isArray(actionState.captains) ? actionState.captains : [];
+  return list.map((item) => ({
+    playerId: Number(item && item.player_id),
+    nickname: (item && item.nickname) || `玩家 #${item && item.player_id}`,
+    clicked: Boolean(item && item.clicked),
+    seedNo:
+      item && item.seed_no !== null && item.seed_no !== undefined
+        ? Number(item.seed_no)
+        : null,
+    kind: (item && item.kind) || null,
+    rank: item && item.rank !== null && item.rank !== undefined ? Number(item.rank) : null,
+  }));
+}
+
+export function clickerLabel(clicker) {
+  const name = clicker.nickname || `玩家 #${clicker.playerId}`;
+  if (clicker.kind === "substitute") {
+    return `${name}（候补${clicker.rank ? `第${clicker.rank}` : ""}）`;
+  }
+  if (clicker.seedNo !== null && clicker.seedNo !== undefined) {
+    return `${name}（${clicker.seedNo} 号）`;
+  }
+  return name;
+}
+
+/**
+ * 汇总五个动作的展示数据：计数/门槛（来自后端）、已点击话事人、本人是否已点、
+ * 按钮可用性与条件提示、按钮文案。
+ */
+export function buildActionSummaries(data) {
+  const period = data && data.period;
+  const actions = (period && period.actions) || {};
+  const myActions = (data && data.my_actions) || {};
+  return ACTION_DEFS.map((def) => {
+    const state = actions[def.key] || {};
+    const label = actionLabel(def.key);
+    const required = toPositiveInt(state.required, def.required);
+    const count = toNonNegInt(state.count, 0);
+    const progress = `${label} ${count}/${required}`;
+    const completed = Boolean(state.completed);
+    const myClicked = Boolean(myActions[def.key]);
+    const { disabled, hint } = actionAvailability(def.key, data);
+    const buttonLabel =
+      myClicked && !completed ? `${progress}（已点）` : progress;
+    return {
+      key: def.key,
+      label,
+      count,
+      required,
+      progress,
+      allowed: Boolean(state.allowed),
+      completed,
+      clickedIds: Array.isArray(state.clicked_player_ids)
+        ? state.clicked_player_ids.map(Number)
+        : [],
+      clickers: normalizeActionClickers(state),
+      myClicked,
+      disabled,
+      hint,
+      buttonLabel,
+    };
+  });
+}
+
+/**
+ * 话事人/候补的「发车（来）/ 取消来」按钮状态。
+ * 非话事人/候补返回 null。
+ */
+export function departControls(data) {
+  const my = data && data.my;
+  if (!my) return null;
+  if (my.role !== "captain" && my.role !== "substitute") return null;
+  const status = data && data.period ? data.period.status : null;
+  const seasonStatus = data && data.season ? data.season.status : null;
+  const present = Boolean(my.present);
+  const action = present ? "undepart" : "depart";
+  const label = present ? "取消来" : "发车";
+  const enabled = present ? Boolean(my.can_undepart) : Boolean(my.can_depart);
+  const closedNote =
+    status === "closed"
+      ? present
+        ? "已关车门：取消来不会直接改快照，需 3/4 重新开门 → 重算在任 4 席 → 4/4 重新关车门。"
+        : "已关车门：补点发车只记录到场，不直接改快照；需 3/4 重新开门并重新关车门后才生效。"
+      : "";
+  let hint = "";
+  if (!enabled) {
+    if (seasonStatus === "ended_early" || seasonStatus === "finished") {
+      hint = "赛季已结束，不可操作";
+    } else if (status === "settled") {
+      hint = "本期已结算，不可操作";
+    } else if (status === "drafting" || status === "drafted") {
+      hint = "选人开始后不能再发车 / 取消来";
+    } else {
+      hint = "当前状态不可操作";
+    }
+  } else if (closedNote) {
+    hint = closedNote;
+  }
+  return {
+    action,
+    label,
+    enabled,
+    present,
+    clicked: Boolean(data && data.my_actions && data.my_actions.depart),
+    seated: Boolean(my.seated),
+    hint,
+    closedNote,
+  };
+}
+
+/**
+ * 报名者（非正式话事人、非在任话事人）的上车/下车控制与状态文案。
+ * 在任话事人/正式话事人无需上车，返回 null。
+ */
+export function boardControls(data) {
+  const my = data && data.my;
+  if (!my) return null;
+  if (my.role === "captain" || my.seated) return null;
+  const status = data && data.period ? data.period.status : null;
+  const seasonStatus = data && data.season ? data.season.status : null;
+  let stateLabel = "";
+  if (my.frozen) {
+    stateLabel = `车位冻结中（顶班话事人；原 seq ${my.board_seq ?? "—"}）`;
+  } else if (my.on_board) {
+    stateLabel = `我在车上（第 ${my.board_seq ?? "—"} 号）`;
+  } else if (my.queued) {
+    stateLabel = `排队中（第 ${my.board_seq ?? "—"} 号）`;
+  }
+  const canBoard = Boolean(my.can_board);
+  const canLeave = Boolean(my.can_leave);
+  let hint = "";
+  if (!canBoard && !canLeave) {
+    if (seasonStatus === "ended_early" || seasonStatus === "finished") {
+      hint = "赛季已结束";
+    } else if (status === "settled") {
+      hint = "本期已结算";
+    } else if (status === "idle") {
+      hint = "尚未发车，发车后可上车";
+    } else if (status === "closed") {
+      hint = "已关车门，名单已冻结，不能上下车";
+    } else if (status === "drafting" || status === "drafted") {
+      hint = "选人开始后名单已冻结";
+    } else if (my.frozen) {
+      hint = "顶班期间车位冻结，不能上下车";
+    } else if (my.on_board || my.queued) {
+      hint = "当前位置不可上下车";
+    }
+  }
+  return {
+    canBoard,
+    canLeave,
+    onBoard: Boolean(my.on_board),
+    queued: Boolean(my.queued),
+    frozen: Boolean(my.frozen),
+    seq: my.board_seq !== null && my.board_seq !== undefined ? Number(my.board_seq) : null,
+    stateLabel,
+    hint,
+  };
+}
+
+export function captainSourceLabel(source) {
+  return source === "acting" ? "顶班" : "正式";
+}
+
+/** 我的身份摘要（在任/顶班/正式未在任/候补/宝可梦车上状态）。 */
+export function myRoleSummary(data) {
+  const my = data && data.my;
+  if (!my) return "";
+  const period = data && data.period;
+  const seats = (period && Array.isArray(period.captains) ? period.captains : []) || [];
+  const seat = seats.find((item) => Number(item.player_id) === Number(my.player_id)) || null;
+  if (my.seated) {
+    const acting =
+      my.source === "acting" || (seat && seat.source === "acting") || Boolean(seat && seat.is_acting);
+    const seed = my.seed_no ?? (seat ? seat.seed_no : null);
+    if (acting) {
+      const replaced =
+        seat && (seat.replaced_nickname || (seat.replaced_player_id ? `玩家 #${seat.replaced_player_id}` : ""));
+      return `顶班话事人${seed ? ` · ${seed} 号种子` : ""}${replaced ? `（顶替 ${replaced}）` : ""}`;
+    }
+    return `在任话事人${seed ? ` · ${seed} 号种子` : ""}`;
+  }
+  if (my.role === "captain") {
+    return my.present ? "正式话事人（已发车，未在任）" : "正式话事人（未发车）";
+  }
+  if (my.role === "substitute") {
+    return my.present ? "候补话事人（已发车，未在任）" : "候补话事人（未发车）";
+  }
+  if (my.frozen) return "报名者（宝可梦）· 车位冻结";
+  if (my.on_board) return `报名者（宝可梦）· 在车上（第 ${my.board_seq ?? "—"} 号）`;
+  if (my.queued) return `报名者（宝可梦）· 排队中（第 ${my.board_seq ?? "—"} 号）`;
+  return "报名者（宝可梦）";
+}
+
+/** 赛季终态提示（ended_early / finished）；其他返回 null。 */
+export function seasonBanner(season) {
+  if (!season) return null;
+  if (season.status === "ended_early") {
+    return {
+      kind: "warning",
+      text: `赛季已提前结束${season.ended_reason ? `：${season.ended_reason}` : ""}`,
+    };
+  }
+  if (season.status === "finished") {
+    return { kind: "ok", text: "赛季已结束，感谢参与。" };
+  }
+  return null;
+}
+
+export function sortCaptains(captains) {
+  const list = Array.isArray(captains) ? [...captains] : [];
+  return list.sort((a, b) => {
+    const sa = a && a.seed_no !== null && a.seed_no !== undefined ? Number(a.seed_no) : 999;
+    const sb = b && b.seed_no !== null && b.seed_no !== undefined ? Number(b.seed_no) : 999;
+    return sa - sb;
+  });
+}
+
+export function sortFormalCaptains(formal) {
+  const list = Array.isArray(formal) ? [...formal] : [];
+  return list.sort((a, b) => {
+    const sa = a && a.base_seed_no !== null && a.base_seed_no !== undefined ? Number(a.base_seed_no) : 999;
+    const sb = b && b.base_seed_no !== null && b.base_seed_no !== undefined ? Number(b.base_seed_no) : 999;
+    return sa - sb;
+  });
+}
+
+export function sortSubstitutes(subs) {
+  const list = Array.isArray(subs) ? [...subs] : [];
+  return list.sort((a, b) => Number((a && a.rank) || 999) - Number((b && b.rank) || 999));
+}
+
+/** 车上 16 人按 slot_no 升序（用 payload 的 slot_no，不自行重排）。 */
+export function sortOnBoard(rows) {
+  const list = Array.isArray(rows) ? [...rows] : [];
+  return list.sort((a, b) => Number((a && a.slot_no) || 999) - Number((b && b.slot_no) || 999));
+}
+
+/** 排队/冻结车位按 seq 升序。 */
+export function sortBySeq(rows) {
+  const list = Array.isArray(rows) ? [...rows] : [];
+  return list.sort((a, b) => Number((a && a.seq) || 0) - Number((b && b.seq) || 0));
+}
+
+/** 20 人快照：话事人（slot 1–4）在前，宝可梦（slot 1–16）在后。 */
+export function sortRoster(roster) {
+  const list = Array.isArray(roster) ? [...roster] : [];
+  return list.sort((a, b) => {
+    const ra = a && a.role === "captain" ? 0 : 1;
+    const rb = b && b.role === "captain" ? 0 : 1;
+    if (ra !== rb) return ra - rb;
+    return Number((a && a.slot_no) || 0) - Number((b && b.slot_no) || 0);
+  });
+}
+
+/**
+ * 状态指纹：忽略服务端时钟与写响应附加字段，仅状态变化时重绘 DOM。
+ */
+export function periodFingerprint(data) {
+  if (!data || typeof data !== "object") return "";
+  const { now_ms: _ignoredNow, ok: _ignoredOk, action: _ignoredAction, changed: _ignoredChanged, ...rest } = data;
+  return JSON.stringify(rest);
+}

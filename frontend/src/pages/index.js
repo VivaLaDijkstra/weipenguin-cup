@@ -1,4 +1,4 @@
-// P1 玩家侧页面渲染器注册表（由 main.js 按 ROUTES[].page 查找）。
+// 玩家侧页面渲染器注册表（由 main.js 按 ROUTES[].page 查找）。
 
 import { renderHome } from "./home.js";
 import { renderSignup } from "./signup.js";
@@ -6,6 +6,8 @@ import { renderLogin } from "./login.js";
 import { renderMe } from "./me.js";
 import { renderScoreboard } from "./scoreboard.js";
 import { renderVote } from "./vote.js";
+import { renderPeriod } from "./period.js";
+import { renderDraft } from "./draft.js";
 
 export const PAGES = {
   home: renderHome,
@@ -14,4 +16,6 @@ export const PAGES = {
   me: renderMe,
   scoreboard: renderScoreboard,
   vote: renderVote,
+  period: renderPeriod,
+  draft: renderDraft,
 };

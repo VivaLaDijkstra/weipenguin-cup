@@ -10,9 +10,10 @@ import {
   roleLabel,
   safeHttpUrl,
 } from "../format.js";
+import { periodStatusLabel } from "../period-utils.js";
 
-// 待办里只展示 P1 已上线的页面入口，避免指向尚未完成的模块。
-const P1_TODO_HREFS = new Set(["/signup", "/login", "/me", "/scoreboard", "/vote"]);
+// 待办里只展示已上线的玩家侧页面入口，避免指向尚未完成的模块（P3+）。
+const LIVE_TODO_HREFS = new Set(["/signup", "/login", "/me", "/scoreboard", "/vote", "/period", "/draft"]);
 
 export async function renderHome(view, ctx) {
   view.replaceChildren(loadingView("加载赛事大厅…"));
@@ -177,6 +178,62 @@ export async function renderHome(view, ctx) {
       ),
     );
 
+    // 本期出勤入口（未开启也可进入查看空态）
+    const period = data.period || null;
+    let periodSub;
+    if (period) {
+      const pno = period.period_no ? `第 ${period.period_no} 期` : "本期";
+      if (period.status === "idle") {
+        periodSub = `${pno} · 未发车 · 话事人来 ${Number(period.captains_present || 0)} 人`;
+      } else if (period.status === "boarding") {
+        periodSub = `${pno} · 已发车 · 车上 ${Number(period.boarding_count || 0)}/16`;
+      } else if (period.status === "closed") {
+        periodSub = `${pno} · 已关车门 · 名单 ${Number(period.roster_count || 0)}/20`;
+      } else if (period.status === "drafting") {
+        periodSub = `${pno} · 选人中 · 查看实时状态`;
+      } else if (period.status === "drafted") {
+        periodSub = `${pno} · 选人完成 · 等待录入赛果`;
+      } else if (period.status === "settled") {
+        periodSub = `${pno} · 已结算`;
+      } else {
+        periodSub = `${pno} · ${periodStatusLabel(period.status)}`;
+      }
+    } else if (status === "ongoing" || status === "captains_set") {
+      periodSub = "当前没有进行中的期次 · 等待运营开启下一期";
+    } else if (status === "ended_early" || status === "finished") {
+      periodSub = "赛季已结束 · 查看空态";
+    } else {
+      periodSub = "尚未开启 · 可先查看空态";
+    }
+    quickGrid.append(
+      el(
+        "a",
+        { class: "quick-link", href: "/period" },
+        el("strong", null, "本期出勤"),
+        el("span", null, periodSub),
+      ),
+    );
+
+    // 选人页入口（未开始也可进入查看空态）
+    let draftSub;
+    if (period && period.status === "drafting") {
+      draftSub = "选人进行中 · 实时倒计时与候选池";
+    } else if (period && (period.status === "drafted" || period.status === "settled")) {
+      draftSub = "选人完成 · 查看四队名单";
+    } else if (period && period.status === "closed") {
+      draftSub = "已关车门 · 等待 4/4 开始选人";
+    } else {
+      draftSub = "选人尚未开始 · 可先查看空态";
+    }
+    quickGrid.append(
+      el(
+        "a",
+        { class: "quick-link", href: "/draft" },
+        el("strong", null, "选人页"),
+        el("span", null, draftSub),
+      ),
+    );
+
     nodes.push(el("div", { class: "section-gap" }), quickGrid);
 
     // ---- 我的身份 ----
@@ -227,8 +284,8 @@ export async function renderHome(view, ctx) {
     }
     nodes.push(meCard);
 
-    // ---- 待办（仅展示 P1 已上线入口）----
-    const todos = Array.isArray(data.todos) ? data.todos.filter((t) => t && P1_TODO_HREFS.has(t.href)) : [];
+    // ---- 待办（仅展示已上线入口）----
+    const todos = Array.isArray(data.todos) ? data.todos.filter((t) => t && LIVE_TODO_HREFS.has(t.href)) : [];
     if (todos.length) {
       const todoCard = card("建议操作");
       const list = el("ul", { class: "todo-list" });

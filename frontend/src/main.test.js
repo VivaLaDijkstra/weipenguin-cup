@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { FOOTER_NOTICE, ROUTES, matchRoute, normalizePath } from "./main.js";
+import { FOOTER_NOTICE, ROUTES, matchRoute, navigationTarget, normalizePath } from "./main.js";
 
 test("normalizePath 去掉查询串、锚点与结尾斜杠", () => {
   assert.equal(normalizePath(""), "/");
@@ -50,4 +50,12 @@ test("路由表覆盖 SPA 全部入口且声明固定文案", () => {
     assert.ok(ROUTES[path], `缺少路由 ${path}`);
   }
   assert.equal(FOOTER_NOTICE, "群友自己玩的，纯图个乐 · 不收费 · 不发奖");
+});
+
+
+test("navigationTarget 保留 query 并去掉 hash/尾斜杠", () => {
+  assert.equal(navigationTarget("/standings?period=1&track=captain"), "/standings?period=1&track=captain");
+  assert.equal(navigationTarget("/standings/?period=2#top"), "/standings?period=2");
+  assert.equal(navigationTarget("/vote/"), "/vote");
+  assert.equal(navigationTarget(""), "/");
 });

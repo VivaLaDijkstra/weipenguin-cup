@@ -608,3 +608,63 @@ def test_report_forfeit_flag_and_champion_events(app_client, fixed_clock, db_pat
     assert official["status"] == "official"
     assert official["is_forfeit"] is True
     assert len([e for e in official["events"] if e["title_code"] == "duoguan"]) == 5
+
+
+def test_report_official_excludes_future_null_period_ledger_rows(
+    app_client, fixed_clock, db_path
+):
+    from sqlalchemy import text
+
+    from app import db
+
+    scene = _tc39_scene()
+    sid, pid = scene["season_id"], scene["period_id"]
+    t1, t2, t3, t4, semi_a, semi_b, final_id = _tc39_teams(scene)
+    ops_login(app_client)
+    post_result(app_client, semi_a, t2)
+    post_result(app_client, semi_b, t3)
+    post_result(app_client, final_id, t2)
+    settle(app_client, pid, confirm=True)
+
+    before = _get_report(app_client, semi_a)
+    assert before["status"] == "official"
+    assert "recorded_by" not in before["match"]
+    if before["next_match"] is not None:
+        assert "recorded_by" not in before["next_match"]
+    assert "recorded_at" in before["match"]
+
+    # Period 2 exists and a later NULL-period ledger row appears (no-show
+    # 临阵脱逃 + once_mixed 老六/错付), with created_at after period 1 settle.
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO periods (season_id, period_no, status, created_at) "
+                "VALUES (:sid, 2, 'drafted', :at)"
+            ),
+            {"sid": sid, "at": iso(FIXED_NOW_MS + 2 * 86400000)},
+        )
+    late = "2099-01-01T00:00:00.000000+00:00"
+    insert_ledger(
+        sid,
+        None,
+        scene["pokemon"][0],
+        "linzhentaotao",
+        -7,
+        board="captain",
+        event_key="future:linzhen:p0",
+        created_at=late,
+    )
+    insert_ledger(
+        sid,
+        None,
+        scene["pokemon"][1],
+        "laoliu",
+        5,
+        board=None,
+        event_key="future:laoliu:p1",
+        created_at=late,
+    )
+
+    after = _get_report(app_client, semi_a)
+    assert after["rank_changes"] == before["rank_changes"]
+    assert after["events"] == before["events"]

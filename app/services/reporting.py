@@ -357,6 +357,22 @@ def get_match_report(conn: Connection, match_id: int) -> dict[str, Any]:
         conn, sid, max_period_no=period_no
     )
     ledger_rows = standings.load_ledger_rows(conn, sid)
+    # NULL-period ledger rows (once_mixed 老六/错付, 临阵脱逃) have no period
+    # pointer; bound them by event time so later-period events never leak into
+    # an earlier match's before/after cumulative snapshot (FR-13.4).
+    null_cutoff = (
+        (period.get("settled_at") or match.get("played_at") or "")
+        if official
+        else (match.get("played_at") or "")
+    )
+
+    def _null_row_in_scope(row: Mapping[str, Any]) -> bool:
+        if not null_cutoff:
+            return True
+        created = row.get("created_at")
+        if not created:
+            return True
+        return str(created) <= str(null_cutoff)
 
     raw_events: list[dict[str, Any]]
     before_pool: list[dict[str, Any]]
@@ -369,7 +385,8 @@ def get_match_report(conn: Connection, match_id: int) -> dict[str, Any]:
             row_match_id = row.get("match_id")
             row_period_no = row.get("period_no")
             if row_period_id is None:
-                base_rows.append(row)
+                if _null_row_in_scope(row):
+                    base_rows.append(row)
             elif row_period_no is not None and int(row_period_no) < period_no:
                 base_rows.append(row)
             elif (
@@ -394,7 +411,11 @@ def get_match_report(conn: Connection, match_id: int) -> dict[str, Any]:
         raw_events = [dict(row) for row in target_rows]
     else:
         # Provisional: formal ledger + current period's unbooked match events.
-        base_rows = [dict(row) for row in ledger_rows]
+        base_rows = [
+            dict(row)
+            for row in ledger_rows
+            if row.get("period_id") is not None or _null_row_in_scope(row)
+        ]
         prov = standings.build_provisional_events(
             conn, season, period, ctx=ctx, title_defs=title_defs
         )
@@ -501,6 +522,7 @@ def get_match_report(conn: Connection, match_id: int) -> dict[str, Any]:
         ).scalar_one()
     )
 
+    match_brief.pop("recorded_by", None)
     return {
         "match_id": mid,
         "season": {
@@ -534,7 +556,11 @@ def get_match_report(conn: Connection, match_id: int) -> dict[str, Any]:
         "events": formatted_events,
         "title_summary": title_summary,
         "rank_changes": rank_changes,
-        "next_match": next_brief,
+        "next_match": (
+            {k: v for k, v in next_brief.items() if k != "recorded_by"}
+            if next_brief is not None
+            else None
+        ),
         "as_of": {
             "settled_periods": settled_periods,
             "official": bool(official),

@@ -43,18 +43,31 @@ export function flash(message, kind = "ok") {
   pendingFlash = { message, kind };
 }
 
+/** 保留 query 的站内导航目标（去 hash；路径部分仍归一化）。 */
+export function navigationTarget(path) {
+  const raw = String(path === undefined || path === null ? "/" : path);
+  const noHash = raw.split("#")[0];
+  const qIndex = noHash.indexOf("?");
+  const pathPart = qIndex >= 0 ? noHash.slice(0, qIndex) : noHash;
+  const search = qIndex >= 0 ? noHash.slice(qIndex + 1) : "";
+  const normalized = normalizePath(pathPart);
+  return search ? `${normalized}?${search}` : normalized;
+}
+
 export function navigate(path, { replace = false } = {}) {
   if (typeof window === "undefined") return Promise.resolve();
-  const target = normalizePath(path);
+  const target = navigationTarget(path);
   if (replace) window.history.replaceState({}, "", target);
   else window.history.pushState({}, "", target);
   return render(appRoot, target);
 }
 
 export function reload() {
-  const path =
-    typeof window !== "undefined" ? normalizePath(window.location.pathname) : "/";
-  return render(appRoot, path);
+  const target =
+    typeof window !== "undefined"
+      ? navigationTarget(`${window.location.pathname}${window.location.search}`)
+      : "/";
+  return render(appRoot, target);
 }
 
 async function handleLogout() {
@@ -256,9 +269,15 @@ function boot() {
   appRoot = root;
   root.addEventListener("click", onLinkClick);
   window.addEventListener("popstate", () => {
-    render(root, window.location.pathname);
+    render(
+      root,
+      navigationTarget(`${window.location.pathname}${window.location.search}`),
+    );
   });
-  render(root, window.location.pathname);
+  render(
+    root,
+    navigationTarget(`${window.location.pathname}${window.location.search}`),
+  );
 }
 
 if (typeof document !== "undefined") {

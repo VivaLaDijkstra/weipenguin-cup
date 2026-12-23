@@ -76,8 +76,9 @@ def _run_write(
             ):
                 raise _error(429, "操作过于频繁，请稍后再试", "rate_limited")
         with db.write_tx(conn):
-            result = action(conn, player_id, now_ms)
-            session.touch_player_session(conn, token, now_ms=now_ms)
+            # 传 None：动作在取到写锁后按实际时刻读取 clock（保留测试时钟注入）。
+            result = action(conn, player_id, None)
+            session.touch_player_session(conn, token, now_ms=clock.now_ms())
             return result
 
 

@@ -1942,3 +1942,187 @@ def test_concurrent_depart_and_close_are_idempotent(app_client, fixed_clock, fix
         )
         == 4
     )
+
+
+# ---------------------------------------------------------------------------
+# Astra P2-A review regressions
+# ---------------------------------------------------------------------------
+
+
+def test_start_draft_blocks_when_effective_seats_differ_from_snapshot(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    s5 = setup["subs"][0]
+    pokes = setup["pokemon"]
+    period_id = setup["period_id"]
+
+    # Path 1: A starts drafting, then cancels; BCD cannot finish start-draft.
+    _close_with_16(app_client, setup)
+    _post(app_client, c1, "/api/period/start-draft")
+    _post(app_client, c1, "/api/period/undepart")
+    for cid in (c2, c3, c4):
+        blocked = _post(app_client, cid, "/api/period/start-draft", expect=409)
+        assert blocked["code"] == "state_conflict"
+        assert "重新开门" in blocked["detail"]
+    state = _get_state(app_client)
+    assert state["action_counts"]["start_draft"] == 1
+    assert state["period"]["actions"]["start_draft"]["clicked_player_ids"] == [c1]
+    assert _scalar("SELECT COUNT(*) FROM period_teams WHERE period_id = :p", {"p": period_id}) == 0
+    assert _scalar("SELECT COUNT(*) FROM draft_state WHERE period_id = :p", {"p": period_id}) == 0
+    assert _scalar("SELECT status FROM periods WHERE id = :p", {"p": period_id}) == "closed"
+    # Reopen still works from the preserved snapshot.
+    _post(app_client, c2, "/api/period/reopen")
+    _post(app_client, c3, "/api/period/reopen")
+    body = _post(app_client, c4, "/api/period/reopen")
+    assert body["status"] == "boarding"
+
+
+def test_start_draft_blocks_formal_return_after_acting_close(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    s5 = setup["subs"][0]
+    pokes = setup["pokemon"]
+    period_id = setup["period_id"]
+
+    # ABC + substitute 5 close; formal D then returns during closed.
+    _depart(app_client, [c1, c2, c3, s5])
+    _board(app_client, pokes[:16])
+    _close(app_client, [c1, c2, c3, s5])
+    _post(app_client, c4, "/api/period/depart")
+    old_roster = _rows(
+        "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
+        " WHERE period_id = :p ORDER BY role, slot_no",
+        {"p": period_id},
+    )
+    for cid in (c1, c2, c3, s5):
+        _post(app_client, cid, "/api/period/start-draft", expect=409)
+    assert _scalar("SELECT COUNT(*) FROM period_teams WHERE period_id = :p", {"p": period_id}) == 0
+    assert _rows(
+        "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
+        " WHERE period_id = :p ORDER BY role, slot_no",
+        {"p": period_id},
+    ) == old_roster
+
+
+def test_start_draft_allows_extra_substitute_when_four_seats_unchanged(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    s5 = setup["subs"][0]
+    pokes = setup["pokemon"]
+    _close_with_16(app_client, setup)
+    # Extra substitute reports present while the four formal seats stay intact.
+    _post(app_client, s5, "/api/period/depart")
+    for cid in (c1, c2, c3):
+        _post(app_client, cid, "/api/period/start-draft")
+    body = _post(app_client, c4, "/api/period/start-draft")
+    assert body["status"] == "drafting"
+
+
+def test_queued_player_can_leave_and_cannot_board_again(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    pokes = setup["pokemon"]
+    _start_boarding(app_client, setup)
+    _board(app_client, pokes[:17])
+    queued = pokes[16]
+    _login(app_client, queued)
+    state = _get_state(app_client)
+    my = state["my"]
+    assert my["queued"] is True and my["on_board"] is False
+    assert my["can_board"] is False
+    assert my["can_leave"] is True
+    left = app_client.post("/api/period/leave")
+    assert left.status_code == 200, left.text
+    assert left.json()["my"]["queued"] is False
+    assert left.json()["my"]["can_board"] is True
+    # Re-board goes to the tail with a fresh seq.
+    back = app_client.post("/api/period/board")
+    assert back.status_code == 200, back.text
+    assert back.json()["my"]["queued"] is True
+    assert back.json()["my"]["can_leave"] is True
+    assert back.json()["period"]["boarding"]["queue"][-1]["player_id"] == queued
+
+
+def test_closed_get_uses_frozen_roster_after_anonymize(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    pokes = setup["pokemon"]
+    period_id = setup["period_id"]
+    _start_boarding(app_client, setup)
+    _board(app_client, pokes[:20])
+    _close(app_client, setup["captains"])
+    gone = pokes[0]
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "UPDATE players SET status = 'withdrawn', anonymized_at = :now, "
+                "       nickname = :new, mmr = 9999 WHERE id = :pid"
+            ),
+            {"now": _iso(FIXED_NOW_MS), "new": f"已删除-{gone}", "pid": gone},
+        )
+        conn.execute(
+            text("DELETE FROM boardings WHERE player_id = :pid"), {"pid": gone}
+        )
+    _logout(app_client)
+    state = _get_state(app_client)
+    boarding = state["period"]["boarding"]
+    roster_pk = [
+        r for r in state["period"]["roster"] if r["role"] == "pokemon"
+    ]
+    assert len(boarding["on_board"]) == 16
+    assert [x["player_id"] for x in boarding["on_board"]] == [
+        r["player_id"] for r in roster_pk
+    ]
+    assert boarding["on_board"][0]["nickname"] == f"已删除-{gone}"
+    assert boarding["on_board"][0]["mmr"] == roster_pk[0]["mmr"] == 4000
+    assert boarding["on_board"][0]["sp"] == roster_pk[0]["sp"]
+    assert [x["player_id"] for x in boarding["queue"]] == pokes[16:]
+    # A logged-in roster pokemon still sees itself on_board, not shifted out.
+    _login(app_client, pokes[1])
+    mine = _get_state(app_client)["my"]
+    assert mine["on_board"] is True and mine["queued"] is False
+    assert mine["board_seq"] == 2
+    # Queued player stays queued during closed.
+    _login(app_client, pokes[16])
+    q_my = _get_state(app_client)["my"]
+    assert q_my["queued"] is True and q_my["can_leave"] is False
+
+
+def test_close_completed_action_reports_only_valid_clickers(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    s5 = setup["subs"][0]
+    pokes = setup["pokemon"]
+    _depart(app_client, [c1, c2, c3, s5])
+    _board(app_client, pokes[:16])
+    _close(app_client, [c1, c2, c3, s5])
+    # D returns, reopen, seats become A B C D, close again.
+    _post(app_client, c4, "/api/period/depart")
+    _post(app_client, c1, "/api/period/reopen")
+    _post(app_client, c2, "/api/period/reopen")
+    _post(app_client, c3, "/api/period/reopen")
+    body = _close(app_client, [c1, c2, c3, c4])
+    assert body["status"] == "closed"
+    assert body["action_counts"]["close"] == 4
+    assert body["last_action"]["action"] == "close"
+    assert body["last_action"]["count"] == 4
+    assert sorted(body["last_action"]["captain_ids"]) == sorted([c1, c2, c3, c4])
+    close_action = body["period"]["actions"]["close"]
+    assert close_action["count"] == 4
+    assert sorted(close_action["clicked_player_ids"]) == sorted([c1, c2, c3, c4])
+    clicked = {c["player_id"]: c["clicked"] for c in close_action["captains"]}
+    assert set(clicked) == {c1, c2, c3, c4}
+    assert all(clicked.values())
+    assert s5 not in close_action["clicked_player_ids"]
+    _login(app_client, s5)
+    assert _get_state(app_client)["my_actions"]["close"] is False

@@ -411,7 +411,9 @@ CREATE TABLE IF NOT EXISTS draft_picks (
   started_at_ms  BIGINT  NOT NULL,
   ended_at_ms    BIGINT  NOT NULL,
   UNIQUE (period_id, pick_no),
-  CHECK (actor_id IS NULL OR actor_id <> player_id)
+  CHECK (actor_id IS NULL OR actor_id <> player_id),
+  CHECK ((selection_mode = 'manual' AND actor_id IS NOT NULL)
+         OR (selection_mode = 'auto_timeout' AND actor_id IS NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_draft_player ON draft_picks(period_id, player_id);
 CREATE INDEX IF NOT EXISTS idx_draft_picks_team ON draft_picks(team_id);
@@ -594,7 +596,7 @@ CREATE INDEX IF NOT EXISTS idx_rate_limit_events_at ON rate_limit_events(at);
 -- 9. 22 条称号字典 seed（requirements.md FR-8.2 1–22；幂等）
 --    scope: both / captain / pokemon；timing: per_game / per_period / once
 -- ============================================================================
-INSERT OR IGNORE INTO title_defs (code, name, points, scope, timing, sort_no, description) VALUES
+INSERT INTO title_defs (code, name, points, scope, timing, sort_no, description) VALUES
   ('daozhen',        '到阵',            1,  'both',    'per_period', 1,  '本期至少有一场已完成对局（含判负）且本人在该场参赛成员中；每期一次'),
   ('pozhen',         '破阵',            3,  'both',    'per_game',   2,  '赢下一局；每局一次'),
   ('duoguan',        '夺冠',            5,  'both',    'per_period', 3,  '本期决赛胜方参赛成员；每期一次'),
@@ -616,4 +618,7 @@ INSERT OR IGNORE INTO title_defs (code, name, points, scope, timing, sort_no, de
   ('dajiehe',        '世纪特么大和解',  0,  'captain', 'per_period', 19, '最后一手池里仅剩一张且恰为自己的宿敌；该手不记懦夫（0 分）'),
   ('linzhentaotao',  '临阵脱逃',       -7,  'both',    'once',       20, '话事人弃权/退出、候补拒递补或选人开始后放鸽子；登记时结算，每季一次'),
   ('fenyoushenme',   '分有什么用？',    7,  'pokemon', 'per_game',   21, '本队总 SP 比对手低 10 分及以上却赢下该局；胜方该场参赛宝可梦各得'),
-  ('qiguxiangdang',  '旗鼓相当的对手',  1,  'pokemon', 'per_game',   22, '对阵双方总 SP 差不超过 5 分且本方赢下该局；胜方该场参赛宝可梦各得');
+  ('qiguxiangdang',  '旗鼓相当的对手',  1,  'pokemon', 'per_game',   22, '对阵双方总 SP 差不超过 5 分且本方赢下该局；胜方该场参赛宝可梦各得')
+ON CONFLICT(code) DO UPDATE SET
+  name=excluded.name, points=excluded.points, scope=excluded.scope,
+  timing=excluded.timing, sort_no=excluded.sort_no, description=excluded.description;

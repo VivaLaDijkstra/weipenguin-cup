@@ -66,3 +66,73 @@ def test_health_endpoint(app_client):
     assert response.status_code == 200
     body = response.json()
     assert body.get("ok") is True
+
+def test_title_defs_seed_upsert_corrects_stale_values(db_path: Path):
+    """旧库里同 code 的错误分值/归属必须被 seed upsert 纠正（不能靠 ON CONFLICT DO NOTHING）。"""
+    db_mod = pytest.importorskip("app.db")
+    db_mod.init_db()
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE title_defs SET points=999, scope='captain', timing='once', description='stale' "
+            "WHERE code='fenyoushenme'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db_mod.init_db()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT name, points, scope, timing, description FROM title_defs WHERE code='fenyoushenme'"
+        ).fetchone()
+        total = conn.execute("SELECT count(*) FROM title_defs").fetchone()[0]
+    finally:
+        conn.close()
+    assert total == 22
+    assert row[0] == "分有什么用？"
+    assert row[1] == 7
+    assert row[2] == "pokemon"
+    assert row[3] == "per_game"
+    assert "总 SP" in row[4]
+
+
+def test_draft_picks_selection_mode_actor_constraint(db_path: Path):
+    """manual 必须 actor_id 非空；auto_timeout 必须 actor_id 为空（DB CHECK 兜底）。"""
+    db_mod = pytest.importorskip("app.db")
+    db_mod.init_db()
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("INSERT INTO seasons (name) VALUES ('S1')")
+        season_id = conn.execute("SELECT id FROM seasons WHERE name='S1'").fetchone()[0]
+        conn.execute("INSERT INTO periods (season_id, period_no) VALUES (?, 1)", (season_id,))
+        period_id = conn.execute("SELECT id FROM periods WHERE period_no=1").fetchone()[0]
+        conn.execute("INSERT INTO players (nickname) VALUES ('cap')")
+        cap_id = conn.execute("SELECT id FROM players WHERE nickname='cap'").fetchone()[0]
+        conn.execute("INSERT INTO players (nickname) VALUES ('pk')")
+        pk_id = conn.execute("SELECT id FROM players WHERE nickname='pk'").fetchone()[0]
+        conn.execute(
+            "INSERT INTO period_teams (period_id, seed_no, captain_id) VALUES (?, 1, ?)",
+            (period_id, cap_id),
+        )
+        team_id = conn.execute("SELECT id FROM period_teams WHERE period_id=?", (period_id,)).fetchone()[0]
+
+        def insert(mode, actor):
+            conn.execute(
+                "INSERT INTO draft_picks (period_id, pick_no, round_no, team_id, captain_id, actor_id, "
+                "player_id, selection_mode, sp, started_at_ms, ended_at_ms) "
+                "VALUES (?, 1, 1, ?, ?, ?, ?, ?, 50, 0, 1)",
+                (period_id, team_id, cap_id, actor, pk_id, mode),
+            )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            insert("manual", None)
+        with pytest.raises(sqlite3.IntegrityError):
+            insert("auto_timeout", cap_id)
+        insert("manual", cap_id)
+        assert conn.execute("SELECT count(*) FROM draft_picks").fetchone()[0] == 1
+    finally:
+        conn.close()

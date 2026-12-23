@@ -388,6 +388,15 @@ export function nextMatchInfo(next) {
   const sideA = reportSideLabel(next.team_a_info, Number.isFinite(teamAId) ? teamAId : null);
   const sideB = reportSideLabel(next.team_b_info, Number.isFinite(teamBId) ? teamBId : null);
   const members = next.members && typeof next.members === "object" ? next.members : {};
+  const status = typeof next.status === "string" ? next.status : "";
+  const winnerRaw = next.winner_team;
+  const winnerTeam = winnerRaw !== null && winnerRaw !== undefined && winnerRaw !== "" ? Number(winnerRaw) : null;
+  let winnerLabel = "";
+  if (winnerTeam !== null && Number.isFinite(winnerTeam)) {
+    if (winnerTeam === teamAId) winnerLabel = sideA;
+    else if (winnerTeam === teamBId) winnerLabel = sideB;
+  }
+  const finished = status === "done" || status === "forfeit";
   return {
     title,
     sideA,
@@ -395,6 +404,11 @@ export function nextMatchInfo(next) {
     text: `${title}：${sideA} vs ${sideB}`,
     membersA: packMembers(members.team_a),
     membersB: packMembers(members.team_b),
+    status,
+    isForfeit: status === "forfeit",
+    finished,
+    winnerLabel,
+    score: matchScoreText(next),
     matchId:
       next.id !== null && next.id !== undefined && Number.isFinite(Number(next.id))
         ? Number(next.id)

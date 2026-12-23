@@ -443,27 +443,53 @@ def get_match_report(conn: Connection, match_id: int) -> dict[str, Any]:
     )
     # "Next match" means a later bracket slot in fixed order whose two teams
     # are already determined (semi pairing or final backfill).
+    target_stage = (
+        match_briefs[target_index].get("stage")
+        if 0 <= target_index < len(match_briefs)
+        else None
+    )
+
+    def _assign_next(brief: Mapping[str, Any]) -> None:
+        nonlocal next_brief
+        next_brief = dict(brief)
+        next_member = next(
+            (
+                item
+                for item in summary.get("members_by_match", [])
+                if int(item["match_id"]) == int(brief["id"])
+            ),
+            None,
+        )
+        if next_member is not None:
+            next_brief["members"] = {
+                "team_a": next_member.get("team_a"),
+                "team_b": next_member.get("team_b"),
+            }
+
+    # Prefer the next pending match with both teams determined (original rule,
+    # e.g. semi A -> pending semi B, then -> pending final).
     for brief in match_briefs[target_index + 1 :]:
         if (
             brief.get("status") == "pending"
             and brief.get("team_a") is not None
             and brief.get("team_b") is not None
         ):
-            next_brief = dict(brief)
-            next_member = next(
-                (
-                    item
-                    for item in summary.get("members_by_match", [])
-                    if int(item["match_id"]) == int(brief["id"])
-                ),
-                None,
-            )
-            if next_member is not None:
-                next_brief["members"] = {
-                    "team_a": next_member.get("team_a"),
-                    "team_b": next_member.get("team_b"),
-                }
+            _assign_next(brief)
             break
+    # After settlement every match is done/forfeit: still show the next
+    # bracket stage (semi -> final) if its two teams are known, so settled
+    # semi reports answer "who played next".
+    if next_brief is None:
+        for brief in match_briefs[target_index + 1 :]:
+            if brief.get("stage") == target_stage:
+                continue
+            if (
+                brief.get("status") in ("done", "forfeit")
+                and brief.get("team_a") is not None
+                and brief.get("team_b") is not None
+            ):
+                _assign_next(brief)
+                break
 
     settled_periods = int(
         conn.execute(

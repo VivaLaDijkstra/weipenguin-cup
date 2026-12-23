@@ -564,7 +564,7 @@ def compute_match_events(
                     delta=points["daozhen"],
                     board=_board_for("daozhen", player, board_of),
                     match_id=mid,
-                    note=f"{stage_label(match.get('stage'), match.get('slot'))}首次出场",
+                    note=f"{stage_label(match.get('stage'), match.get('slot'))} 首次出场",
                     season_id=season_id,
                     period_id=period_id,
                 )
@@ -580,7 +580,7 @@ def compute_match_events(
                     delta=points["pozhen"],
                     board=_board_for("pozhen", player, board_of),
                     match_id=mid,
-                    note=f"{stage_label(match.get('stage'), match.get('slot'))}获胜",
+                    note=f"{stage_label(match.get('stage'), match.get('slot'))} 获胜",
                     season_id=season_id,
                     period_id=period_id,
                 )
@@ -755,7 +755,7 @@ def compute_match_events(
                         match_id=mid,
                         note=(
                             f"{stage_label(match.get('stage'), match.get('slot'))}"
-                            f"{'头马' if is_head else '自动马'}{'获胜' if won else '落败'}"
+                            f"{'头马' if is_head else '自动马'} {'获胜' if won else '落败'}"
                         ),
                         season_id=season_id,
                         period_id=period_id,

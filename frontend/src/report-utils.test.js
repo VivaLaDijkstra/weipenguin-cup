@@ -511,3 +511,29 @@ test("状态指纹随 payload 变化", () => {
   assert.notEqual(reportFingerprint(a), reportFingerprint(c));
   assert.equal(reportFingerprint(null), "");
 });
+
+test("nextMatchInfo 对已结束的下一场给胜者/比分/判负信息", () => {
+  const info = nextMatchInfo({
+    id: 3,
+    stage: "final",
+    slot: 1,
+    stage_label: "决赛",
+    team_a: 1,
+    team_b: 4,
+    team_a_info: { seed_no: 1, captain_nickname: "正式01" },
+    team_b_info: { seed_no: 4, captain_nickname: "正式04" },
+    status: "forfeit",
+    winner_team: 1,
+    score_a: null,
+    score_b: null,
+  });
+  assert.equal(info.finished, true);
+  assert.equal(info.isForfeit, true);
+  assert.equal(info.winnerLabel, "1 号种子队（正式01）");
+  assert.equal(info.matchId, 3);
+  const pending = nextMatchInfo({
+    id: 3, stage: "final", team_a: 1, team_b: 4, status: "pending",
+    team_a_info: { seed_no: 1 }, team_b_info: { seed_no: 4 },
+  });
+  assert.equal(pending.finished, false);
+});

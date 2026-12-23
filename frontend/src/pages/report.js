@@ -327,9 +327,12 @@ export async function renderReport(view, ctx) {
     const wrap = card("下一场已确定对阵");
     const info = nextMatchInfo(data.next_match);
     if (!info) {
+      const isFinal = data && data.stage === "final";
       wrap.append(
         notice(
-          "暂无下一场已确定对阵（可能已是决赛，或后续场次双方尚未确定）。",
+          isFinal
+            ? "已是本期决赛，没有下一场。"
+            : "暂无下一场已确定对阵（后续场次双方尚未确定）。",
           "info",
         ),
       );
@@ -337,9 +340,22 @@ export async function renderReport(view, ctx) {
       return;
     }
     wrap.append(el("p", { class: "bracket-next" }, info.text));
-    wrap.append(
-      el("p", { class: "meta" }, "下一场已确定双方的对阵；比赛时间待定（以群内通知为准）。"),
-    );
+    if (info.finished) {
+      const bits = [];
+      if (info.winnerLabel) bits.push(`胜者：${info.winnerLabel}`);
+      if (info.score) bits.push(`比分：${info.score}`);
+      if (info.isForfeit) bits.push("判负");
+      wrap.append(el("p", { class: "meta" }, `本场已结束${bits.length ? ` · ${bits.join(" · ")}` : ""}。`));
+      if (info.matchId !== null) {
+        wrap.append(
+          el("p", { class: "actions-row" }, link(`/report/${info.matchId}`, "查看该场战报 →")),
+        );
+      }
+    } else {
+      wrap.append(
+        el("p", { class: "meta" }, "下一场已确定双方的对阵；比赛时间待定（以群内通知为准）。"),
+      );
+    }
     const sides = el("div", { class: "report-next-sides" });
     const addSide = (label, members) => {
       if (!members.length) return;

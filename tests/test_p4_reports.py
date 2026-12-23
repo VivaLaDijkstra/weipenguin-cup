@@ -364,6 +364,10 @@ def test_report_provisional_semi_a_semi_b_final_and_official_consistency(
         assert official["winner_team"] == prov["winner_team"]
         assert official["next_match"] == prov["next_match"]
     # Final report target total is +12 as expected (TC-39).
+    semi_a_official = _get_report(app_client, semi_a)
+    assert semi_a_official["next_match"] is not None
+    assert semi_a_official["next_match"]["id"] == final_id
+    assert semi_a_official["next_match"]["status"] in ("done", "forfeit")
     final_official = _get_report(app_client, final_id)
     target_official = {c["player_id"]: c for c in final_official["rank_changes"]}[target]
     assert target_official["total_after"] == 12

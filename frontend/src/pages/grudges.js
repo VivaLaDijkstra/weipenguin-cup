@@ -41,6 +41,8 @@ export async function renderGrudges(view, ctx) {
     return;
   }
 
+  const myIdRaw = ctx.session && ctx.session.player ? Number(ctx.session.player.player_id) : NaN;
+  const myId = Number.isFinite(myIdRaw) ? myIdRaw : null;
   let data = initial;
   let lastKey = grudgesFingerprint(initial);
   let pollError = "";
@@ -95,9 +97,16 @@ export async function renderGrudges(view, ctx) {
     grudgesHost.append(wrap);
   }
 
+  function playerNameWithMe(player) {
+    const name = playerName(player);
+    const pid = player && player.player_id !== undefined ? Number(player.player_id) : null;
+    const mine = myId !== null && pid !== null && pid === myId;
+    return el("span", { class: mine ? "grudge-player is-mine" : "grudge-player" }, name, mine ? el("span", { class: "badge badge-mine" }, "我") : null);
+  }
+
   function renderGrudge(grudge) {
-    const a = playerName(grudge.player_a);
-    const b = playerName(grudge.player_b);
+    const a = playerNameWithMe(grudge.player_a);
+    const b = playerNameWithMe(grudge.player_b);
     const badge = grudgeOriginBadge(grudge);
     const node = el("div", {
       class: "grudge-item",
@@ -111,7 +120,7 @@ export async function renderGrudges(view, ctx) {
       el(
         "div",
         { class: "grudge-head" },
-        el("strong", { class: "grudge-pair" }, `${a} vs ${b}`),
+        el("strong", { class: "grudge-pair" }, a, " vs ", b),
         el("span", { class: badge.className }, badge.label),
       ),
       el(
@@ -173,8 +182,8 @@ export async function renderGrudges(view, ctx) {
   }
 
   function renderBond(bond) {
-    const a = playerName(bond.player_a);
-    const b = playerName(bond.player_b);
+    const a = playerNameWithMe(bond.player_a);
+    const b = playerNameWithMe(bond.player_b);
     const badge = grudgeOriginBadge(bond);
     return el(
       "li",
@@ -185,7 +194,7 @@ export async function renderGrudges(view, ctx) {
             ? String(bond.relation_id)
             : "",
       },
-      el("strong", { class: "grudge-pair" }, `${a} 与 ${b}`),
+      el("strong", { class: "grudge-pair" }, a, " 与 ", b),
       el("span", { class: badge.className }, badge.label),
     );
   }

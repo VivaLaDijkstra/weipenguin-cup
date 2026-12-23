@@ -489,11 +489,23 @@ def _build_period_record(
     period_no = _to_int(period.get("period_no"))
     period_id = _to_int(period.get("id"))
 
-    # 截至本期累计: rows of settled periods up to N plus one-off NULL rows.
+    # 截至本期累计: rows of settled periods up to N plus one-off NULL rows
+    # that already existed by this period's settlement time (later-period
+    # NULL rows must not rewrite earlier history).
+    settled_cutoff = period.get("settled_at")
+
+    def _null_row_in_scope(row: Mapping[str, Any]) -> bool:
+        if not settled_cutoff:
+            return True
+        created = row.get("created_at")
+        if not created:
+            return True
+        return str(created) <= str(settled_cutoff)
+
     cumulative_rows = [
         row
         for row in ledger_rows
-        if row.get("period_id") is None
+        if (row.get("period_id") is None and _null_row_in_scope(row))
         or (
             row.get("period_no") is not None
             and _to_int(row.get("period_no")) <= period_no

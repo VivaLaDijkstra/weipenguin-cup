@@ -1119,3 +1119,49 @@ def test_honors_hall_finished_without_settlement_is_unavailable(
     assert hall["ended_early"] is False
     assert hall["entries"] == []
     assert "尚无已结算" in hall["message"]
+
+
+def test_honors_history_ignores_future_null_period_ledger_rows(
+    app_client, fixed_clock, db_path
+):
+    scene = seed_scene(
+        finalize=False,
+        period_status="settled",
+        with_draft_state=False,
+    )
+    sid, p1_id = scene["season_id"], scene["period_id"]
+    c0, c1 = scene["captains"][0], scene["captains"][1]
+    insert_ledger(
+        sid, p1_id, c0, "pozhen", 3, board="captain", event_key="h:future:p1:c0"
+    )
+    baseline = _get_honors(app_client)
+    assert len(baseline["history"]) == 1
+    assert [p["player_id"] for p in _honor(baseline, "leader_goose")["players"]] == [c0]
+
+    # A later period's NULL-period one-off rows (临阵脱逃/once_mixed) with
+    # created_at after period 1 settled must not rewrite period 1 history.
+    late = "2099-01-01T00:00:00.000000+00:00"
+    insert_ledger(
+        sid,
+        None,
+        c1,
+        "linzhentaotao",
+        -7,
+        board="captain",
+        event_key="h:future:linzhen:c1",
+        created_at=late,
+    )
+    insert_ledger(
+        sid,
+        None,
+        c1,
+        "laoliu",
+        50,
+        board=None,
+        event_key="h:future:laoliu:c1",
+        created_at=late,
+    )
+    after = _get_honors(app_client)
+    assert after["history"][0] == baseline["history"][0]
+    assert _get_honors(app_client, "period=1")["honors"] == baseline["honors"]
+    assert [p["player_id"] for p in _honor(after, "leader_goose")["players"]] == [c0]

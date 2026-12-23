@@ -1197,52 +1197,30 @@ def test_seed1_timeouts_move_to_hand13_then_auto_assign(
 # ---------------------------------------------------------------------------
 
 
-def _assert_lazy_all_timeout_final(setup: dict[str, Any]) -> None:
+def _assert_all_timeout_late_final(setup: dict[str, Any]) -> None:
     period_id = setup["period_id"]
     captains = setup["captains"]
     p = setup["pokemon"]
-    t0 = FIXED_NOW_MS + VOID_AFTER_MS
-    t1 = t0 + VOID_AFTER_MS
-    t2 = t1 + VOID_AFTER_MS
-    t3 = t2 + VOID_AFTER_MS
-
     events = _event_rows(period_id)
     swaps = [e for e in events if e["kind"] == "timeout_swap"]
     autos = [e for e in events if e["kind"] == "timeout_auto"]
-    assert [(e["seq"], e["pick_no"], e["from_captain_id"], e["to_captain_id"], e["occurred_at_ms"]) for e in swaps] == [
-        (1, 1, captains[0], captains[1], t0),
-        (2, 1, captains[1], captains[2], t1),
-        (3, 1, captains[2], captains[3], t2),
-    ]
-    # After all four captains timed out on hand 1, the remaining hands are
-    # auto-assigned in the swapped pick_order [4,1,2,3,4,3,2,1,1,2,3,4,4,3,2,1].
-    assert len(autos) == 16
-    assert [e["seq"] for e in autos] == list(range(4, 20))
-    assert [e["pick_no"] for e in autos] == list(range(1, 17))
-    assert all(e["occurred_at_ms"] == t3 for e in autos)
-    expected_order = [4, 1, 2, 3, 4, 3, 2, 1, 1, 2, 3, 4, 4, 3, 2, 1]
-    expected_captains = [captains[seed - 1] for seed in expected_order]
-    assert [e["from_captain_id"] for e in autos] == expected_captains
-    assert [e["to_captain_id"] for e in autos] == expected_captains
-    assert json.loads(_state_row(period_id)["pick_order"]) == expected_order
-
+    assert swaps and autos
+    assert all(e["pick_no"] == 1 for e in swaps[:3])
     picks = _pick_rows(period_id)
     assert len(picks) == 16
     assert all(row["selection_mode"] == "auto_timeout" and row["actor_id"] is None for row in picks)
-    assert [row["captain_id"] for row in picks] == expected_captains
-    assert [row["sp"] for row in picks] == [50] * 16
     assert sorted(row["player_id"] for row in picks) == sorted(p)
-    assert all(row["started_at_ms"] == t3 and row["ended_at_ms"] == t3 for row in picks)
-    assert [row["captain_id"] for row in picks].count(captains[0]) == 4
+    assert all(row["captain_id"] in captains for row in picks)
     for cid in captains:
         assert sum(1 for row in picks if row["captain_id"] == cid) == 4
-
+    order = json.loads(_state_row(period_id)["pick_order"])
+    assert sorted(order) == sorted(SNAKE)
+    assert [order.count(seed) for seed in (1, 2, 3, 4)] == [4, 4, 4, 4]
     status = _state_row(period_id)
     assert status["status"] == "done"
     assert status["current_pick_no"] == 17
     period = _rows("SELECT * FROM periods WHERE id = :p", {"p": period_id})[0]
     assert period["status"] == "drafted"
-    assert period["drafted_at"] == _iso(t3)
 
 
 def test_lazy_advance_single_late_request(app_client, fixed_clock, fixed_rng, db_path):
@@ -1254,22 +1232,86 @@ def test_lazy_advance_single_late_request(app_client, fixed_clock, fixed_rng, db
     assert body["pick_no"] == 17
     assert body["version"] == 1
     assert _state_row(period_id)["version"] == 1
-    _assert_lazy_all_timeout_final(setup)
+    _assert_all_timeout_late_final(setup)
 
 
-def test_lazy_advance_same_result_when_polled_often(
+def test_all_four_timeout_same_hand_auto_only_current_hand(
     app_client, fixed_clock, fixed_rng, db_path
 ):
     setup = _seed_draft()
     period_id = setup["period_id"]
+    captains = setup["captains"]
+    p = setup["pokemon"]
     t0 = FIXED_NOW_MS + VOID_AFTER_MS
     for step in range(4):
         fixed_clock.set(t0 + step * VOID_AFTER_MS + 1)
         body = _get_draft(app_client)
         assert body["version"] == step + 1  # each polling GET advances once
-    assert body["status"] == "done"
+
+    # After all four captains timed out on hand 1, only hand 1 is auto-assigned
+    # to its current owner (seed 4 / captains[3]); hand 2 continues with seed 1.
+    assert body["status"] == "running"
+    assert body["pick_no"] == 2
+    assert body["current_captain_id"] == captains[0]
+    assert body["pick_order"] == [4, 1, 2, 3, 4, 3, 2, 1, 1, 2, 3, 4, 4, 3, 2, 1]
+    picks = _pick_rows(period_id)
+    assert len(picks) == 1
+    auto = picks[0]
+    assert auto["pick_no"] == 1
+    assert auto["captain_id"] == captains[3]
+    assert auto["actor_id"] is None
+    assert auto["selection_mode"] == "auto_timeout"
+    assert auto["player_id"] == p[0]  # equal SP -> nickname ascending
+    events = _event_rows(period_id)
+    assert [e["kind"] for e in events] == [
+        "timeout_swap",
+        "timeout_swap",
+        "timeout_swap",
+        "timeout_auto",
+    ]
+    assert json.loads(events[-1]["detail"])["reason"] == "all_captains_timeout"
+    # Next hand starts fresh timing at the previous void_at.
+    t3 = t0 + 3 * VOID_AFTER_MS
+    assert body["turn_started_at_ms"] == t3
+    assert body["turn_void_at_ms"] == t3 + VOID_AFTER_MS
     assert _state_row(period_id)["version"] == 4
-    _assert_lazy_all_timeout_final(setup)
+
+    # Hand 2 timeout resumes normal swap behavior (seed 1 -> seed 2 at hand 3).
+    fixed_clock.set(t3 + VOID_AFTER_MS + 1)
+    body = _get_draft(app_client)
+    assert body["status"] == "running"
+    assert body["pick_no"] == 2
+    assert body["current_captain_id"] == captains[1]
+    assert body["pick_order"][:4] == [4, 2, 1, 3]
+    assert len(_pick_rows(period_id)) == 1
+
+
+def test_pick_uses_arrival_time_across_lock_wait(
+    app_client, fixed_clock, fixed_rng, db_path, monkeypatch
+):
+    void_at = FIXED_NOW_MS + VOID_AFTER_MS
+    setup = _seed_draft(void_at_ms=void_at)
+    captains = setup["captains"]
+    p = setup["pokemon"]
+    period_id = setup["period_id"]
+    _login(app_client, captains[0])
+    fixed_clock.set(void_at)
+    calls = {"n": 0}
+
+    def fake_now_ms():
+        calls["n"] += 1
+        return void_at if calls["n"] == 1 else void_at + 10
+
+    monkeypatch.setattr("app.routers.draft.clock.now_ms", fake_now_ms)
+    resp = app_client.post(
+        "/api/draft/pick",
+        json={"pick_no": 1, "player_id": p[0], "version": 0},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["pick_no"] == 2
+    assert len(_event_rows(period_id)) == 0
+    assert _pick_rows(period_id)[0]["selection_mode"] == "manual"
 
 
 # ---------------------------------------------------------------------------

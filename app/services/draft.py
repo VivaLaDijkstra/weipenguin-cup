@@ -533,6 +533,103 @@ def _auto_assign_remaining(
     return TOTAL_PICKS + 1
 
 
+def _auto_assign_current_hand(
+    conn: Connection, ctx: dict[str, Any], t: int, k: int
+) -> int:
+    """Auto-assign only hand ``k`` to its current owner (all captains timed out).
+
+    Chosen minimal boundary per FR-5.6: when every captain has timed out on
+    this hand, we still need one final pick for pick_no k; take the best
+    remaining card for the hand's current owner, then continue hand k+1 in the
+    existing pick_order with a fresh timer. Returns ``k + 1``.
+    """
+    state = ctx["state"]
+    period_id = int(ctx["period_id"])
+    order = [int(seed) for seed in state["pick_order"]]
+    owner_seed = order[k - 1]
+    teams = ctx["teams"]
+    team = teams.get(owner_seed)
+    if team is None:
+        raise _error(409, "选人队伍状态异常", "state_conflict")
+    captain_id = int(team["captain_id"])
+    team_id = int(team["id"])
+    picked = _picked_ids(conn, period_id)
+    remaining = [
+        row
+        for row in ctx["roster_pokemon"]
+        if int(row["player_id"]) not in picked
+    ]
+    if not remaining:
+        raise _error(409, "候选池已空，无法自动归队", "state_conflict")
+    sp_map = {int(row["player_id"]): int(row["sp"]) for row in remaining}
+    ordered_ids = scoring.auto_assign_order(remaining, sp_map)
+    player_id = int(ordered_ids[0])
+    sp_value = int(sp_map[player_id])
+    conn.execute(
+        text(
+            "INSERT INTO draft_picks "
+            "  (period_id, pick_no, round_no, team_id, captain_id, actor_id, "
+            "   player_id, selection_mode, sp, started_at_ms, ended_at_ms) "
+            "VALUES (:pid, :pick_no, :round_no, :team_id, :captain_id, NULL, "
+            "        :player_id, 'auto_timeout', :sp, :started_at_ms, :ended_at_ms)"
+        ),
+        {
+            "pid": period_id,
+            "pick_no": k,
+            "round_no": scoring.round_no(k),
+            "team_id": team_id,
+            "captain_id": captain_id,
+            "player_id": player_id,
+            "sp": sp_value,
+            "started_at_ms": int(t),
+            "ended_at_ms": int(t),
+        },
+    )
+    seq = _next_event_seq(conn, period_id)
+    _insert_event(
+        conn,
+        period_id=period_id,
+        seq=seq,
+        kind="timeout_auto",
+        pick_no=k,
+        from_captain_id=captain_id,
+        to_captain_id=captain_id,
+        occurred_at_ms=int(t),
+        detail={
+            "seed_no": owner_seed,
+            "player_id": player_id,
+            "sp": sp_value,
+            "reason": "all_captains_timeout",
+            "from_pick_no": k,
+        },
+    )
+    audit.write_audit(
+        conn,
+        "system",
+        None,
+        "draft.timeout_auto",
+        "period",
+        period_id,
+        payload={
+            "period_id": period_id,
+            "from_pick_no": k,
+            "to_pick_no": k,
+            "reason": "all_captains_timeout",
+            "occurred_at_ms": int(t),
+            "picks": [
+                {
+                    "pick_no": k,
+                    "captain_id": captain_id,
+                    "player_id": player_id,
+                    "sp": sp_value,
+                }
+            ],
+        },
+        created_at=_iso_from_ms(int(t)),
+    )
+    return k + 1
+
+
 def skip_on_timeout(conn: Connection, ctx: dict[str, Any], t: int) -> int:
     """Handle one timeout at the current hand at time ``t``.
 
@@ -631,12 +728,16 @@ def skip_on_timeout(conn: Connection, ctx: dict[str, Any], t: int) -> int:
         return k
 
     # No eligible different captain remains for this hand.  In the normal
-    # FR-5.6 case all remaining hands belong to the current owner.
+    # FR-5.6 case all remaining hands belong to the current owner and are
+    # auto-assigned continuously.  Otherwise every captain already timed out
+    # on this hand: auto-assign only this hand, then continue the next hand in
+    # pick_order with a fresh timer (do not auto-finish the whole draft).
     all_same_owner = all(
         order[idx - 1] == owner_seed for idx in range(k, TOTAL_PICKS + 1)
     )
-    reason = "remaining_all_owner" if all_same_owner else "all_captains_timeout"
-    return _auto_assign_remaining(conn, ctx, int(t), k, reason)
+    if all_same_owner:
+        return _auto_assign_remaining(conn, ctx, int(t), k, "remaining_all_owner")
+    return _auto_assign_current_hand(conn, ctx, int(t), k)
 
 
 def advance_if_due(conn: Connection, now_ms: int | None = None) -> bool:

@@ -77,23 +77,18 @@ def post_pick_endpoint(
             ):
                 raise _error(429, "操作过于频繁，请稍后再试", "rate_limited")
         with db.write_tx(conn):
-            # 取到写锁后按实际时刻推进/落库（测试时钟注入保持一致）。
-            locked_now_ms = clock.now_ms()
-            # Lazy timeout advance runs before payload validation and must
-            # persist even when the pick itself is rejected (e.g. 409 voided
-            # for a late request), hence commit-on-advance below.
-            advanced = draft_service.advance_if_due(conn, now_ms=locked_now_ms)
+            # FR-5.6: 是否按时以服务端收到请求的时刻 now_ms（入口捕获）判定；
+            # 不能因为等锁耗时把恰好踩线到达的请求判成超时。
+            advanced = draft_service.advance_if_due(conn, now_ms=now_ms)
             pending_error: HTTPException | None = None
             try:
-                result = draft_service.pick(
-                    conn, player_id, payload, now_ms=locked_now_ms
-                )
+                result = draft_service.pick(conn, player_id, payload, now_ms=now_ms)
             except HTTPException as exc:
                 if not advanced:
                     raise
                 pending_error = exc
             else:
-                session.touch_player_session(conn, token, now_ms=locked_now_ms)
+                session.touch_player_session(conn, token, now_ms=now_ms)
                 return result
         if pending_error is not None:
             raise pending_error

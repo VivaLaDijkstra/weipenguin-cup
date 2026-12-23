@@ -468,6 +468,7 @@ pick(actor, pick_no, player_id, version, now_ms):
     start_turn(current_pick_no + 1, now_ms)；version += 1；commit
 ```
 
+- **同一手四位话事人都超时**：已在该手超时过的不再接回该手；四人全超时后仅该手按当前 owner 自动归队（`auto_timeout`，`detail.reason='all_captains_timeout'`），下一手按当前 `pick_order` 重新计时，不自动完成整轮。若同一 `pick_no` 同时凑成多对「成对」称号，第一对用基础 event_key，其余追加 `:{earlier_player_id}` 后缀。
 - **`draft_picks` / `draft_events` 分工（冻结）**：`draft_picks` 每个 `pick_no` 恰好一行，只存**最终选走**的宝可梦（**无 `outcome` 列**；`selection_mode='manual'|'auto_timeout'`，`actor_id IS NULL` = 超时自动归队）；超时换位/连续自动归队的每一步写 `draft_events`（`seq` 递增、append-only）。所有下游（成员集合、成对、头马/自动马）直接读 `draft_picks` 全表，不按 outcome 过滤。
 
 - **GET 只读快路径**：`GET /api/draft` 命中时**只做只读查询**：仅当 `status=='running'` 且 `now_ms > turn_void_at_ms` 才转入写事务调 `advance()`（事务内重新加锁并复核）；否则不开事务、不写库。写接口（`pick`）一律在事务内 `advance()`。`advance()` 单次最多推进 16 手；并在 `periods.status='settled'` 或赛季 `ended_early/finished` 时直接停下（冻结，不再改任何表）。

@@ -233,7 +233,9 @@ export async function renderStandings(view, ctx) {
     );
     if (mine) nameLine.append(el("span", { class: "badge badge-mine" }, "我"));
     for (const honor of normalizeHonors(row.honors)) {
-      nameLine.append(el("span", { class: "badge badge-strong" }, honor));
+      nameLine.append(
+        el("span", { class: "badge honor-chip", "data-honor": honor, title: `流动荣誉：${honor}` }, honor),
+      );
     }
     main.append(nameLine);
 
@@ -276,11 +278,16 @@ export async function renderStandings(view, ctx) {
     if (titles.length) {
       const titleRow = el("div", { class: "standings-titles" });
       for (const item of titles) {
+        const label = titleChipText(item);
         titleRow.append(
           el(
             "span",
-            { class: `badge title-chip ${deltaClass(item.delta)}` },
-            titleChipText(item),
+            {
+              class: `badge title-chip ${deltaClass(item.delta)}`,
+              "data-title-code": item.code || "unknown",
+              title: label,
+            },
+            label,
           ),
         );
       }

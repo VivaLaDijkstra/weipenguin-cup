@@ -2966,3 +2966,119 @@ header nav {
     max-width: 140px;
   }
 }
+
+/* ---------- P6: distinctive title & honor chips (compact, no ugly wrap) ---------- */
+.title-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 9px 3px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.06), rgba(0, 0, 0, 0.18));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.title-chip::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 7px currentColor;
+  opacity: 0.95;
+}
+
+/* 金色荣耀：夺冠 / 击掌 / 手刃 */
+.title-chip[data-title-code="duoguan"] {
+  background-image: linear-gradient(135deg, #4a3510, #2b1d07);
+  border-color: #b98a2c;
+  color: #ffdf8a;
+  box-shadow: 0 0 12px rgba(255, 200, 80, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.title-chip[data-title-code="jizhang"],
+.title-chip[data-title-code="shouren"] {
+  background-image: linear-gradient(135deg, #3c2e14, #241b0d);
+  border-color: #9a7a35;
+  color: #ffd27a;
+}
+
+/* 亮色逆袭/乐子：一马当先 / 黑马 / 老六 / 分有什么用？ */
+.title-chip[data-title-code="yimadangxian"],
+.title-chip[data-title-code="heima"],
+.title-chip[data-title-code="laoliu"],
+.title-chip[data-title-code="fenyoushenme"] {
+  background-image: linear-gradient(135deg, #12352a, #0c2219);
+  border-color: #2d8a68;
+  color: #9df0c7;
+}
+
+/* 负分/黑历史：拥泣 / 伏诛 / 懦夫 / 面子 / 马失前蹄 / 下次一定 / 错付 / 临阵脱逃 */
+.title-chip[data-title-code="yongqi"],
+.title-chip[data-title-code="fuzhu"],
+.title-chip[data-title-code="nuofu"],
+.title-chip[data-title-code="mianzi"],
+.title-chip[data-title-code="mashiqianti"],
+.title-chip[data-title-code="xiaciyiding"],
+.title-chip[data-title-code="cuofu"],
+.title-chip[data-title-code="linzhentaotao"] {
+  background-image: linear-gradient(135deg, #3f1b25, #251016);
+  border-color: #9a3c52;
+  color: #ffa5b8;
+  box-shadow: 0 0 12px rgba(255, 90, 120, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* 关系/整活：拖家带口 / 包办婚姻 / 世纪大和解 / 旗鼓相当 */
+.title-chip[data-title-code="tuojiadaikou"],
+.title-chip[data-title-code="baobanhunyin"],
+.title-chip[data-title-code="dajiehe"],
+.title-chip[data-title-code="qiguxiangdang"] {
+  background-image: linear-gradient(135deg, #2a2050, #18132e);
+  border-color: #6654b5;
+  color: #d4c4ff;
+}
+
+/* 基础称号：到阵 / 破阵 / 没赢过？ */
+.title-chip[data-title-code="daozhen"],
+.title-chip[data-title-code="pozhen"],
+.title-chip[data-title-code="meiyingguo"] {
+  background-image: linear-gradient(135deg, #17283a, #101c28);
+  border-color: #395a7a;
+  color: #bcd7f2;
+}
+
+.honor-chip,
+[data-honor] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid #9a7a35;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #3c2e14, #241b0d);
+  color: #ffe08a;
+  font-weight: 650;
+  font-size: 0.78rem;
+  padding: 3px 9px;
+  line-height: 1.35;
+}
+
+.honor-chip::before,
+[data-honor]::before {
+  content: "★";
+  font-size: 0.7em;
+  color: #ffd56b;
+  flex: 0 0 auto;
+}

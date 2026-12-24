@@ -256,11 +256,16 @@ export async function renderReport(view, ctx) {
       summaryBox.append(el("p", { class: "subhead" }, "称号汇总"));
       const chipsRow = el("div", { class: "standings-titles report-title-summary" });
       for (const item of chips) {
+        const label = titleChipText(item);
         chipsRow.append(
           el(
             "span",
-            { class: `badge title-chip ${deltaClass(item.delta)}` },
-            titleChipText(item),
+            {
+              class: `badge title-chip ${deltaClass(item.delta)}`,
+              "data-title-code": item.code || "unknown",
+              title: label,
+            },
+            label,
           ),
         );
       }
@@ -279,11 +284,16 @@ export async function renderReport(view, ctx) {
     for (const event of events) {
       const item = el("li", { class: "report-event" });
       const head = el("div", { class: "report-event-head" });
+      const eventTitleText = `${reportEventTitle(event)} ${formatSignedDelta(event.delta)}`;
       head.append(
         el(
           "span",
-          { class: `badge title-chip ${deltaClass(event.delta)}` },
-          `${reportEventTitle(event)} ${formatSignedDelta(event.delta)}`,
+          {
+            class: `badge title-chip ${deltaClass(event.delta)}`,
+            "data-title-code": event.title_code || "unknown",
+            title: eventTitleText,
+          },
+          eventTitleText,
         ),
         el("strong", { class: "report-event-player" }, reportEventName(event)),
       );

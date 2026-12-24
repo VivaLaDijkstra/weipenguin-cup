@@ -3705,6 +3705,7 @@ function mountConsole(view, ctx, runtime, initialState) {
     let shareModal = null;
     let shareSeq = 0;
     let shareRegen = null;
+    let shareCleanup = null;
     function ensureShareModal() {
       if (!shareModal) {
         shareModal = createShareModal({
@@ -3713,13 +3714,20 @@ function mountConsole(view, ctx, runtime, initialState) {
             if (shareRegen) shareRegen();
           },
           onClose: () => {
+            // Invalidate any late response and detach cleanup from runtime.
+            shareSeq += 1;
+            if (shareCleanup) {
+              runtime.modals.delete(shareCleanup);
+              shareCleanup = null;
+            }
             shareModal = null;
             shareRegen = null;
           },
         });
-        runtime.modals.add(() => {
+        shareCleanup = () => {
           if (shareModal) shareModal.close();
-        });
+        };
+        runtime.modals.add(shareCleanup);
       }
       return shareModal;
     }

@@ -1,12 +1,11 @@
 // 排行榜 `/standings`：公开只读页。
-// 总榜 = 话事人 track + 宝可梦 track，支持按期筛选（赛季累计 / 单期）与
-// track 子榜（总榜 / 话事人 / 宝可梦）；暂定榜与正式榜状态提示、称号明细
-// （含 0 分称号与负分）、同分并列按后端名次。
+// 总榜 = 话事人分 + 宝可梦分；同排短筛选（全部期次 / 总分）与原地展开明细
+// （两项分 + 全部称号次数，含 0 分与负分）；同分并列按后端名次。
 // 每 5 秒串行轮询（后台暂停、visibilitychange 恢复、切页清理、终态停止）；
-// 状态指纹变化才重绘主体，保留当前筛选状态；轮询错误仅在 poll-status 提示。
+// 状态指纹变化才重绘主体，保留筛选项与已展开行；轮询错误仅在 poll-status 提示。
 
 import { el } from "../dom.js";
-import { hubPageHeader, hubNav, standingsHubStatuses, updateHubNav } from "../hub-nav.js";
+import { hubNav } from "../hub-nav.js";
 import { api, ApiError, errorMessage } from "../api.js";
 import {
   button,
@@ -15,7 +14,6 @@ import {
   loadErrorNode,
   loadingView,
   notice,
-  pageHeading,
 } from "../components.js";
 import {
   STANDINGS_POLL_MS,
@@ -23,26 +21,40 @@ import {
   deltaClass,
   formatPoints,
   isMyRow,
+  isProvisionalStandings,
   isStandingsTerminal,
-  normalizeHonors,
   normalizePeriod,
   normalizePlayerId,
   normalizeTitles,
   normalizeTrack,
   parseStandingsQuery,
-  periodFilterLabel,
   periodOptions,
+  rowHighlights,
   rowRankScore,
   standingsApiPath,
   standingsEmptyInfo,
   standingsFingerprint,
-  standingsMetaLines,
   standingsPageUrl,
   standingsStatusInfo,
-  standingsTrackNote,
   titleChipText,
-  trackLabel,
 } from "../standings-utils.js";
+
+function rankTone(rank) {
+  const n = Number(rank);
+  if (n === 1) return "1";
+  if (n === 2) return "2";
+  if (n === 3) return "3";
+  return "n";
+}
+
+function provisionalInlineText(data) {
+  const periodNo = data ? data.provisional_period_no : null;
+  const pnoText = periodNo !== null && periodNo !== undefined ? `第 ${periodNo} 期` : "当前期";
+  const countRaw = Number(data ? data.provisional_events_count : 0);
+  const count = Number.isFinite(countRaw) ? countRaw : 0;
+  const matchIds = data && Array.isArray(data.provisional_match_ids) ? data.provisional_match_ids : [];
+  return `暂定榜：含${pnoText}未结算临时增量（${matchIds.length} 场 / ${count} 条事件），正式结算后转为正式榜。`;
+}
 
 export async function renderStandings(view, ctx) {
   const initialSearch =
@@ -84,71 +96,60 @@ export async function renderStandings(view, ctx) {
   let timer = null;
   let inFlight = false;
   let requestSeq = 0;
+  const expandedRows = new Set();
 
-  const hub = hubNav(
-    "standings",
-    "standings",
-    standingsHubStatuses(data && data.season ? data.season.status : null, data),
+  const hub = hubNav("standings", "standings", {});
+  const titleNode = el("h2", { class: "std-title" }, "赛季总榜");
+  const statusInline = el("span", { class: "std-status-inline" });
+  const headerRow = el(
+    "div",
+    { class: "std-head" },
+    titleNode,
+    statusInline,
   );
-  const heading = hubPageHeader({
-    title: "排行榜",
-    subtitle: "话事人 track + 宝可梦 track · 同分并列 · 可按期查看",
-    nav: hub,
-  });
+  const inlineNoticeHost = el("div", { class: "std-inline-notice-host" });
 
   const periodSelect = el("select", { "aria-label": "期次筛选" });
-  const trackSelect = el("select", { "aria-label": "track 筛选" });
+  const trackSelect = el("select", { "aria-label": "排序筛选" });
   for (const option of TRACK_OPTIONS) {
     trackSelect.append(el("option", { value: option.value }, option.label));
   }
-  const controlsCard = card(
-    null,
-    el(
-      "div",
-      { class: "filter-bar" },
-      el(
-        "label",
-        { class: "filter-group" },
-        el("span", { class: "field-label" }, "期次"),
-        periodSelect,
-      ),
-      el(
-        "label",
-        { class: "filter-group" },
-        el("span", { class: "field-label" }, "视角（track）"),
-        trackSelect,
-      ),
-    ),
-    el(
-      "details",
-      { class: "rule-fold standings-rule-fold" },
-      el("summary", null, "查看规则与说明"),
-      el(
-        "p",
-        { class: "meta" },
-        "总榜 = 话事人 track + 宝可梦 track（含替补与候补话事人）；默认赛季累计，可按期筛选。称号明细含 0 分称号，负分照实显示，同分并列同名次。",
-      ),
-    ),
+  const filterRow = el(
+    "div",
+    { class: "std-filters" },
+    el("label", { class: "std-filter" }, periodSelect),
+    el("label", { class: "std-filter" }, trackSelect),
   );
 
   const feedbackHost = el("div");
-  const summaryHost = el("div");
   const rowsHost = el("div");
+  const rulesHost = el(
+    "details",
+    { class: "rule-fold std-rules" },
+    el("summary", null, "规则说明"),
+    el(
+      "p",
+      { class: "meta" },
+      "总分 = 话事人分 + 宝可梦分（含替补与候补话事人）；默认赛季累计，可按期筛选。同分并列同名次、后续名次顺延；点选手可展开两项分与全部称号次数（含 0 分与负分）。",
+    ),
+  );
   const footerActions = el(
     "p",
-    { class: "actions-row" },
-    link("/honors", "查看荣誉与名人堂 →", { class: "btn btn-ghost" }),
-    link("/grudges", "查看恩怨板 →", { class: "btn btn-ghost" }),
-    link("/bracket", "查看分组与对阵 →", { class: "btn btn-ghost" }),
+    { class: "actions-row std-footer-links" },
+    link("/honors", "荣誉与名人堂 →", { class: "btn btn-ghost btn-small" }),
+    link("/grudges", "恩怨板 →", { class: "btn btn-ghost btn-small" }),
+    link("/bracket", "分组与对阵 →", { class: "btn btn-ghost btn-small" }),
   );
   const footnote = el("p", { class: "footnote" });
   const pollHost = el("div", { class: "poll-status", "aria-live": "polite" });
   view.replaceChildren(
-    heading,
-    controlsCard,
+    hub,
+    headerRow,
+    inlineNoticeHost,
     feedbackHost,
-    summaryHost,
+    filterRow,
     rowsHost,
+    rulesHost,
     footerActions,
     footnote,
     pollHost,
@@ -197,99 +198,48 @@ export async function renderStandings(view, ctx) {
       : "";
   }
 
-  function renderSummary() {
-    summaryHost.replaceChildren();
-    if (filterMissing !== null) return;
-    if (!data || !data.season) return;
-    const status = standingsStatusInfo(data);
-    const wrap = card("榜单状态");
-    const periodName = periodFilterLabel(
-      data.period_filter !== undefined ? data.period_filter : data.scope,
-    );
-    wrap.append(
-      el(
-        "div",
-        { class: "status-line" },
-        el("span", { class: status.className }, status.label),
-        el(
-          "span",
-          { class: "badge" },
-          `${periodName} · ${trackLabel(data.track)}`,
-        ),
-      ),
-    );
-    wrap.append(notice(status.notice, status.kind === "provisional" ? "warning" : "info"));
-    for (const line of standingsMetaLines(data)) {
-      wrap.append(el("p", { class: "meta" }, line));
+  function renderHeader() {
+    const rows = data && Array.isArray(data.rows) ? data.rows : [];
+    titleNode.textContent =
+      normalizePeriod(period) === "all" ? "赛季总榜" : `第 ${normalizePeriod(period)} 期榜单`;
+    if (data && data.season) {
+      const status = standingsStatusInfo(data);
+      statusInline.textContent = `${status.label} · ${rows.length} 人`;
+      statusInline.className = `std-status-inline is-${status.kind}`;
+    } else {
+      statusInline.textContent = "";
+      statusInline.className = "std-status-inline";
     }
-    summaryHost.append(wrap);
+    inlineNoticeHost.replaceChildren();
+    if (filterMissing !== null) return;
+    let line = "";
+    if (data && data.season && data.season.status === "ended_early") {
+      line = "赛季提前结束：仅展示已结算期次的正式记录。";
+    } else if (isProvisionalStandings(data)) {
+      line = provisionalInlineText(data);
+    }
+    if (line) inlineNoticeHost.append(el("p", { class: "std-inline-notice" }, line));
   }
 
-  function renderRow(row, data, myIdValue) {
-    const mine = isMyRow(row, myIdValue);
-    const trackView = normalizeTrack(data.track);
-    const node = el("li", {
-      class: `standings-row${mine ? " is-mine" : ""}`,
-      "data-player-id": row.player_id !== null && row.player_id !== undefined ? String(row.player_id) : "",
-      "data-rank": row.rank !== null && row.rank !== undefined ? String(row.rank) : "",
-    });
-    const rankCell = el(
-      "div",
-      { class: "standings-rank", "aria-label": `第 ${row.rank} 名` },
-      `#${row.rank}`,
-    );
-    const main = el("div", { class: "standings-main" });
-
-    const nameLine = el("div", { class: "standings-name-line" });
-    nameLine.append(
-      el(
-        "strong",
-        { class: "standings-name" },
-        row.nickname || `玩家 #${row.player_id}`,
-      ),
-    );
-    if (mine) nameLine.append(el("span", { class: "badge badge-mine" }, "我"));
-    for (const honor of normalizeHonors(row.honors)) {
-      nameLine.append(
-        el("span", { class: "badge honor-chip", "data-honor": honor, title: `流动荣誉：${honor}` }, honor),
-      );
-    }
-    main.append(nameLine);
-
-    const scores = el("div", { class: "standings-scores" });
-    scores.append(
-      el("span", { class: "badge badge-strong standings-total" }, `总分 ${formatPoints(row.total)}`),
-    );
-    const capActive = trackView === "captain";
-    const pokeActive = trackView === "pokemon";
-    scores.append(
+  function renderDetail(row, trackView) {
+    const detail = el("div", { class: "std-detail" });
+    const tracks = el("div", { class: "std-detail-tracks" });
+    tracks.append(
       el(
         "span",
-        { class: `standings-track-text${capActive ? " track-active" : ""}` },
-        `话事人 ${formatPoints(row.track_captain)}`,
+        { class: `std-track-pill${trackView === "captain" ? " is-active" : ""}` },
+        `话事人分 ${formatPoints(row.track_captain)}`,
       ),
-    );
-    scores.append(
       el(
         "span",
-        { class: `standings-track-text${pokeActive ? " track-active" : ""}` },
-        `宝可梦 ${formatPoints(row.track_pokemon)}`,
+        { class: `std-track-pill${trackView === "pokemon" ? " is-active" : ""}` },
+        `宝可梦分 ${formatPoints(row.track_pokemon)}`,
       ),
     );
-    if (trackView) {
-      scores.append(
-        el(
-          "span",
-          { class: "meta standings-rank-score" },
-          `排名分 ${formatPoints(rowRankScore(row))}`,
-        ),
-      );
-    }
-    main.append(scores);
-
+    detail.append(tracks);
     const titles = normalizeTitles(row.titles);
     if (titles.length) {
-      const titleRow = el("div", { class: "standings-titles" });
+      const titleRow = el("div", { class: "std-detail-titles" });
       for (const item of titles) {
         const label = titleChipText(item);
         titleRow.append(
@@ -304,13 +254,57 @@ export async function renderStandings(view, ctx) {
           ),
         );
       }
-      main.append(titleRow);
+      detail.append(titleRow);
     } else {
-      main.append(el("p", { class: "meta" }, "暂无称号记录"));
+      detail.append(el("p", { class: "meta" }, "暂无称号记录"));
     }
+    return detail;
+  }
 
-    node.append(rankCell, main);
-    return node;
+  function renderRow(row, dataValue, myIdValue) {
+    const trackView = normalizeTrack(dataValue.track);
+    const mine = isMyRow(row, myIdValue);
+    const pid = row.player_id !== null && row.player_id !== undefined ? String(row.player_id) : "";
+    const details = el("details", { class: "std-row-details" });
+    if (pid && expandedRows.has(pid)) details.open = true;
+    details.addEventListener("toggle", () => {
+      if (!pid) return;
+      if (details.open) expandedRows.add(pid);
+      else expandedRows.delete(pid);
+    });
+    const highlights = rowHighlights(row, 2);
+    const who = el("span", { class: "std-who" });
+    const nameLine = el("span", { class: "std-name-line" });
+    nameLine.append(
+      el("strong", { class: "std-name" }, row.nickname || `玩家 #${row.player_id}`),
+    );
+    if (mine) nameLine.append(el("span", { class: "badge badge-mine" }, "我"));
+    who.append(nameLine);
+    if (highlights.length) {
+      who.append(el("span", { class: "std-sub" }, highlights.join(" · ")));
+    }
+    const summary = el(
+      "summary",
+      { class: "std-row-summary" },
+      el(
+        "span",
+        { class: `std-rank rank-${rankTone(row.rank)}`, "aria-label": `第 ${row.rank} 名` },
+        String(row.rank ?? "—"),
+      ),
+      who,
+      el("strong", { class: "std-score" }, formatPoints(rowRankScore(row))),
+      el("span", { class: "std-chev", "aria-hidden": "true" }, "›"),
+    );
+    details.append(summary, renderDetail(row, trackView));
+    return el(
+      "li",
+      {
+        class: `std-row${mine ? " is-mine" : ""}`,
+        "data-player-id": pid,
+        "data-rank": row.rank !== null && row.rank !== undefined ? String(row.rank) : "",
+      },
+      details,
+    );
   }
 
   function renderRows() {
@@ -353,7 +347,7 @@ export async function renderStandings(view, ctx) {
         }
         if (normalizeTrack(track)) {
           actions.append(
-            button("查看总榜", {
+            button("查看总分", {
               class: "btn-ghost",
               onclick: () => applyFilters(period, ""),
             }),
@@ -366,18 +360,27 @@ export async function renderStandings(view, ctx) {
     }
 
     const rows = Array.isArray(data.rows) ? data.rows : [];
-    const wrap = card(`上榜选手（${rows.length} 人）`);
-    wrap.append(el("p", { class: "meta" }, standingsTrackNote(data.track)));
-    const list = el("ol", { class: "standings-list" });
+    const table = el("div", { class: "std-table" });
+    table.append(
+      el(
+        "div",
+        { class: "std-columns", "aria-hidden": "true" },
+        el("span", null, "名次"),
+        el("span", null, "选手"),
+        el("span", null, "积分"),
+        el("span", null, ""),
+      ),
+    );
+    const list = el("ol", { class: "std-list" });
     for (const row of rows) {
       if (row && typeof row === "object") list.append(renderRow(row, data, myId));
     }
-    wrap.append(list);
-    rowsHost.append(wrap);
+    table.append(list);
+    rowsHost.append(table);
   }
 
   function paint() {
-    updateHubNav(hub, standingsHubStatuses(data && data.season ? data.season.status : null, data));
+    renderHeader();
     syncControls();
     feedbackHost.replaceChildren();
     filterErrorShown = false;
@@ -385,7 +388,6 @@ export async function renderStandings(view, ctx) {
       feedbackHost.append(notice(pendingNotice, "info"));
       pendingNotice = "";
     }
-    renderSummary();
     renderRows();
     updatePollNote();
     updatePollError();

@@ -124,11 +124,35 @@ function buildAuth(path) {
   return box;
 }
 
-function buildHeader(path) {
+/** 顶部「本期」优先落点：选人中直达选人，选人完成/赛后直达对阵与战报，其余回出勤页。 */
+export function periodNavHref(seasonState) {
+  const seasonStatus = seasonState ? seasonState.status : null;
+  if (seasonStatus === "finished" || seasonStatus === "ended_early") return "/bracket";
+  const periodStatus =
+    seasonState && seasonState.period ? seasonState.period.status : null;
+  if (periodStatus === "drafting") return "/draft";
+  if (periodStatus === "drafted" || periodStatus === "settled") return "/bracket";
+  return "/period";
+}
+
+function buildHeader(path, preferredPeriodHref = "/period") {
   const header = el("header");
-  header.append(el("h1", { class: "brand" }, el("a", { href: "/" }, `${APP_TITLE} · S1`)));
+  const inner = el("div", { class: "header-inner" });
+  inner.append(
+    el(
+      "h1",
+      { class: "brand" },
+      el(
+        "a",
+        { href: "/" },
+        el("img", { class: "brand-logo", src: "/penguin.png", alt: "" }),
+        el("span", { class: "brand-name" }, APP_TITLE),
+        el("span", { class: "brand-season" }, "S1"),
+      ),
+    ),
+  );
   // 登录/账号放在顶部右侧主操作区，优先于导航（不再是导航最后一项）
-  header.append(buildAuth(path));
+  inner.append(buildAuth(path));
 
   const nav = el("nav", { "aria-label": "主导航" });
   // 一级导航按用户任务分组：本期承载出勤/选人/对阵/战报，榜单承载公示/排行，荣誉承载荣誉/恩怨。
@@ -150,8 +174,9 @@ function buildHeader(path) {
     }
     return path === href || (href !== "/" && path.startsWith(`${href}/`));
   };
-  for (const [href, label] of NAV_ITEMS) {
-    const active = navActiveFor(href);
+  for (const [navHref, label] of NAV_ITEMS) {
+    const href = navHref === "/period" ? preferredPeriodHref : navHref;
+    const active = navActiveFor(navHref);
     nav.append(
       el(
         "a",
@@ -164,7 +189,8 @@ function buildHeader(path) {
       ),
     );
   }
-  header.append(nav);
+  inner.append(nav);
+  header.append(inner);
   return header;
 }
 
@@ -204,7 +230,10 @@ export async function render(root, pathname) {
   }
 
   const path = normalizePath(pathname);
-  await refreshSession().catch(() => {});
+  const [, seasonState] = await Promise.all([
+    refreshSession().catch(() => {}),
+    api.get("/api/season").catch(() => null),
+  ]);
   if (token !== renderToken) return;
 
   // SPA 路由切换回到页面顶部，避免沿用上一页滚动位置（成功横幅/标题被卷走）。
@@ -213,7 +242,7 @@ export async function render(root, pathname) {
   }
 
   const matched = matchRoute(path);
-  const header = buildHeader(path);
+  const header = buildHeader(path, periodNavHref(seasonState));
   const main = el("main");
 
   if (pendingFlash) {
@@ -228,7 +257,7 @@ export async function render(root, pathname) {
     );
   }
 
-  const view = el("div", { class: "page" });
+  const view = el("div", { class: `page${matched && matched.route.page ? ` page-${matched.route.page}` : ""}` });
   main.append(view);
   const footer = el("footer", null, el("p", { class: "footer-notice" }, FOOTER_NOTICE));
   root.replaceChildren(header, main, footer);

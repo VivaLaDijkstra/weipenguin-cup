@@ -19,6 +19,7 @@ import {
   parseStandingsQuery,
   periodFilterLabel,
   periodOptions,
+  rowHighlights,
   rowRankScore,
   standingsApiPath,
   standingsApiQuery,
@@ -57,9 +58,9 @@ test("track 规范化与中文标签", () => {
   assert.equal(normalizeTrack("pokemon"), "pokemon");
   assert.equal(normalizeTrack(null), "");
   assert.equal(normalizeTrack("other"), "");
-  assert.equal(trackLabel(null), "总榜（两 track 合计）");
-  assert.equal(trackLabel("captain"), "话事人 track");
-  assert.equal(trackLabel("pokemon"), "宝可梦 track");
+  assert.equal(trackLabel(null), "总分");
+  assert.equal(trackLabel("captain"), "话事人");
+  assert.equal(trackLabel("pokemon"), "宝可梦");
   assert.equal(TRACK_OPTIONS.length, 3);
   assert.deepEqual(
     TRACK_OPTIONS.map((item) => item.value),
@@ -79,7 +80,7 @@ test("期次规范化与中文标签", () => {
   assert.equal(normalizePeriod("2"), 2);
   assert.equal(normalizePeriod(3), 3);
   assert.equal(normalizePeriod("02"), 2);
-  assert.equal(periodFilterLabel("all"), "全部期次（赛季累计）");
+  assert.equal(periodFilterLabel("all"), "全部期次");
   assert.equal(periodFilterLabel(2), "第 2 期");
 });
 
@@ -124,7 +125,7 @@ test("periodOptions 生成全部期次 + 第 1..N 期选项", () => {
     options.map((o) => o.value),
     ["all", "1", "2", "3", "4"],
   );
-  assert.equal(options[0].label, "全部期次（赛季累计）");
+  assert.equal(options[0].label, "全部期次");
   assert.equal(options[2].label, "第 2 期");
 
   // latest_period 超过 periods_total 或当前筛选期次更大时取最大值。
@@ -269,8 +270,8 @@ test("空态：无赛季/无已结算/按期筛选/track 筛选/非空", () => {
   const trackEmpty = standingsEmptyInfo(
     makeData({ track: "captain", rows: [] }),
   );
-  assert.equal(trackEmpty.title, "暂无该 track 上榜选手");
-  assert.ok(trackEmpty.text.includes("话事人 track"));
+  assert.equal(trackEmpty.title, "暂无话事人上榜选手");
+  assert.ok(trackEmpty.text.includes("话事人"));
 
   const nonEmpty = standingsEmptyInfo(makeData({ rows: [{ player_id: 1 }] }));
   assert.equal(nonEmpty.empty, false);
@@ -278,7 +279,7 @@ test("空态：无赛季/无已结算/按期筛选/track 筛选/非空", () => {
 
 test("track 说明与行辅助函数", () => {
   assert.ok(standingsTrackNote("").includes("同分并列"));
-  assert.ok(standingsTrackNote("pokemon").includes("宝可梦 track"));
+  assert.ok(standingsTrackNote("pokemon").includes("宝可梦"));
   assert.equal(rowRankScore({ rank_score: -3, total: 0 }), -3);
   assert.equal(rowRankScore({ total: 8 }), 8);
   assert.equal(rowRankScore(null), 0);
@@ -304,4 +305,38 @@ test("状态指纹忽略 generated_at；终态判断", () => {
     isStandingsTerminal(makeData({ season: { status: "ended_early" } })),
     true,
   );
+});
+
+test("行首亮点：优先荣誉，最近称号补足，最多 2 个", () => {
+  assert.deepEqual(
+    rowHighlights({
+      honors: [
+        { code: "defending_champion", name: "卫冕冠军" },
+        { code: "leader_goose", name: "领头鹅" },
+        { code: "period_mvp", name: "当期 MVP" },
+      ],
+      titles: [{ code: "shouren", name: "手刃", count: 1, delta: 7 }],
+    }),
+    ["领头鹅", "当期 MVP"],
+  );
+  assert.deepEqual(
+    rowHighlights({
+      honors: [{ code: "defending_champion", name: "卫冕冠军" }],
+      titles: [
+        { code: "daozhen", name: "到阵", count: 1, delta: 1 },
+        { code: "pozhen", name: "破阵", count: 2, delta: 6 },
+        { code: "qiguxiangdang", name: "旗鼓相当的对手", count: 2, delta: 2 },
+      ],
+    }),
+    ["卫冕冠军", "破阵 ×2"],
+  );
+  assert.deepEqual(
+    rowHighlights({
+      honors: [],
+      titles: [{ code: "meiyingguo", name: "没赢过？", count: 1, delta: 0 }],
+    }),
+    ["没赢过？ ×1"],
+  );
+  assert.deepEqual(rowHighlights({ honors: [], titles: [] }), []);
+  assert.deepEqual(rowHighlights(null), []);
 });

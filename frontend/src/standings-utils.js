@@ -8,14 +8,14 @@ import { periodStatusLabel } from "./period-utils.js";
 export const STANDINGS_POLL_MS = 5000;
 
 export const TRACK_OPTIONS = Object.freeze([
-  { value: "", label: "总榜（两 track 合计）" },
-  { value: "captain", label: "话事人 track" },
-  { value: "pokemon", label: "宝可梦 track" },
+  { value: "", label: "总分" },
+  { value: "captain", label: "话事人" },
+  { value: "pokemon", label: "宝可梦" },
 ]);
 
 export const TRACK_LABELS = Object.freeze({
-  captain: "话事人 track",
-  pokemon: "宝可梦 track",
+  captain: "话事人",
+  pokemon: "宝可梦",
 });
 
 /** 规范化 track 筛选值：仅 captain / pokemon，其余一律视为总榜 ""。 */
@@ -25,7 +25,7 @@ export function normalizeTrack(track) {
 
 export function trackLabel(track) {
   const key = normalizeTrack(track);
-  return key ? TRACK_LABELS[key] : "总榜（两 track 合计）";
+  return key ? TRACK_LABELS[key] : "总分";
 }
 
 /** 规范化期次筛选：正整数或 "all"。 */
@@ -41,7 +41,7 @@ export function normalizePeriod(period) {
 
 export function periodFilterLabel(period) {
   const p = normalizePeriod(period);
-  return p === "all" ? "全部期次（赛季累计）" : `第 ${p} 期`;
+  return p === "all" ? "全部期次" : `第 ${p} 期`;
 }
 
 /** 后端 API query：`?period=all|N[&track=captain|pokemon]`。 */
@@ -237,8 +237,8 @@ export function standingsEmptyInfo(data) {
   if (track) {
     return {
       empty: true,
-      title: "暂无该 track 上榜选手",
-      text: `${periodFilterLabel(periodValue)} · ${trackLabel(track)} 暂无上榜选手；可切回总榜查看。`,
+      title: `暂无${trackLabel(track)}上榜选手`,
+      text: `${periodFilterLabel(periodValue)} · ${trackLabel(track)}暂无上榜选手；可切回总分查看。`,
     };
   }
   if (periodValue !== "all") {
@@ -265,9 +265,71 @@ export function standingsEmptyInfo(data) {
 export function standingsTrackNote(track) {
   const t = normalizeTrack(track);
   if (!t) {
-    return "总榜名次按总分（话事人 track + 宝可梦 track）排序；同分并列同名次，后续名次顺延。";
+    return "总分 = 话事人分 + 宝可梦分；同分并列同名次，后续名次顺延。";
   }
-  return `当前按「${trackLabel(t)}」子排名展示（名次按该 track 小计排序）；总分仍为两 track 相加；仅列出开通该 track 的选手。`;
+  return `当前按「${trackLabel(t)}」分排序；右列为该列排名分，展开可见两项分与全部称号。`;
+}
+
+const HONOR_HIGHLIGHT_ORDER = [
+  "leader_goose",
+  "period_mvp",
+  "captain_king",
+  "strongest_pokemon",
+  "defending_champion",
+  "avenger",
+];
+
+function honorHighlightName(item) {
+  if (!item) return "";
+  if (typeof item === "string") return item.trim();
+  if (typeof item === "object") {
+    return String(item.name || item.label || item.code || "").trim();
+  }
+  return String(item).trim();
+}
+
+/**
+ * 行首亮点（1–2 个）：优先流动荣誉，其次按称号贡献挑选；只做展示，不改名次/分数语义。
+ * 返回字符串数组，供榜单与首页总榜复用。
+ */
+export function rowHighlights(row, limit = 2) {
+  if (!row || typeof row !== "object" || limit <= 0) return [];
+  const honorsRaw = Array.isArray(row.honors) ? row.honors : [];
+  const rankedHonors = honorsRaw
+    .map((item) => ({
+      code: typeof item === "object" && item ? String(item.code || "") : "",
+      name: honorHighlightName(item),
+    }))
+    .filter((item) => item.name)
+    .sort((a, b) => {
+      const ai = HONOR_HIGHLIGHT_ORDER.indexOf(a.code);
+      const bi = HONOR_HIGHLIGHT_ORDER.indexOf(b.code);
+      return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+    });
+  const out = [];
+  for (const honor of rankedHonors) {
+    if (out.length >= limit) break;
+    if (!out.includes(honor.name)) out.push(honor.name);
+  }
+  if (out.length >= limit) return out;
+  const titles = normalizeTitles(row.titles)
+    .filter((item) => item.count > 0)
+    .map((item, index) => ({ ...item, index }))
+    .sort((a, b) => {
+      const az = a.delta === 0 ? 1 : 0;
+      const bz = b.delta === 0 ? 1 : 0;
+      if (az !== bz) return az - bz;
+      const ad = Math.abs(a.delta);
+      const bd = Math.abs(b.delta);
+      if (bd !== ad) return bd - ad;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.index - b.index;
+    });
+  for (const title of titles) {
+    if (out.length >= limit) break;
+    out.push(`${title.name} ×${title.count}`);
+  }
+  return out;
 }
 
 export function rowRankScore(row) {

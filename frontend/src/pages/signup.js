@@ -97,7 +97,7 @@ export async function renderSignup(view, ctx) {
 
   const cardNode = card(
     null,
-    notice("只填好友代码，不用给密码或验证码。", "info"),
+    notice("Steam 只填好友代码，不用给密码或验证码（指 Steam 密码）；下方「本站登录密码」仅用于登录本站，不是 Steam 密码。", "info"),
     notice(
       "请填本人主账号（大号）当前天梯分，不接受小号 / 借号；昵称请不要填真实姓名、公司或职位。报名截止后公示 24 小时接受群内质疑。",
       "info",

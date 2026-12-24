@@ -316,14 +316,14 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 ### 3.1 玩家侧
 | 方法 路径 | 权限 | 请求要点 | 响应要点 |
 |---|---|---|---|
-| `GET /api/home` | 公开 | — | 赛季阶段、`league_url`（Steam 联赛链接，若有）、期摘要、报名人数、我的角色（player/captain）、待办入口 |
+| `GET /api/home` | 公开 | — | 赛季阶段、`league_url`（Steam 联赛链接，若有）、期摘要、报名人数（`signup_count`）、有效话事人候选数（`willing_captain_count`，报名门槛进度）、`new_feedback_open`（公示顺延仅处理已有反馈）、`settled_periods`（已结算期次数，首页终态文案据此区分有无正式记录）、我的角色（player/captain）、待办入口 |
 | `POST /api/invite` | 公开 | `invite`（沿用） | `{ok}` + cookie |
 | `POST /api/logout` | 报名者 | — | 删除本人 `player_sessions` 行并清 cookie |
 | `POST /api/login` | 公开 | `{nickname, password}` | 签发 `player_session`（报名后换设备/过期时登录）；校验昵称 + **密码**（`hashlib.scrypt` 哈希 + 每人随机盐，`hmac.compare_digest` 比对；**邀请码不作为登录凭证**）；按「昵称」与 IP 双维度计失败并限速（同 IP 15 分钟 10 次失败 → 429）；失败 401；运营台可重置密码 |
 | `POST /api/signup` | 公开（未报名） | `nickname, password, mmr, steam_friend_code, positions[], allies[≤2], rivals[≤2], intro, willing_captain (bool，默认 false), invite_code`；`allies`/`rivals` 为对方 Steam 好友代码列表 | `{ok}` + `player_session` cookie；`password` 6–32 位，入库前 `hashlib.scrypt`（每人随机盐）存 `players.password_hash`（标准库，无新依赖）；邀请码只作报名门槛；昵称重复 / `steam_friend_code` 与其他有效报名者重复 / 关系与自身好友代码冲突等按校验返回 400 或 409 `state_conflict`；记录 `signup_ip_hash`（同一 IP 每小时成功报名 >N 不阻断，但写审计并在运营台标「待复核」供截止前批量清理） |
 | `GET /api/me` | 报名者 | — | 本人全部字段（含 `steam_friend_code`、本人填写的 `allies`/`rivals` Steam 好友代码列表、是否可改）；公开接口永不返回 |
 | `PUT /api/me` | 报名者（截止前） | 同上（可改关系/位置/MMR/steam/介绍/密码；改密码传 `password`；关系为对方 Steam 好友代码列表） | `{ok}`；截止后 409；新 `steam_friend_code` 与其他有效报名者重复 → 409 `state_conflict`（排除本人）；关系 Steam 好友代码不即时回显是否匹配（统一提示「报名截止时匹配」），避免借修改资料探测已报名名单 |
-| `GET /api/season` | 公开 | — | 阶段、`league_url`、时间线、公示截止时间、是否已锁定、我的角色 |
+| `GET /api/season` | 公开 | — | 阶段、`league_url`、时间线、公示截止时间、是否已锁定、最新期次摘要 `period:{id,period_no,status}`（顶部「本期」按状态优先落点：选人中→`/draft`、选人完成/赛后→`/bracket`、其余→`/period`）、我的角色 |
 | `GET /api/scoreboard` | 公开（仅 `score_public` 及之后） | — | `[{player_id, nickname, mmr, sp, positions, intro}]`（**无 steam/微信**）；`signup` 阶段返回 `{published:false, signup_count}`，**不暴露任何人 MMR** |
 | `POST /api/score-disputes` | 报名者（`score_public` 内且 `now < min(报名截止+24h, score_lock_at)`） | multipart：`target_player_id, image (jpg/png ≤2MB), note?` | `{status, extracted:{nickname, mmr, confidence}}`；一致→`auto_rejected`；昵称匹配且分数不符→`pending_confirm`（**不改 MMR**，等运营确认）；低置信/昵称对不上→`pending_manual`；409 非公示期/新建已截止（顺延只处理存量）、400 校验、429 超限 |
 | `GET /api/score-disputes/mine` | 报名者 | — | 我提的异议与结果 |
@@ -338,7 +338,7 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `POST /api/period/board` / `leave` | 报名者（非话事人） | — | 新状态；未发车/已关门 409；**事务内先锁 `periods` 行**再复核 `status='boarding'`、按 `boarding_seq` 取号 |
 | `POST /api/period/depart` / `close` / `reopen` / `clear` / `start-draft` | 在任话事人（含顶班候补） | — | 新状态；`depart` 置本人 `present=1`（正式 + 候补都可点；重算在任 4 席，满 4 席 = 4/4）；4/4（reopen 3/4、clear 2/4）达成即推进；条件不足 409。**事务内先锁 `periods` 行**（PG `FOR UPDATE` / SQLite `BEGIN IMMEDIATE`）再复核状态与在任 4 席；`depart` 在 `boarding`/`closed`（正式后来补来）只重算在任 4 席（挤掉顺位最低的顶班候补），`closed` 下要改快照须先 `reopen`。重复/并发点击幂等（同一人同一状态只记一次） |
 | `POST /api/period/undepart` | 话事人（正式/候补，本人） | — | **取消来**（`present=0`，`drafting` 前）：重算在任 4 席（`idle` 时撤发车票；`boarding` 时后位候补/正式补足；仍不满 4 → 停在 boarding 等补，或 2/4 清车回 `idle`）；**`closed` → 只置 present=0，不改 `period_roster` 快照**（需 3/4 `reopen` 回 `boarding` 重算后、4/4 `close` 出新快照）；`drafting` 及之后 409；本人随后可再 `depart` |
-| `GET /api/draft` | 公开 | — | 未开始选人（无 `draft_state` 行）返回空态 `{status:'idle', pick_no:null, teams:[], pool:[], can_pick:false}`；已开始返回 `server_now_ms, grace_ms, version, status, pick_no, round_no, current_captain_id, turn_started_at_ms, turn_void_at_ms, teams[{seed_no, captain, picks[]}], pool[{player_id, nickname, sp, positions, picked, picked_by, hints[]}], can_pick, my_team_seed`；`hints` 按当前轮到的话事人计算：选此人会触发的选人称号 code 列表（`nuofu`/`mianzi`/`tuojiadaikou`/`baobanhunyin`/`dajiehe`，给选人页卡片提示；池里只剩最后一张且是自己的宿敌时给 `dajiehe` 而非 `nuofu`） |
+| `GET /api/draft` | 公开 | — | 未开始选人（无 `draft_state` 行）返回空态 `{status:'idle', pick_no:null, teams:[], pool:[], can_pick:false}`；已开始返回 `server_now_ms, grace_ms, version, status, pick_no, round_no, current_captain_id, turn_started_at_ms, turn_void_at_ms, teams[{seed_no, captain, picks[]}], pool[{player_id, nickname, sp, mmr, positions, picked, picked_by, hints[]}], can_pick, my_team_seed`；`hints` 按当前轮到的话事人计算：选此人会触发的选人称号 code 列表（`nuofu`/`mianzi`/`tuojiadaikou`/`baobanhunyin`/`dajiehe`，给选人页卡片提示；池里只剩最后一张且是自己的宿敌时给 `dajiehe` 而非 `nuofu`） |
 | `POST /api/draft/pick` | 当前轮次话事人 | `{pick_no, player_id, version}` | 新状态；403 非当前话事人；409 `stale_version`/`voided`/`state_conflict`；400 已选走；到达时 `now_ms <= turn_void_at_ms` 即算按时（§5.2） |
 | `GET /api/bracket` | 公开 | `?period=all\|N`（默认当期；`N` 查往期归档） | 4 队成员与 SP、`league_url`、3 套配对方案期望、选中方案、半决赛/决赛与结果；另带 `periods`（各期摘要）、`is_current`/`archived` 供 `/bracket` 往期归档选择与战报入口 |
 | `GET /api/standings` | 公开 | `?period=all\|N`（可选 `track=captain\|pokemon` 看该 track 子排名） | 行：名次、昵称、总分（= 话事人 track + 宝可梦 track）、`track_captain`/`track_pokemon` 小计、`titles:[{code,name,count,delta}]`、`honors:[]`（当前荣誉标识） |
@@ -402,7 +402,8 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `/honors` | 荣誉与名人堂 | 流动荣誉、赛季名人堂、当期海报/分享图片生成（FR-13） |
 | `/ops` | 运营台 | 口令登录；阶段/投票/结果/结算/替补/审计；结算页可生成当期海报与单局战报图片（FR-13.5） |
 
-- `vercel.json` rewrites 为每个新路由（及 `/period/:path*`、`/draft/:path*` 等前缀）加 `destination: /index.html`；顶部一级导航收敛为四项：**首页 / 本期 / 榜单 / 荣誉**（登录/我的固定右上角）；一级内二级页签：本期（出勤 / 选人 / 对阵）、榜单（公示 / 排行榜）、荣誉（荣誉 / 恩怨）；单局战报只从对阵卡片进入；报名入口在首页当前阶段主 CTA（报名期），投票入口在 `captain_vote` 阶段首页主 CTA。
+- `vercel.json` rewrites 为每个新路由（及 `/period/:path*`、`/draft/:path*` 等前缀）加 `destination: /index.html`；顶部一级导航收敛为四项：**首页 / 本期 / 榜单 / 荣誉**（登录/我的固定右上角），「本期」按最新期次状态优先落点（选人中→选人、选人完成/赛后→对阵与战报、其余→出勤），出勤页与二级页签始终直达、不强制跳转；一级内二级页签：本期（出勤 / 选人 / 对阵）、榜单（公示 / 排行榜）、荣誉（荣誉 / 恩怨）；单局战报只从对阵卡片进入；报名入口在首页当前阶段主 CTA（报名期），投票入口在 `captain_vote` 阶段首页主 CTA。
+- **P7 视觉改版（2026-12-24）**：主色 `#0a111d/#121e2e`，青 `#70e9f3` 用于主行动/当前状态，金 `#ffca6a` 用于荣誉；桌面导航与内容边缘对齐、赛事页内容约 1100px、表单保留 680px 窄栏。赛后首页首屏按需读取 `/api/bracket?period=N`、`/api/honors?period=N`、`/api/standings?period=all`（按期缓存，失败/缺失退回原行动入口），展示决赛胜者/比分/判负标识、当期 MVP 与赛季总榜前 4；报名首页突出 `signup_count/20`、`willing_captain_count/4` 与立即报名。榜单取消独立状态卡与生成时间，同排短筛选「全部期次/总分」，行内展开两项分与全部称号次数（保留已展开行）；荣誉以领头鹅主卡 + 轻量网格呈现，网格卡片点开看完整排名，海报按钮紧随荣誉之后；选人页顶部吸顶状态条（期/手/轮到你/倒计时）+ 手机候选优先两列卡片（保留介绍/提示，长昵称可增高）+ 四队摘要折叠、桌面候选池与四队并排；已冻结期次隐藏到场标签。
 
 ### 4.2 实时刷新与时钟
 - 轮询封装：`poll(fetchState, intervalMs)`；选人页：**当前话事人 1s、其他 2s**；出勤/投票页 2s、其余 5s；`document.hidden` 时暂停，`visibilitychange` 恢复；页面切换/卸载清理定时器；请求串行（上一次返回后再排下一次，避免堆积）。

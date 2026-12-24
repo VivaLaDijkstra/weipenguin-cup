@@ -1,157 +1,371 @@
-// 首页 `/`：赛季阶段、报名人数、快速入口（报名 / 公示 / 投票）、我的身份与待办。
+// 首页 `/`：赛后首屏（决赛结果 / 本期焦点 / 赛季总榜）、报名进度、阶段化主行动。
+// 赛后数据仅在期次已结算后按需读取 `/api/bracket`、`/api/honors`、`/api/standings`，
+// 按期缓存；读取失败或数据缺失时退回原行动入口。
 
 import { el } from "../dom.js";
 import { api } from "../api.js";
-import { card, notice, pageHeading, link, loadingView, loadErrorNode } from "../components.js";
-import {
-  formatDateTimeOr,
-  formatRemaining,
-  seasonStatusLabel,
-  roleLabel,
-  safeHttpUrl,
-} from "../format.js";
-import { periodStatusLabel } from "../period-utils.js";
+import { card, notice, link, loadingView, loadErrorNode } from "../components.js";
+import { formatDateTimeOr } from "../format.js";
+import { formatPoints } from "../standings-utils.js";
+import { buildHomeShowcase, homeNextAction, homeScoreSubText } from "../home-utils.js";
 
-/** 首页阶段化「下一步」主行动：只突出当前最该做的一件事。 */
-export function homeNextAction(payload, my) {
-  const season = payload && payload.season ? payload.season : null;
-  const status = season ? season.status : null;
-  if (!season) {
-    return {
-      eyebrow: "赛季尚未开始",
-      title: "等待运营初始化赛季",
-      text: "运营初始化并开放报名后，这里会直接告诉你下一步。",
-      href: "",
-      label: "",
-    };
-  }
-  const period = payload.period || null;
-  const pno = period && period.period_no ? `第 ${period.period_no} 期` : "本期";
-  if (status === "signup") {
-    if (!my) {
-      return {
-        eyebrow: "现在 · 报名进行中",
-        title: "先完成报名，才能参加投票、发车和选人",
-        text: `已有 ${Number(payload.signup_count || 0)} 人报名；报名截止前可随时修改资料。`,
-        href: "/signup",
-        label: "立即报名",
-      };
-    }
-    return {
-      eyebrow: "现在 · 报名进行中",
-      title: `已报名成功：${my.nickname || "选手"}`,
-      text: "报名截止前可以修改资料；也可以拉群友一起报名凑满开赛门槛。",
-      href: "/me",
-      label: "查看 / 修改我的报名",
-    };
-  }
-  if (status === "score_public") {
-    return {
-      eyebrow: "现在 · 分数公示期（24 小时）",
-      title: "核对公示分数；有异议要趁公示期提",
-      text: "公示截止前可查看名单、提交分数异议或举报；到期后分数自动锁定。",
-      href: "/scoreboard",
-      label: "查看分数公示",
-    };
-  }
-  if (status === "score_locked") {
-    return {
-      eyebrow: "现在 · 分数已锁定",
-      title: "等待运营开启话事人投票",
-      text: "分数和候选名单已锁定；投票开启后就能在这里投票。",
-      href: "/vote",
-      label: "查看投票页",
-    };
-  }
-  if (status === "captain_vote") {
-    return my
-      ? {
-          eyebrow: "现在 · 投票进行中",
-          title: "投出你的一票，选出 4 位话事人",
-          text: "每人最多投 4 位不同候选；截止前可随时改票。",
-          href: "/vote",
-          label: "去投票",
+const SIGNUP_GOAL_PLAYERS = 20;
+const SIGNUP_GOAL_CAPTAINS = 4;
+const SHOWCASE_STORAGE_PREFIX = "wpc:home-showcase:";
+const showcaseMemory = new Map();
+
+function showcaseKeyFor(data) {
+  const season = data && data.season ? data.season : null;
+  const period = data && data.period ? data.period : null;
+  if (!season || !period) return "";
+  if (period.status !== "settled") return "";
+  if (season.status === "ended_early") return "";
+  return [
+    season.id !== undefined ? season.id : "s",
+    period.id !== undefined ? period.id : "p",
+    period.period_no !== undefined ? period.period_no : "",
+    period.settled_at || "",
+  ].join("|");
+}
+
+function cachedShowcase(key) {
+  if (!key) return null;
+  if (showcaseMemory.has(key)) return showcaseMemory.get(key);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const raw = sessionStorage.getItem(`${SHOWCASE_STORAGE_PREFIX}${key}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && parsed.championLabel) {
+          showcaseMemory.set(key, parsed);
+          return parsed;
         }
-      : {
-          eyebrow: "现在 · 投票进行中",
-          title: "话事人投票进行中，登录后参与投票",
-          text: "登录报名账号后可投给最多 4 位候选；游客可查看实时排名。",
-          href: "/vote",
-          label: "去投票",
-        };
-  }
-  const pStatus = period ? period.status : null;
-  if (pStatus === "drafting") {
-    const isCaptain = my && my.role === "captain";
-    return {
-      eyebrow: `现在 · ${pno}选人中`,
-      title: isCaptain ? "轮到你时点卡选人，60 秒别超时" : "选人进行中，围观四队抢人",
-      text: "只有当前轮次话事人能点卡；超时会自动顺位让位。",
-      href: "/draft",
-      label: isCaptain ? "进入选人页" : "围观选人",
-    };
-  }
-  if (pStatus === "closed") {
-    return {
-      eyebrow: `现在 · ${pno}已关车门`,
-      title: "名单已冻结，等待 4/4 话事人开始选人",
-      text: "选人开始前可在本期出勤页查看已冻结的 20 人名单。",
-      href: "/period",
-      label: "查看本期出勤",
-    };
-  }
-  if (pStatus === "idle" || pStatus === "boarding") {
-    if (my && my.role === "captain") {
-      return {
-        eyebrow: `现在 · ${pno}${pStatus === "boarding" ? "已发车" : "未发车"}`,
-        title: "点「来」发车，凑齐 4 位在任话事人",
-        text: "发车后让宝可梦们上车，凑满 16 人关车门再开始选人。",
-        href: "/period",
-        label: "去本期出勤",
-      };
+      }
     }
-    return {
-      eyebrow: `现在 · ${pno}${pStatus === "boarding" ? "已发车" : "未发车"}`,
-      title: my ? "上车上车，排队等发车/关车门" : "查看本期出勤与发车进度",
-      text: "发车后先上车的前 16 位进入本期名单；满 16 人后由话事人关车门。",
-      href: "/period",
-      label: "进入本期出勤",
-    };
+  } catch (_err) {
+    /* ignore storage errors */
   }
-  if (pStatus === "drafted") {
-    return {
-      eyebrow: `现在 · ${pno}选人完成`,
-      title: "查看对阵与赛果；未结算前可看暂定榜",
-      text: "三套配对方案已生成，赛果录入后自动出单局战报。",
-      href: "/bracket",
-      label: "查看分组与对阵",
-    };
+  return null;
+}
+
+function storeShowcase(key, payload) {
+  if (!key || !payload) return;
+  showcaseMemory.set(key, payload);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem(`${SHOWCASE_STORAGE_PREFIX}${key}`, JSON.stringify(payload));
+    }
+  } catch (_err) {
+    /* ignore storage errors */
   }
-  if (pStatus === "settled") {
-    return {
-      eyebrow: `现在 · ${pno}已结算`,
-      title: "查看正式排行榜、荣誉与分享海报",
-      text: "本期称号与积分已入账；下一期由运营开启。",
-      href: "/standings",
-      label: "查看排行榜",
-    };
+}
+
+async function loadShowcaseFor(data) {
+  const key = showcaseKeyFor(data);
+  if (!key) return { key: "", showcase: null };
+  const cached = cachedShowcase(key);
+  if (cached) return { key, showcase: cached };
+  const period = data.period;
+  try {
+    const [bracket, honors, standings] = await Promise.all([
+      api.get(`/api/bracket?period=${encodeURIComponent(period.period_no)}`),
+      api.get(`/api/honors?period=${encodeURIComponent(period.period_no)}`),
+      api.get("/api/standings?period=all"),
+    ]);
+    const showcase = buildHomeShowcase({
+      bracket,
+      honors,
+      standings,
+      periodNo: period.period_no,
+      season: data.season,
+    });
+    if (showcase) storeShowcase(key, showcase);
+    return { key, showcase };
+  } catch (_err) {
+    return { key, showcase: null };
   }
-  if (status === "finished" || status === "ended_early") {
-    return {
-      eyebrow: status === "finished" ? "赛季已结束" : "赛季提前结束",
-      title: "查看最终荣誉、榜单与各期战报",
-      text: "各期正式记录与名人堂状态已保留。",
-      href: "/honors",
-      label: "查看荣誉与名人堂",
-    };
+}
+
+function rankTone(rank) {
+  const n = Number(rank);
+  if (n === 1) return "1";
+  if (n === 2) return "2";
+  if (n === 3) return "3";
+  return "n";
+}
+
+function resultScoreLine(showcase) {
+  if (!showcase.hasScore) {
+    if (showcase.isForfeit) {
+      return el(
+        "p",
+        { class: "home-result-outcome is-forfeit" },
+        el("span", { class: "home-result-badge" }, "判负"),
+        "对手判负，胜方按判负结果夺冠",
+      );
+    }
+    return null;
   }
-  return {
-    eyebrow: "现在",
-    title: "查看当前赛季状态",
-    text: "选择下方入口继续。",
-    href: "/scoreboard",
-    label: "查看分数公示",
-  };
+  const line = el(
+    "div",
+    { class: "home-result-scoreline" },
+    el(
+      "div",
+      { class: "home-result-score", "aria-label": `比分 ${showcase.scoreWinner} 比 ${showcase.scoreLoser}` },
+      el("span", { class: "score-win" }, String(showcase.scoreWinner)),
+      el("span", { class: "score-colon" }, ":"),
+      el("span", { class: "score-lose" }, String(showcase.scoreLoser)),
+    ),
+  );
+  if (showcase.isForfeit) {
+    line.append(
+      el(
+        "span",
+        { class: "home-result-outcome is-forfeit" },
+        el("span", { class: "home-result-badge" }, "判负"),
+        showcase.hasOpponent ? `${showcase.loserLabel} 判负` : "对手判负",
+      ),
+    );
+  } else if (showcase.hasOpponent) {
+    line.append(el("span", { class: "home-result-vs" }, `战胜 ${showcase.loserLabel}`));
+  }
+  return line;
+}
+
+function buildShowcaseView(showcase) {
+  const periodNo = showcase.periodNo;
+  const honorsHref = periodNo !== null && periodNo !== undefined ? `/honors?period=${periodNo}` : "/honors";
+  const hero = el(
+    "section",
+    { class: `home-result-hero${showcase.isForfeit ? " is-forfeit" : ""}` },
+    el(
+      "div",
+      { class: "home-result-top" },
+      el(
+        "div",
+        { class: "home-result-copy" },
+        el(
+          "p",
+          { class: "home-result-kicker" },
+          `第 ${periodNo ?? "—"} 期 / ${showcase.isForfeit ? "决赛判负" : "决赛已结束"}`,
+        ),
+        el("h2", { class: "home-result-title" }, `${showcase.championLabel}夺冠`),
+        resultScoreLine(showcase),
+      ),
+      el("img", {
+        class: "home-result-trophy",
+        src: "/trophy.png",
+        alt: "",
+        loading: "lazy",
+      }),
+    ),
+    el(
+      "div",
+      { class: "home-result-actions" },
+      link("/standings", "看总榜", { class: "btn btn-primary home-result-primary" }),
+      link(
+        showcase.reportHref,
+        showcase.hasScore || showcase.isForfeit ? "看决赛战报" : "查看对阵",
+        { class: "home-result-report" },
+      ),
+    ),
+  );
+
+  const focusSection = el(
+    "section",
+    { class: "home-section home-focus-section" },
+    el(
+      "div",
+      { class: "home-section-head" },
+      el("h3", null, "本期焦点"),
+      link(honorsHref, "全部荣誉 ›", { class: "home-section-more" }),
+    ),
+  );
+  if (showcase.mvp) {
+    const names = showcase.mvp.names.join("、");
+    focusSection.append(
+      el(
+        "a",
+        { class: "home-focus-card", href: honorsHref },
+        el(
+          "div",
+          { class: "home-focus-main" },
+          el(
+            "span",
+            { class: "home-focus-label" },
+            showcase.mvp.tied ? "当期 MVP（并列）" : "当期 MVP",
+          ),
+          el("strong", { class: "home-focus-name" }, names),
+        ),
+        el(
+          "div",
+          { class: "home-focus-value" },
+          el("span", { class: "home-focus-caption" }, "本期积分"),
+          el(
+            "strong",
+            { class: "home-focus-number" },
+            showcase.mvp.value !== null && showcase.mvp.value !== undefined
+              ? formatPoints(showcase.mvp.value)
+              : "—",
+          ),
+        ),
+      ),
+    );
+  } else {
+    focusSection.append(
+      el(
+        "a",
+        { class: "home-focus-card home-focus-empty", href: honorsHref },
+        el(
+          "div",
+          { class: "home-focus-main" },
+          el("span", { class: "home-focus-label" }, "本期荣誉"),
+          el("strong", { class: "home-focus-name" }, "查看本期荣誉与记录"),
+        ),
+        el("span", { class: "home-board-chev", "aria-hidden": "true" }, "›"),
+      ),
+    );
+  }
+
+  const board = showcase.standings;
+  const boardSection = el(
+    "section",
+    { class: "home-section home-board-section" },
+    el(
+      "div",
+      { class: "home-section-head" },
+      el("h3", null, "赛季总榜"),
+      el(
+        "span",
+        { class: "home-section-meta" },
+        board.settledPeriods !== null && board.settledPeriods !== undefined
+          ? `已结算 ${board.settledPeriods} / ${board.periodsTotal ?? "—"} 期`
+          : `共 ${board.totalPlayers} 人`,
+      ),
+    ),
+  );
+  const list = el("div", { class: "home-board-list" });
+  for (const row of board.rows) {
+    list.append(
+      el(
+        "a",
+        { class: "home-board-row", href: "/standings" },
+        el(
+          "span",
+          { class: `home-board-rank rank-${rankTone(row.rank)}`, "aria-label": `第 ${row.rank} 名` },
+          String(row.rank ?? "—"),
+        ),
+        el(
+          "span",
+          { class: "home-board-who" },
+          el("strong", { class: "home-board-name" }, row.nickname || `玩家 #${row.player_id}`),
+          row.highlights.length
+            ? el("span", { class: "home-board-sub" }, row.highlights.join(" · "))
+            : null,
+        ),
+        el("strong", { class: "home-board-score" }, formatPoints(row.total)),
+        el("span", { class: "home-board-chev", "aria-hidden": "true" }, "›"),
+      ),
+    );
+  }
+  boardSection.append(list);
+  return el(
+    "div",
+    { class: "home-showcase" },
+    hero,
+    focusSection,
+    boardSection,
+  );
+}
+
+function signupHero(data, next, my) {
+  const signupCount = Math.max(0, Number(data.signup_count || 0));
+  const willingCount = Math.max(0, Number(data.willing_captain_count || 0));
+  const playersLeft = Math.max(0, SIGNUP_GOAL_PLAYERS - signupCount);
+  const captainsLeft = Math.max(0, SIGNUP_GOAL_CAPTAINS - willingCount);
+  const playersDone = playersLeft === 0;
+  const captainsDone = captainsLeft === 0;
+  const progressPct = Math.min(100, Math.round((signupCount / SIGNUP_GOAL_PLAYERS) * 100));
+  return el(
+    "section",
+    { class: "hero-cta signup-hero" },
+    el("span", { class: "hero-eyebrow" }, next.eyebrow),
+    el("h2", { class: "hero-title" }, my ? next.title : "报名参赛，凑满 20 人开赛"),
+    el(
+      "div",
+      { class: "signup-stats" },
+      el(
+        "div",
+        { class: "signup-stat-main" },
+        el("span", { class: "signup-stat-label" }, "已报名"),
+        el(
+          "div",
+          { class: "signup-stat-line" },
+          el("strong", { class: "signup-stat-number" }, String(signupCount)),
+          el("span", { class: "signup-stat-goal" }, `/ ${SIGNUP_GOAL_PLAYERS} 人`),
+        ),
+      ),
+      el(
+        "div",
+        { class: "signup-stat-side" },
+        el(
+          "p",
+          { class: `signup-threshold${playersDone ? " is-done" : ""}` },
+          playersDone ? "有效报名已达标" : `有效报名还差 ${playersLeft} 人`,
+        ),
+        el(
+          "p",
+          { class: `signup-threshold${captainsDone ? " is-done" : ""}` },
+          captainsDone
+            ? `愿意当话事人 ${willingCount}/${SIGNUP_GOAL_CAPTAINS} 已达标`
+            : `愿意当话事人 ${willingCount}/${SIGNUP_GOAL_CAPTAINS}，还差 ${captainsLeft} 位`,
+        ),
+      ),
+    ),
+    el(
+      "div",
+      { class: "signup-progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(SIGNUP_GOAL_PLAYERS), "aria-valuenow": String(Math.min(signupCount, SIGNUP_GOAL_PLAYERS)) },
+      el("span", { class: "signup-progress-fill", style: `width:${progressPct}%` }),
+    ),
+    el(
+      "p",
+      { class: "hero-text signup-hero-text" },
+      my
+        ? "报名截止前可随时修改资料；也欢迎拉群友一起报名。"
+        : "开赛门槛：有效报名 ≥ 20 人，且愿意当话事人 ≥ 4 位。",
+    ),
+    el(
+      "div",
+      { class: "hero-actions" },
+      link(next.href, next.label, { class: "btn btn-primary hero-cta-btn" }),
+    ),
+  );
+}
+
+function genericHero(next, my) {
+  return el(
+    "section",
+    { class: "hero-cta" },
+    el("span", { class: "hero-eyebrow" }, next.eyebrow),
+    el("h2", { class: "hero-title" }, next.title),
+    el("p", { class: "hero-text" }, next.text),
+    next.href
+      ? el(
+          "div",
+          { class: "hero-actions" },
+          link(next.href, next.label, { class: "btn btn-primary hero-cta-btn" }),
+          ...(Array.isArray(next.secondaryLinks) ? next.secondaryLinks : []).map((item) =>
+            link(item.href, item.label, { class: "home-secondary-link" }),
+          ),
+          next.href === "/standings"
+            ? link("/bracket", "查看本期对阵", { class: "btn btn-ghost btn-small" })
+            : null,
+          my && next.href !== "/me"
+            ? link("/me", "我的报名", { class: "btn btn-ghost btn-small" })
+            : null,
+        )
+      : null,
+  );
 }
 
 export async function renderHome(view, ctx) {
@@ -164,19 +378,17 @@ export async function renderHome(view, ctx) {
     return;
   }
 
+  let currentShowcaseKey = showcaseKeyFor(data);
+  let showcase = null;
+  if (currentShowcaseKey) {
+    const loaded = await loadShowcaseFor(data);
+    showcase = loaded.showcase;
+  }
+
   let scoreSubEl = null;
 
   function scoreSubText(payload) {
-    const season = payload.season || null;
-    const status = season ? season.status : null;
-    if (status === "signup") return "报名截止后开启（公示 24 小时）";
-    if (status === "score_public") {
-      const remaining = formatRemaining(payload.score_lock_remaining_ms);
-      return `公示中 · 截止 ${formatDateTimeOr(season.score_lock_at)}${remaining ? ` · 剩余 ${remaining}` : ""}`;
-    }
-    if (status === "score_locked") return "分数已锁定 · 查看公示名单";
-    if (status === "ended_early") return "赛季提前结束";
-    return "查看公示名单";
+    return homeScoreSubText(payload);
   }
 
   function homeKey(payload) {
@@ -185,16 +397,13 @@ export async function renderHome(view, ctx) {
     return JSON.stringify(rest);
   }
 
-  function paintHome(data) {
-    const season = data.season || null;
+  function paintHome(payload, showcaseData) {
+    const season = payload.season || null;
     const status = season ? season.status : null;
-    const signupOpen = Boolean(data.signup_open);
-    const my = data.my || null;
-    const signupCount = Number(data.signup_count || 0);
-
-    const nodes = [
-      pageHeading("赛事大厅", `${data.tournament_name || "微企鹅杯"} S1 · 4 位话事人 + 16 位宝可梦 · 4 期单败淘汰`),
-    ];
+    const signupOpen = Boolean(payload.signup_open);
+    const my = payload.my || null;
+    const periodsTotal = Number(season && season.periods_total) > 0 ? Number(season.periods_total) : 4;
+    const nodes = [el("h2", { class: "sr-only" }, "赛事大厅")];
 
     if (!season) {
       nodes.push(
@@ -204,305 +413,72 @@ export async function renderHome(view, ctx) {
         ),
       );
       if (ctx.session.player) {
-        nodes.push(card("我的身份", el("p", null, `${ctx.session.player.nickname} · ${roleLabel(ctx.session.player.role, ctx.session.player.willing_captain)}`), el("p", null, link("/me", "进入我的报名"))));
+        nodes.push(
+          card(
+            "我的身份",
+            el(
+              "p",
+              null,
+              `${ctx.session.player.nickname} · ${ctx.session.player.willing_captain ? "愿意当话事人" : "参赛选手"}`,
+            ),
+            el("p", null, link("/me", "进入我的报名")),
+          ),
+        );
       }
       view.replaceChildren(...nodes);
       return;
     }
 
-    // ---- 阶段化主行动（首屏只突出当前最该做的一件事）----
-    const next = homeNextAction(data, my);
-    const heroCard = el(
-      "section",
-      { class: "hero-cta" },
-      el("span", { class: "hero-eyebrow" }, next.eyebrow),
-      el("h2", { class: "hero-title" }, next.title),
-      el("p", { class: "hero-text" }, next.text),
-      next.href
-        ? el(
-            "div",
-            { class: "hero-actions" },
-            link(next.href, next.label, { class: "btn btn-primary hero-cta-btn" }),
-            next.href === "/standings"
-              ? link("/bracket", "查看本期对阵", { class: "btn btn-ghost btn-small" })
-              : null,
-            my
-              ? link("/me", "我的报名", { class: "btn btn-ghost btn-small" })
-              : null,
-          )
-        : null,
-    );
-    nodes.push(heroCard);
-
-    // ---- 状态卡（次要信息与时间线）----
-    const statusCard = card("赛季状态");
-    const statusLine = el(
-      "div",
-      { class: "status-line" },
-      el("span", { class: `badge status-${status || "none"}` }, seasonStatusLabel(status)),
-      el("span", { class: "signup-count" }, `已报名 ${signupCount} 人`),
-    );
-    statusCard.append(statusLine, el("p", { class: "meta" }, `赛季：${season.name || "S1"}`));
-
-    if (status === "ended_early") {
-      statusCard.append(
-        notice(
-          `赛季已提前结束${season.ended_reason ? `：${season.ended_reason}` : ""}（${formatDateTimeOr(season.ended_at)}）`,
-          "warning",
-        ),
-      );
-    }
-    if (status === "finished") {
-      statusCard.append(notice("赛季已正常结束，感谢参与。", "ok"));
-    }
-    if (!signupOpen && status === "signup") {
-      statusCard.append(notice("报名已截止，后续阶段请查看页面状态。", "info"));
-    }
-    statusCard.append(
-      el(
-        "details",
-        { class: "rule-fold" },
-        el("summary", null, "查看赛制与报名门槛"),
-        el(
-          "p",
-          { class: "meta" },
-          "赛制：4 位话事人 + 16 位宝可梦，4 期单败淘汰；SP = (MMR + 50) // 100。开赛门槛：有效报名者 ≥ 20 人，且愿意当话事人 ≥ 4 位；达标后由运营关闭报名并进入 24 小时分数公示。",
-        ),
-      ),
-    );
-
-    const timeline = [];
-    if (season.registration_closed_at) {
-      timeline.push(`报名截止：${formatDateTimeOr(season.registration_closed_at)}`);
-    }
-    if (season.score_lock_at) {
-      timeline.push(`分数公示截止：${formatDateTimeOr(season.score_lock_at)}`);
-    }
-    if (season.ended_at) {
-      timeline.push(`结束时间：${formatDateTimeOr(season.ended_at)}`);
-    }
-    if (timeline.length) {
-      statusCard.append(el("p", { class: "meta" }, timeline.join(" · ")));
+    const next = homeNextAction(payload, my);
+    if (showcaseData) {
+      nodes.push(buildShowcaseView(showcaseData));
     } else if (status === "signup") {
-      statusCard.append(el("p", { class: "meta" }, "报名截止时间由运营关闭报名后确定。"));
-    }
-
-    const leagueUrl = safeHttpUrl(data.league_url || season.league_url);
-    if (leagueUrl) {
-      statusCard.append(
-        el(
-          "p",
-          { class: "meta" },
-          "Steam 联赛页：",
-          el("a", { href: leagueUrl, target: "_blank", rel: "noopener noreferrer" }, "打开链接"),
-        ),
-      );
-    }
-    // ---- 快速入口（收进折叠区，避免与主 CTA 同等权重）----
-    const quickGrid = el("div", { class: "quick-links" });
-
-    // 报名入口（报名截止后不再可点，明确显示「报名已截止」）
-    if (signupOpen && !my) {
-      quickGrid.append(
-        el(
-          "a",
-          { class: "quick-link", href: "/signup" },
-          el("strong", null, "报名参赛"),
-          el("span", null, "报名开放中 · 填写资料与关系"),
-        ),
-      );
-    } else if (signupOpen && my) {
-      quickGrid.append(
-        el(
-          "a",
-          { class: "quick-link", href: "/me" },
-          el("strong", null, "修改报名资料"),
-          el("span", null, "报名开放中 · 截止前可改"),
-        ),
-      );
-    } else {
-      quickGrid.append(
-        el(
-          "div",
-          { class: "quick-link disabled", "aria-disabled": "true" },
-          el("strong", null, "报名已截止"),
-          el("span", null, my ? "资料已锁定，仅公示期运营可更正 MMR" : "当前不在报名期"),
-        ),
-      );
-    }
-
-    // 公示入口（倒计时文案随轮询原位更新，不整页重绘）
-    const scoreSubNode = el("span", null, scoreSubText(data));
-    scoreSubEl = scoreSubNode;
-    quickGrid.append(
-      el(
-        "a",
-        { class: "quick-link", href: "/scoreboard" },
-        el("strong", null, "分数公示与异议"),
-        scoreSubNode,
-      ),
-    );
-
-    // 投票入口
-    let voteSub;
-    if (status === "captain_vote") voteSub = "投票进行中 · 每人最多 4 票";
-    else if (status === "signup" || status === "score_public" || status === "score_locked") voteSub = "尚未开启";
-    else if (status === "ended_early") voteSub = "查看状态";
-    else voteSub = "投票已结束 · 查看结果";
-    quickGrid.append(
-      el(
-        "a",
-        { class: "quick-link", href: "/vote" },
-        el("strong", null, "投票选话事人"),
-        el("span", null, voteSub),
-      ),
-    );
-
-    // 本期出勤入口（未开启也可进入查看空态）
-    const period = data.period || null;
-    let periodSub;
-    if (period) {
-      const pno = period.period_no ? `第 ${period.period_no} 期` : "本期";
-      if (period.status === "idle") {
-        periodSub = `${pno} · 未发车 · 话事人来 ${Number(period.captains_present || 0)} 人`;
-      } else if (period.status === "boarding") {
-        periodSub = `${pno} · 已发车 · 已上车 ${Number(period.boarding_count || 0)} 人`;
-      } else if (period.status === "closed") {
-        periodSub = `${pno} · 已关车门 · 名单 ${Number(period.roster_count || 0)}/20`;
-      } else if (period.status === "drafting") {
-        periodSub = `${pno} · 选人中 · 查看实时状态`;
-      } else if (period.status === "drafted") {
-        periodSub = `${pno} · 选人完成 · 等待录入赛果`;
-      } else if (period.status === "settled") {
-        periodSub = `${pno} · 已结算`;
-      } else {
-        periodSub = `${pno} · ${periodStatusLabel(period.status)}`;
+      nodes.push(signupHero(payload, next, my));
+      if (!signupOpen) {
+        nodes.push(notice("报名已截止，后续阶段请查看页面状态。", "info"));
       }
-    } else if (status === "ongoing" || status === "captains_set") {
-      periodSub = "当前没有进行中的期次 · 等待运营开启下一期";
-    } else if (status === "ended_early" || status === "finished") {
-      periodSub = "赛季已结束 · 查看空态";
     } else {
-      periodSub = "尚未开启 · 可先查看空态";
+      nodes.push(genericHero(next, my));
+      if (status === "ended_early") {
+        nodes.push(
+          notice(
+            `赛季已提前结束${season.ended_reason ? `：${season.ended_reason}` : ""}（${formatDateTimeOr(season.ended_at)}）`,
+            "warning",
+          ),
+        );
+      }
+      if (status === "finished") {
+        nodes.push(notice("赛季已正常结束，感谢参与。", "ok"));
+      }
     }
-    quickGrid.append(
-      el(
-        "a",
-        { class: "quick-link", href: "/period" },
-        el("strong", null, "本期出勤"),
-        el("span", null, periodSub),
-      ),
-    );
 
-    // 选人页入口（未开始也可进入查看空态）
-    let draftSub;
-    if (period && period.status === "drafting") {
-      draftSub = "选人进行中 · 实时倒计时与候选池";
-    } else if (period && (period.status === "drafted" || period.status === "settled")) {
-      draftSub = "选人完成 · 查看四队名单";
-    } else if (period && period.status === "closed") {
-      draftSub = "已关车门 · 等待 4/4 开始选人";
-    } else {
-      draftSub = "选人尚未开始 · 可先查看空态";
-    }
-    quickGrid.append(
-      el(
-        "a",
-        { class: "quick-link", href: "/draft" },
-        el("strong", null, "选人页"),
-        el("span", null, draftSub),
-      ),
-    );
-
-    // 对阵页入口（未生成对阵也可进入查看空态）
-    let bracketSub;
-    if (period && period.status === "settled") {
-      bracketSub = "本期已结算 · 查看分组、三套方案与赛果";
-    } else if (period && period.status === "drafted") {
-      bracketSub = "选人完成 · 查看三套配对方案与半决赛/决赛";
-    } else if (period && period.status === "drafting") {
-      bracketSub = "选人中 · 选人完成后自动生成对阵";
-    } else if (status === "ended_early" || status === "finished") {
-      bracketSub = "赛季已结束 · 查看空态";
-    } else {
-      bracketSub = "选人完成后自动生成对阵 · 可先查看空态";
-    }
-    quickGrid.append(
-      el(
-        "a",
-        { class: "quick-link", href: "/bracket" },
-        el("strong", null, "分组与对阵"),
-        el("span", null, bracketSub),
-      ),
-    );
-
-    // 排行榜入口（未结算也可进入查看空态/暂定榜）
-    let standingsSub;
-    if (status === "ended_early" || status === "finished") {
-      standingsSub = "赛季已结束 · 查看最终排行榜";
-    } else if (period && period.status === "settled") {
-      standingsSub = "正式榜 · 总榜与称号明细";
-    } else if (period && period.status === "drafted") {
-      standingsSub = "暂定榜 · 含本期未结算临时增量";
-    } else {
-      standingsSub = "总榜（话事人 + 宝可梦 track）与称号明细";
-    }
-    quickGrid.append(
-      el(
-        "a",
-        { class: "quick-link", href: "/standings" },
-        el("strong", null, "排行榜"),
-        el("span", null, standingsSub),
-      ),
-    );
-
-    // 荣誉与名人堂入口（流动荣誉 / 各期记录 / 赛季名人堂）
-    let honorsSub;
-    if (status === "ended_early") {
-      honorsSub = "赛季提前结束 · 已确认各期荣誉保留，赛季大奖空缺";
-    } else if (status === "finished") {
-      honorsSub = "查看赛季名人堂与最终荣誉";
-    } else if (period && period.status === "settled") {
-      honorsSub = "流动荣誉与各期记录 · 名人堂待完赛";
-    } else {
-      honorsSub = "流动荣誉、各期记录与赛季名人堂";
-    }
-    quickGrid.append(
-      el(
-        "a",
-        { class: "quick-link", href: "/honors" },
-        el("strong", null, "荣誉与名人堂"),
-        el("span", null, honorsSub),
-      ),
-    );
-
-    // 恩怨板入口（仅成立关系；单向不公开）
-    quickGrid.append(
-      el(
-        "a",
-        { class: "quick-link", href: "/grudges" },
-        el("strong", null, "恩怨板"),
-        el("span", null, "成立恩怨局交手状态与羁绊（单向不公开）"),
-      ),
-    );
-
-    nodes.push(statusCard);
-
-    // 阶段补充入口（顶部导航和主 CTA 已覆盖的核心页面不重复铺开）
+    // 阶段补充入口：只放当前阶段真正需要、且未被主 CTA /顶部导航覆盖的入口。
     const supplementary = [];
-    if (signupOpen && next.href !== "/signup") {
+    if (signupOpen && !my && next.href !== "/signup" && !showcaseData) {
       supplementary.push({
         href: "/signup",
         label: "报名参赛",
-        sub: signupOpen ? "报名开放中 · 填写资料与关系" : "报名已截止",
+        sub: "报名开放中 · 填写资料与关系",
       });
     }
-    if (next.href !== "/scoreboard" && (status === "score_public" || status === "score_locked" || status === "signup")) {
-      const subNode = el("span", null, scoreSubText(data));
-      if (next.href !== "/scoreboard") scoreSubEl = subNode;
+    if (
+      !showcaseData &&
+      next.href !== "/scoreboard" &&
+      (status === "score_public" || status === "score_locked")
+    ) {
+      const subNode = el("span", null, scoreSubText(payload));
+      scoreSubEl = subNode;
       supplementary.push({ href: "/scoreboard", label: "分数公示与异议", subNode });
     }
-    if (next.href !== "/vote" && status === "captain_vote") {
+    const hasVoteSecondary =
+      Array.isArray(next.secondaryLinks) &&
+      next.secondaryLinks.some((item) => item && item.href === "/vote");
+    if (
+      !showcaseData &&
+      next.href !== "/vote" &&
+      !hasVoteSecondary &&
+      status === "captain_vote"
+    ) {
       supplementary.push({
         href: "/vote",
         label: "投票选话事人",
@@ -531,49 +507,40 @@ export async function renderHome(view, ctx) {
       );
     }
 
-    // ---- 我的身份 ----
-    let meCard = card("我的身份");
-    if (my) {
-      meCard.append(
+    const leagueUrl = payload.league_url || season.league_url;
+    if (leagueUrl && /^https?:\/\//i.test(String(leagueUrl))) {
+      nodes.push(
         el(
-          "div",
-          { class: "status-line" },
-          el("strong", null, my.nickname),
-          el("span", { class: "badge" }, roleLabel(my.role, my.willing_captain)),
+          "p",
+          { class: "meta home-league" },
+          "Steam 联赛页：",
+          el(
+            "a",
+            { href: String(leagueUrl), target: "_blank", rel: "noopener noreferrer" },
+            "打开链接",
+          ),
         ),
       );
-      if (my.willing_captain) {
-        meCard.append(
-          el(
-            "p",
-            { class: "meta" },
-            my.can_edit
-              ? "你已勾选「愿意当话事人」，报名截止前可修改。"
-              : "你已勾选「愿意当话事人」；报名已截止。",
-          ),
-        );
-      }
-      meCard.append(
+    }
+
+    nodes.push(
+      el(
+        "details",
+        { class: "rule-fold home-rules" },
+        el("summary", null, "查看赛制与报名门槛"),
         el(
           "p",
           { class: "meta" },
-          my.can_edit ? "报名资料当前可修改（截止前）。" : "报名已截止，报名资料已锁定。",
+          `赛制：4 位话事人 + 16 位宝可梦，${periodsTotal} 期单败淘汰；SP = (MMR + 50) // 100。开赛门槛：有效报名者 ≥ 20 人，且愿意当话事人 ≥ 4 位；达标后由运营关闭报名并进入 24 小时分数公示。`,
         ),
-        el("p", null, link("/me", "进入我的报名")),
-      );
-    } else {
-      // 游客不再重复放登录/报名卡片：顶部账号区 + 主 CTA 已覆盖。
-      meCard = null;
-    }
-    if (meCard) nodes.push(meCard);
-
+      ),
+    );
     nodes.push(el("p", { class: "footnote" }, "不收费、不发奖，图个乐；任何页面不会索要 Steam 密码或验证码。"));
 
     view.replaceChildren(...nodes);
   }
 
-
-  paintHome(data);
+  paintHome(data, showcase);
 
   // 可见时每 5 秒同步大厅状态（停止于后台标签页；切页清理）。
   let stopped = false;
@@ -593,12 +560,23 @@ export async function renderHome(view, ctx) {
     inFlight = true;
     try {
       const fresh = await api.get("/api/home");
+      if (stopped) return;
       const key = homeKey(fresh);
-      if (!stopped && key !== lastKey) {
+      if (key !== lastKey) {
         lastKey = key;
-        paintHome(fresh);
+        const nextKey = showcaseKeyFor(fresh);
+        if (nextKey !== currentShowcaseKey) {
+          currentShowcaseKey = nextKey;
+          if (nextKey) {
+            const loaded = await loadShowcaseFor(fresh);
+            if (stopped) return;
+            showcase = loaded.showcase;
+          } else {
+            showcase = null;
+          }
+        }
+        paintHome(fresh, showcase);
       } else if (
-        !stopped &&
         scoreSubEl &&
         typeof document !== "undefined" &&
         typeof document.contains === "function" &&

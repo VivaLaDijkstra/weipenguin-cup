@@ -59,3 +59,18 @@ test("navigationTarget 保留 query 并去掉 hash/尾斜杠", () => {
   assert.equal(navigationTarget("/vote/"), "/vote");
   assert.equal(navigationTarget(""), "/");
 });
+
+test("顶部「本期」落点随当前期次状态优先到选人/对阵，其余回出勤", () => {
+  // 动态导入避免与 shell 测试重复初始化。
+  return import("./main.js").then(({ periodNavHref }) => {
+    assert.equal(periodNavHref(null), "/period");
+    assert.equal(periodNavHref({ status: "signup", period: null }), "/period");
+    assert.equal(periodNavHref({ status: "ongoing", period: { status: "boarding" } }), "/period");
+    assert.equal(periodNavHref({ status: "ongoing", period: { status: "drafting" } }), "/draft");
+    assert.equal(periodNavHref({ status: "ongoing", period: { status: "drafted" } }), "/bracket");
+    assert.equal(periodNavHref({ status: "ongoing", period: { status: "settled" } }), "/bracket");
+    assert.equal(periodNavHref({ status: "finished", period: { status: "settled" } }), "/bracket");
+    assert.equal(periodNavHref({ status: "ended_early", period: null }), "/bracket");
+    assert.equal(periodNavHref({ status: "ended_early", period: { status: "drafting" } }), "/bracket");
+  });
+});

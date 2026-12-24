@@ -406,6 +406,7 @@ export async function renderPeriod(view, ctx) {
     const period = data && data.period;
     if (!period) return;
     const me = myId();
+    const presenceFrozen = FROZEN_STATUSES.has(period.status);
     const wrap = card("话事人与候补");
 
     // 在任 4 席
@@ -453,7 +454,7 @@ export async function renderPeriod(view, ctx) {
           el("span", { class: "rank-badge" }, `原 ${f.base_seed_no} 号`),
           el("span", { class: "player-name" }, playerName(f)),
           ...honorBadges(f.player_id),
-          presenceBadge(Boolean(f.present)),
+          presenceFrozen ? null : presenceBadge(Boolean(f.present)),
           seatedBadge(Boolean(f.seated), f.source),
           isMe(f, me) ? el("span", { class: "badge badge-mine" }, "我") : null,
         );
@@ -482,7 +483,7 @@ export async function renderPeriod(view, ctx) {
           el("span", { class: "rank-badge" }, `第 ${sub.rank} 名`),
           el("span", { class: "player-name" }, playerName(sub)),
           ...honorBadges(sub.player_id),
-          presenceBadge(Boolean(sub.present)),
+          presenceFrozen ? null : presenceBadge(Boolean(sub.present)),
           seatedBadge(Boolean(sub.seated), "acting"),
           isMe(sub, me) ? el("span", { class: "badge badge-mine" }, "我") : null,
         );
@@ -502,6 +503,14 @@ export async function renderPeriod(view, ctx) {
       }
       wrap.append(list);
     }
+
+    wrap.append(
+      el(
+        "p",
+        { class: "actions-row" },
+        link("/vote", "查看话事人投票结果 →", { class: "btn btn-ghost btn-small" }),
+      ),
+    );
 
     captainsHost.append(wrap);
   }

@@ -1675,6 +1675,7 @@ def test_get_draft_does_not_leak_private_fields(
     assert set(team["captain"]) >= {"player_id", "nickname", "sp", "positions"}
     assert "steam_friend_code" not in team["captain"]
     assert "hints" in body["pool"][0]
+    assert all(isinstance(item.get("mmr"), int) for item in body["pool"])
 
 
 # ---------------------------------------------------------------------------

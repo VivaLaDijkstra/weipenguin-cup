@@ -1802,3 +1802,47 @@ def test_home_applies_lazy_lock_and_exposes_lock_remaining(
     # A second read is a no-op (single lazy lock audit row).
     assert app_client.get("/api/home").status_code == 200
     assert len(_audit_rows("season.lock_score")) == 1
+
+
+def test_home_exposes_feedback_window_and_settled_period_count(
+    app_client, fixed_clock
+):
+    db.init_db()
+    now_ms = fixed_clock.now_ms
+    sid = _create_season(
+        status="score_public",
+        registration_closed_at=_iso(now_ms - 60 * 60 * 1000),
+        score_lock_at=_iso(now_ms + 4 * 60 * 60 * 1000),
+    )
+    body = app_client.get("/api/home").json()
+    assert body["new_feedback_open"] is True
+    assert body["settled_periods"] == 0
+
+    # Once close+24h passes while score_lock_at stays extended in the future,
+    # new feedback closes but the public period remains open for existing records.
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "UPDATE seasons SET registration_closed_at = :closed, "
+                "       score_lock_at = :lock WHERE id = :sid"
+            ),
+            {
+                "closed": _iso(now_ms - 30 * 60 * 60 * 1000),
+                "lock": _iso(now_ms + 30 * 60 * 60 * 1000),
+                "sid": sid,
+            },
+        )
+        conn.execute(
+            text(
+                "INSERT INTO periods (season_id, period_no, status) "
+                "VALUES (:sid, 1, 'settled'), (:sid, 2, 'drafting')"
+            ),
+            {"sid": sid},
+        )
+    body = app_client.get("/api/home").json()
+    assert body["season"]["status"] == "score_public"
+    assert body["new_feedback_open"] is False
+    assert body["settled_periods"] == 1
+    season_state = app_client.get("/api/season").json()
+    assert season_state["period"]["period_no"] == 2
+    assert season_state["period"]["status"] == "drafting"

@@ -7,7 +7,7 @@
 // 本页只读，不提供任何写操作。
 
 import { el } from "../dom.js";
-import { honorsHubStatuses, hubPageHeader, hubNav, updateHubNav } from "../hub-nav.js";
+import { honorsHubStatuses, hubNav, updateHubNav } from "../hub-nav.js";
 import { api, ApiError, errorMessage } from "../api.js";
 import {
   button,
@@ -16,10 +16,9 @@ import {
   loadErrorNode,
   loadingView,
   notice,
-  pageHeading,
 } from "../components.js";
-import { formatDateTimeOr, seasonStatusLabel } from "../format.js";
-import { normalizePlayerId } from "../standings-utils.js";
+import { formatDateTimeOr } from "../format.js";
+import { formatPoints, normalizePlayerId } from "../standings-utils.js";
 import {
   buildPosterViewModel,
   createShareModal,
@@ -37,10 +36,8 @@ import {
   honorsApiPath,
   honorsEmptyInfo,
   honorsFingerprint,
-  honorsMetaLines,
   honorsNoticeInfo,
   honorsPageUrl,
-  honorsPeriodLabel,
   honorsPeriodOptions,
   honorValueText,
   isHonorsTerminal,
@@ -74,6 +71,20 @@ function playerNode(player, myId) {
     wrap.append(el("span", { class: "badge badge-mine" }, "我"));
   }
   return wrap;
+}
+
+function cleanHonorText(text) {
+  return String(text || "").replace(/\s*track\b/gi, "").trim();
+}
+
+function displayHonorValue(code, valueLabel, value) {
+  let text = cleanHonorText(valueLabel || honorValueText(code, value));
+  if (code === "period_mvp") text = text.replace(/^本期积分/, "本期");
+  return text;
+}
+
+function honorPlayerName(player) {
+  return displayName(player);
 }
 
 export async function renderHonors(view, ctx) {
@@ -126,43 +137,43 @@ export async function renderHonors(view, ctx) {
   let posterTarget = { available: false, period: null, label: "", reason: "加载中…" };
 
   const hub = hubNav("honors", "honors", honorsHubStatuses(initial, grudgesSummary));
-  const heading = hubPageHeader({
-    title: "荣誉与名人堂",
-    subtitle: "流动荣誉 · 各期记录 · 赛季名人堂",
-    rule: "流动荣誉每期正式结算后更新并保留各期记录，第一期开始时为空；积分相同共享名次、后续跳位（如 1、1、3）；空榜空缺，允许负分登顶；次数类纪录至少发生一次才颁发。正常完赛后生成赛季名人堂；提前结束时保留已确认各期记录，赛季大奖空缺。",
-    nav: hub,
-  });
-
+  const periodTitle = el("h2", { class: "hon-head-title" }, "荣誉");
   const periodSelect = el("select", { "aria-label": "期次筛选" });
+  const headerRow = el(
+    "div",
+    { class: "hon-head" },
+    periodTitle,
+    el(
+      "label",
+      { class: "hon-period-switch" },
+      el("span", null, "切换期次"),
+      periodSelect,
+    ),
+  );
   const posterBtn = button("生成当期海报", {
-    class: "btn-primary",
+    class: "btn btn-primary btn-block honors-poster-btn",
     disabled: true,
     onclick: () => generatePoster(),
   });
-  const posterHint = el("p", { class: "meta share-post-hint" }, "加载中…");
+  const posterHint = el("p", { class: "meta share-post-hint", hidden: true }, "");
   const posterMsg = el("div");
-  const controlsCard = card(
-    null,
-    el(
-      "div",
-      { class: "filter-bar" },
-      el(
-        "label",
-        { class: "filter-group" },
-        el("span", { class: "field-label" }, "期次"),
-        periodSelect,
-      ),
-    ),
-    el("div", { class: "share-actions" }, posterBtn, posterHint),
-    posterMsg,
-  );
+  const posterHost = el("div", { class: "honors-poster" }, posterBtn, posterHint, posterMsg);
 
   const feedbackHost = el("div");
-  const summaryHost = el("div");
   const honorsHost = el("div");
   const historyHost = el("div");
   const hallHost = el("div");
   const linksHost = el("div");
+  const rulesHost = el(
+    "details",
+    { class: "rule-fold hon-rules" },
+    el("summary", null, "规则说明"),
+    el(
+      "p",
+      { class: "meta" },
+      "流动荣誉每期正式结算后更新并保留各期记录，第一期开始时为空；积分相同共享名次、后续跳位（如 1、1、3）；空榜空缺，允许负分登顶；次数类纪录至少发生一次才颁发。正常完赛后生成赛季名人堂；提前结束时保留已确认各期记录，赛季大奖空缺。",
+    ),
+  );
   const footnote = el("p", { class: "footnote" });
   const pollHost = el("div", { class: "poll-status", "aria-live": "polite" });
 
@@ -170,19 +181,20 @@ export async function renderHonors(view, ctx) {
     el(
       "p",
       { class: "actions-row" },
-      link("/standings", "查看排行榜 →", { class: "btn btn-ghost" }),
-      link("/bracket", "查看分组与对阵 →", { class: "btn btn-ghost" }),
+      link("/standings", "查看排行榜 →", { class: "btn btn-ghost btn-small" }),
+      link("/bracket", "查看分组与对阵 →", { class: "btn btn-ghost btn-small" }),
     ),
   );
 
   view.replaceChildren(
-    heading,
-    controlsCard,
+    hub,
+    headerRow,
     feedbackHost,
-    summaryHost,
     honorsHost,
+    posterHost,
     historyHost,
     hallHost,
+    rulesHost,
     linksHost,
     footnote,
     pollHost,
@@ -193,14 +205,26 @@ export async function renderHonors(view, ctx) {
     const options = honorsPeriodOptions(data, period);
     const values = options.map((option) => option.value);
     const existing = Array.from(periodSelect.options).map((option) => option.value);
-    if (existing.join("|") !== values.join("|")) {
+    const labels = options.map((option) =>
+      option.value === "all" ? "最新已结算期次" : option.label,
+    );
+    const existingLabels = Array.from(periodSelect.options).map((option) => option.label);
+    if (
+      existing.join("|") !== values.join("|") ||
+      existingLabels.join("|") !== labels.join("|")
+    ) {
       periodSelect.replaceChildren(
-        ...options.map((option) => el("option", { value: option.value }, option.label)),
+        ...options.map((option, index) => el("option", { value: option.value }, labels[index])),
       );
     }
     const current = String(period);
     periodSelect.value = values.includes(current) ? current : "all";
     periodSelect.disabled = loading || !season;
+    const normalized = normalizePeriod(period);
+    let pno = null;
+    if (typeof normalized === "number") pno = normalized;
+    else if (data && data.latest_settled_period) pno = data.latest_settled_period.period_no;
+    periodTitle.textContent = pno ? `第 ${pno} 期荣誉` : "荣誉";
     updatePosterButton();
   }
 
@@ -219,11 +243,17 @@ export async function renderHonors(view, ctx) {
       posterTarget = posterTargetForHonors(data, period);
     }
     posterBtn.disabled = !posterTarget.available || posterBusy || loading;
-    posterBtn.textContent = posterBusy ? "生成中…" : "生成当期海报";
+    posterBtn.textContent = posterBusy
+      ? "生成中…"
+      : posterTarget.available && posterTarget.period !== null && posterTarget.period !== undefined
+        ? `生成第 ${posterTarget.period} 期海报`
+        : "生成当期海报";
     if (posterTarget.available) {
-      posterHint.textContent = `将生成${posterTarget.label}正式海报并弹出预览；长按图片即可保存。`;
+      posterHint.textContent = "";
+      posterHint.hidden = true;
     } else {
       posterHint.textContent = posterTarget.reason || "暂无可生成海报的已结算期次。";
+      posterHint.hidden = false;
     }
   }
 
@@ -317,36 +347,6 @@ export async function renderHonors(view, ctx) {
     pollHost.textContent = pollError
       ? `状态刷新中…（网络异常，将自动重试：${pollError}）`
       : "";
-  }
-
-  // ---------- 赛季与统计摘要 ----------
-  function renderSummary() {
-    summaryHost.replaceChildren();
-    if (!data || !data.season) return;
-    const season = data.season;
-    const wrap = card("荣誉状态");
-    wrap.classList.add("season-accent-card");
-    const line = el("div", { class: "status-line" });
-    line.append(
-      el(
-        "span",
-        { class: `badge status-${season.status || "none"}` },
-        seasonStatusLabel(season.status),
-      ),
-      el("span", { class: "badge badge-strong" }, `已结算 ${Number(data.settled_periods || 0)} 期`),
-      el(
-        "span",
-        { class: "badge" },
-        `期次：${honorsPeriodLabel(
-          data.period_filter !== undefined ? data.period_filter : data.scope,
-        )}`,
-      ),
-    );
-    wrap.append(line);
-    for (const metaLine of honorsMetaLines(data)) {
-      wrap.append(el("p", { class: "meta" }, metaLine));
-    }
-    summaryHost.append(wrap);
   }
 
   // ---------- 单个荣誉卡片 ----------
@@ -451,7 +451,140 @@ export async function renderHonors(view, ctx) {
     return node;
   }
 
-  // ---------- 流动荣誉 ----------
+  // ---------- 流动荣誉（领头鹅主卡 + 轻量网格） ----------
+  function renderHeroHonor(entry) {
+    const node = el("article", {
+      class: `honor-hero${entry.vacant ? " is-vacant" : ""}${entry.tied ? " is-tied" : ""}`,
+      "data-honor-code": entry.code,
+      title: entry.description || "",
+    });
+    const copy = el("div", { class: "honor-hero-copy" });
+    const labelLine = el("div", { class: "honor-hero-label-line" });
+    labelLine.append(el("span", { class: "honor-hero-label" }, entry.name || "领头鹅"));
+    if (entry.tied) labelLine.append(el("span", { class: "honor-tied-badge" }, "并列"));
+    copy.append(labelLine);
+    if (entry.vacant) {
+      copy.append(el("p", { class: "honor-hero-name honor-vacant" }, "暂无"));
+      if (entry.note) copy.append(el("p", { class: "meta" }, entry.note));
+    } else {
+      const players = entry.isPair
+        ? entry.pairs.flatMap((pair) =>
+            (pair.players || []).map((player) => honorPlayerName(player)),
+          )
+        : entry.players.map((player) => honorPlayerName(player));
+      copy.append(
+        el("p", { class: "honor-hero-name" }, players.join("、") || "暂无"),
+      );
+      const first = entry.isPair
+        ? (entry.pairs[0]?.players && entry.pairs[0].players[0]) || null
+        : entry.players[0] || null;
+      const rawValue = first && first.value !== null && first.value !== undefined ? first.value : null;
+      const caption = entry.code === "leader_goose" ? "赛季总分" : "得分";
+      const valueLine = el("p", { class: "honor-hero-value" });
+      valueLine.append(el("span", { class: "honor-hero-caption" }, caption));
+      if (rawValue !== null) {
+        valueLine.append(
+          el("strong", { class: "honor-hero-number" }, formatPoints(rawValue)),
+          el("span", { class: "honor-hero-unit" }, entry.valueUnit || "分"),
+        );
+      } else {
+        valueLine.append(
+          el("strong", { class: "honor-hero-number" }, "—"),
+        );
+      }
+      copy.append(valueLine);
+    }
+    node.append(
+      copy,
+      el("img", { class: "honor-hero-trophy", src: "/trophy.png", alt: "", loading: "lazy" }),
+    );
+    return node;
+  }
+
+  function renderMiniHonor(entry) {
+    const wide = entry.code === "defending_champion" || entry.code === "best_bond";
+    const rankingLines = honorRankingLines(entry);
+    const winnerCount = entry.isPair ? entry.pairs.length : entry.players.length;
+    const hasRanking = rankingLines.length > 1 && entry.ranking.length > winnerCount;
+    const node = el(hasRanking ? "details" : "article", {
+      class: `honor-mini${wide ? " is-wide" : ""}${entry.vacant ? " is-vacant" : ""}${entry.tied ? " is-tied" : ""}`,
+      "data-honor-code": entry.code,
+      title: entry.description || "",
+    });
+    const body = el(hasRanking ? "summary" : "div", { class: "honor-mini-body" });
+    const head = el("div", { class: "honor-mini-head" });
+    head.append(el("span", { class: "honor-mini-name" }, entry.name));
+    if (entry.tied) head.append(el("span", { class: "honor-tied-badge" }, "并列"));
+    if (hasRanking) head.append(el("span", { class: "honor-mini-chev", "aria-hidden": "true" }, "›"));
+    body.append(head);
+
+    if (entry.vacant) {
+      body.append(el("p", { class: "honor-mini-winner honor-vacant" }, "暂无"));
+      if (entry.note) body.append(el("p", { class: "meta honor-mini-note" }, entry.note));
+      node.append(body);
+      return node;
+    }
+
+    if (entry.isPair) {
+      const winnersList = el("div", { class: "honor-mini-winners" });
+      const groups = entry.pairs.length
+        ? entry.pairs
+        : [{ players: entry.players, value: entry.players[0]?.value, value_label: entry.players[0]?.value_label }];
+      for (const group of groups) {
+        const members = Array.isArray(group.players) ? group.players : [];
+        const names = members.map((member) => honorPlayerName(member)).join(" 与 ");
+        const valueText = displayHonorValue(entry.code, group.value_label, group.value);
+        const line = el("div", { class: "honor-mini-winner-line" });
+        line.append(el("strong", { class: "honor-mini-winner" }, names || "暂无"));
+        if (valueText) line.append(el("span", { class: "honor-mini-value" }, valueText));
+        winnersList.append(line);
+      }
+      body.append(winnersList);
+    } else {
+      const players = entry.players || [];
+      if (!players.length) {
+        body.append(el("p", { class: "honor-mini-winner honor-vacant" }, "暂无"));
+      } else if (players.length > 2) {
+        const winnersList = el("div", { class: "honor-mini-winners" });
+        const names = players.map((player) => honorPlayerName(player));
+        const line = el("div", { class: "honor-mini-winner-line" });
+        line.append(
+          el(
+            "strong",
+            { class: "honor-mini-winner", title: names.join("、") },
+            `${names.slice(0, 2).join("、")} 等 ${players.length} 人`,
+          ),
+        );
+        winnersList.append(line);
+        body.append(winnersList);
+      } else {
+        const winnersList = el("div", { class: "honor-mini-winners" });
+        for (const player of players) {
+          const line = el("div", { class: "honor-mini-winner-line" });
+          const nameNode = el("strong", { class: "honor-mini-winner" }, honorPlayerName(player));
+          if (isMyPlayer(player, myId)) {
+            nameNode.append(el("span", { class: "badge badge-mine honor-mini-mine" }, "我"));
+          }
+          line.append(nameNode);
+          const valueText = displayHonorValue(entry.code, player.value_label, player.value);
+          if (valueText) line.append(el("span", { class: "honor-mini-value" }, valueText));
+          winnersList.append(line);
+        }
+        body.append(winnersList);
+      }
+    }
+
+    const noteLine = honorRankNote(entry);
+    if (noteLine && entry.tied) body.append(el("p", { class: "honor-mini-note is-tied" }, noteLine));
+    node.append(body);
+    if (hasRanking) {
+      const list = el("ul", { class: "honor-ranking-list honor-mini-rank-list" });
+      for (const line of rankingLines) list.append(el("li", null, line));
+      node.append(list);
+    }
+    return node;
+  }
+
   function renderFlowingHonors() {
     honorsHost.replaceChildren();
     const emptyInfo = honorsEmptyInfo(data);
@@ -475,8 +608,21 @@ export async function renderHonors(view, ctx) {
         : typeof data.period_filter === "number"
           ? data.period_filter
           : null;
-    const ordered = HONOR_DEFS.map((def) =>
-      byCode.get(def.code) || {
+    const orderCodes = [
+      "leader_goose",
+      "period_mvp",
+      "captain_king",
+      "strongest_pokemon",
+      "avenger",
+      "defending_champion",
+    ];
+    for (const def of HONOR_DEFS) {
+      if (!orderCodes.includes(def.code)) orderCodes.push(def.code);
+    }
+    const defsByCode = new Map(HONOR_DEFS.map((def) => [def.code, def]));
+    const entries = orderCodes.map((code) => {
+      const def = defsByCode.get(code) || { code, name: code, description: "", scope: "" };
+      const raw = byCode.get(code) || {
         code: def.code,
         name: def.name,
         description: def.description,
@@ -486,23 +632,15 @@ export async function renderHonors(view, ctx) {
         ranking: [],
         period_no: fallbackPeriodNo,
         note: "暂无记录",
-      },
-    );
-    const wrap = card("流动荣誉");
-    wrap.append(
-      el(
-        "p",
-        { class: "meta" },
-        "每期正式结算后更新并保留各期记录；积分相同共享名次、后续跳位（如 1、1、3）；空榜空缺，允许负分登顶；次数类纪录至少发生一次才颁发。",
-      ),
-    );
-    const grid = el("div", { class: "honors-grid" });
-    for (const entry of ordered) {
-      const node = renderHonorCard(entry);
-      if (node) grid.append(node);
-    }
-    wrap.append(grid);
-    honorsHost.append(wrap);
+      };
+      return normalizeHonorEntry(raw);
+    }).filter(Boolean);
+    const heroEntry = entries.find((entry) => entry.code === "leader_goose") || entries[0];
+    const rest = entries.filter((entry) => entry !== heroEntry);
+    if (heroEntry) honorsHost.append(renderHeroHonor(heroEntry));
+    const grid = el("div", { class: "honors-mini-grid" });
+    for (const entry of rest) grid.append(renderMiniHonor(entry));
+    if (grid.childNodes.length) honorsHost.append(grid);
   }
 
   // ---------- 各期荣誉记录 ----------
@@ -636,7 +774,6 @@ export async function renderHonors(view, ctx) {
       feedbackHost.append(notice(pendingNotice, "info"));
       pendingNotice = "";
     }
-    renderSummary();
     if (filterMissing !== null) {
       honorsHost.replaceChildren();
       historyHost.replaceChildren();

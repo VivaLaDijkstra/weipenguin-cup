@@ -205,19 +205,19 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   }
 
   const pw = passwordControl({
-    placeholder: mode === "signup" ? `${PASSWORD_MIN_LEN}–${PASSWORD_MAX_LEN} 位登录密码` : "留空则不修改密码",
-    label: mode === "signup" ? "登录密码" : "修改密码",
+    placeholder: mode === "signup" ? `${PASSWORD_MIN_LEN}–${PASSWORD_MAX_LEN} 位本站登录密码` : "留空则不修改密码",
+    label: mode === "signup" ? "本站登录密码" : "修改密码",
   });
   const pwField = el(
     "div",
     { class: "field" },
-    el("span", { class: "field-label" }, mode === "signup" ? "登录密码" : "修改密码（可选）"),
+    el("span", { class: "field-label" }, mode === "signup" ? "本站登录密码" : "修改密码（可选）"),
     pw.node,
     el(
       "span",
       { class: "field-hint" },
       mode === "signup"
-        ? `${PASSWORD_MIN_LEN}–${PASSWORD_MAX_LEN} 位；用于换设备或会话过期时登录。请自行记住，忘记可找运营重置。`
+        ? `${PASSWORD_MIN_LEN}–${PASSWORD_MAX_LEN} 位；这是本站登录密码（不是 Steam 密码），用于换设备或会话过期时登录本站。请自行记住，忘记可找运营重置。`
         : "留空不修改；修改后请使用新密码登录（当前会话保持）。",
     ),
     el("div", { class: "field-error", hidden: true }),
@@ -257,7 +257,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
     value: v.steam_friend_code || "",
   });
   const steamField = field("Steam 好友代码（必填）", steamInput, {
-    hint: "5–20 位纯数字；仅本人与运营可见，任何公开页面都不会展示。只填好友代码，不用给密码或验证码。",
+    hint: "5–20 位纯数字；仅本人与运营可见，任何公开页面都不会展示。这里只填 Steam 好友代码，不要填写 Steam 密码或验证码。",
   });
   errorMap.steam_friend_code = steamField;
   container.append(steamField);

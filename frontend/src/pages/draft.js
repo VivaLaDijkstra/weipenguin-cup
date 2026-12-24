@@ -3,7 +3,7 @@
 // 后台暂停、切页清理；倒计时文本本地每秒更新，不整页重绘。
 
 import { el } from "../dom.js";
-import { hubPageHeader, hubNav, periodHubStatuses, updateHubNav } from "../hub-nav.js";
+import { hubNav, periodHubStatuses, updateHubNav } from "../hub-nav.js";
 import { api, errorMessage } from "../api.js";
 import {
   card,
@@ -12,7 +12,6 @@ import {
   loadingView,
   messageArea,
   notice,
-  pageHeading,
   showToast,
 } from "../components.js";
 import { formatPositions } from "../format.js";
@@ -22,7 +21,6 @@ import {
   captainNickname,
   countdownState,
   currentCaptainName,
-  currentTeam,
   draftFingerprint,
   draftPollIntervalMs,
   draftStatusLabel,
@@ -45,24 +43,26 @@ const TICK_MS = 500;
 const HONORS_POLL_MS = 15000;
 const HONOR_NOTE_TEXT = "荣誉标识来自最近一次正式结算；结算后自动更新。";
 
-function countdownClass(phase) {
-  if (phase === "normal") return "draft-countdown countdown-normal";
-  if (phase === "grace" || phase === "deadline") return "draft-countdown countdown-grace";
-  if (phase === "expired") return "draft-countdown countdown-expired";
-  return "draft-countdown";
+function countdownPhaseClass(phase) {
+  if (phase === "normal") return "countdown-normal";
+  if (phase === "grace" || phase === "deadline") return "countdown-grace";
+  if (phase === "expired") return "countdown-expired";
+  return "";
 }
 
-function countdownHintText(cd, grace) {
-  if (cd.phase === "grace") {
-    return `处于宽限段（${grace} ms）：仍可点选，服务端按收到请求时刻判定是否按时。`;
-  }
-  if (cd.phase === "deadline") {
-    return "已到截止时刻：到达时刻 <= 截止时刻仍算按时，仍可点选；确认是否超时以服务端收到请求时刻为准。";
-  }
-  if (cd.phase === "expired") {
-    return "本手已超时，正在等待服务端让位并刷新最新轮次…";
-  }
-  return `60 秒内点卡即定；宽限 ${grace} ms 内仍可点选（到达截止时刻后超时让位）。`;
+function countdownClass(phase) {
+  const phaseClass = countdownPhaseClass(phase);
+  return phaseClass ? `draft-countdown ${phaseClass}` : "draft-countdown";
+}
+
+function stickyTimeText(cd) {
+  if (!cd || cd.phase === "none") return "--:--";
+  if (cd.phase === "expired") return "超时";
+  if (cd.phase === "deadline") return "00:00";
+  const sec = Math.max(0, Number(cd.seconds) || 0);
+  const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+  const ss = String(sec % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
 }
 
 export async function renderDraft(view, ctx) {
@@ -106,18 +106,136 @@ export async function renderDraft(view, ctx) {
           ? Math.max(0, Number(initial.pick_no || 1) - 1)
           : null,
   }));
-  const heading = hubPageHeader({
-    title: "选人页",
-    subtitle: "蛇形选人 16 手 · 每手 60 秒 · 当前话事人点卡",
-    rule: "4 位话事人按 1–2–3–4 / 4–3–2–1 蛇形顺序共 16 手，每手 60 秒；当前轮次话事人点候选卡即定、不可反悔。所有人可只读围观。",
-    nav: hub,
-  });
+  const graceMsInit = Number(initial && initial.grace_ms) || 0;
+  const graceRule =
+    graceMsInit > 0
+      ? `宽限 ${graceMsInit} ms 内仍可点选（服务端按收到请求时刻判定是否按时）；`
+      : "";
+  const heading = el(
+    "div",
+    { class: "draft-head" },
+    el("h2", { class: "sr-only" }, "选人页"),
+    hub,
+  );
   const msg = messageArea();
+  const stickyHost = el("div", { class: "draft-sticky-host" });
   const statusHost = el("div");
-  const teamsHost = el("div");
-  const poolHost = el("div");
+  const layoutHost = el("div", { class: "draft-layout" });
+  const teamsHost = el("div", { class: "draft-teams-host" });
+  const poolHost = el("div", { class: "draft-pool-host" });
+  const rulesHost = el(
+    "details",
+    { class: "rule-fold draft-rules" },
+    el("summary", null, "规则说明"),
+    el(
+      "p",
+      { class: "meta" },
+      `4 位话事人按 1–2–3–4 / 4–3–2–1 蛇形顺序共 16 手，每手 60 秒；当前轮次话事人点候选卡即定、不可反悔；${graceRule}页面自动刷新：当前轮次话事人每 1 秒、其他人每 2 秒；轮次、倒计时与超时以服务端为准。所有人可只读围观。`,
+    ),
+  );
   const pollHost = el("div", { class: "poll-status", "aria-live": "polite" });
-  view.replaceChildren(heading, msg.node, statusHost, teamsHost, poolHost, pollHost);
+  layoutHost.append(teamsHost, poolHost);
+  view.replaceChildren(heading, msg.node, statusHost, stickyHost, layoutHost, rulesHost, pollHost);
+
+  // 桌面端候选池与四队并排；手机端四队摘要默认折叠，候选池优先。
+  const desktopMq =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(min-width: 900px)")
+      : null;
+  let teamsOpen = Boolean(desktopMq && desktopMq.matches);
+  let teamsDetails = null;
+  function onDesktopMqChange(ev) {
+    teamsOpen = Boolean(ev.matches);
+    if (teamsDetails) teamsDetails.open = teamsOpen;
+  }
+  if (desktopMq) {
+    if (typeof desktopMq.addEventListener === "function") {
+      desktopMq.addEventListener("change", onDesktopMqChange);
+    } else if (typeof desktopMq.addListener === "function") {
+      desktopMq.addListener(onDesktopMqChange);
+    }
+  }
+
+  let viewMode = "";
+  function syncViewMode(status) {
+    const mode = status === "running" ? "running" : "other";
+    if (mode === viewMode) return;
+    viewMode = mode;
+    stickyHost.hidden = mode !== "running";
+    if (mode === "running") {
+      layoutHost.classList.add("draft-layout-running");
+      layoutHost.replaceChildren(teamsHost, poolHost);
+      // 进行中：吸顶状态条 + 四队摘要/候选池优先；状态区、消息区和轮询错误放到下方，
+      // 避免 can_pick 翻转或提示出现时把候选卡往下挤造成误点。
+      view.replaceChildren(heading, stickyHost, layoutHost, statusHost, msg.node, rulesHost, pollHost);
+    } else {
+      layoutHost.classList.remove("draft-layout-running");
+      layoutHost.replaceChildren(teamsHost, poolHost);
+      view.replaceChildren(heading, msg.node, statusHost, stickyHost, layoutHost, rulesHost, pollHost);
+    }
+  }
+
+  function isCurrentCaptainMe() {
+    return Boolean(
+      myId !== null &&
+        data &&
+        data.status === "running" &&
+        data.current_captain_id !== null &&
+        data.current_captain_id !== undefined &&
+        Number(data.current_captain_id) === myId,
+    );
+  }
+
+  function poolHintText(cd) {
+    if (!data || data.status !== "running") return "";
+    if (cd && cd.phase === "expired") return "本手已超时，等待服务端让位…";
+    if (data.can_pick) return "点击即选定，无法撤回";
+    if (isCurrentCaptainMe()) return "当前轮次是你，但选人已冻结";
+    if (myId === null) return "游客只读围观 · 仅当前话事人可选";
+    return "只读围观 · 仅当前话事人可选";
+  }
+
+  function buildStickyBar() {
+    const total =
+      Array.isArray(data.pick_order) && data.pick_order.length ? data.pick_order.length : 16;
+    const periodNo = data.period_no !== null && data.period_no !== undefined ? data.period_no : "—";
+    const currentName = currentCaptainName(data) || "—";
+    const isMine = isCurrentCaptainMe();
+    const cd = currentCountdown();
+    const phaseClass = countdownPhaseClass(cd.phase);
+    const titleText = data.can_pick
+      ? "轮到你选人"
+      : isMine
+        ? "当前轮次是你（已冻结）"
+        : `轮到 ${currentName} 选人`;
+    return el(
+      "section",
+      {
+        class: `draft-banner${data.can_pick ? " is-mine" : ""}`,
+        role: "region",
+        "aria-label": "选人状态",
+      },
+      el(
+        "div",
+        { class: "draft-banner-info" },
+        el(
+          "p",
+          { class: "draft-banner-kicker" },
+          `第 ${periodNo} 期 / 第 ${data.pick_no ?? "?"} 手，共 ${total} 手`,
+        ),
+        el("h3", { class: "draft-banner-title" }, titleText),
+      ),
+      el(
+        "div",
+        {
+          class: phaseClass ? `draft-banner-time ${phaseClass}` : "draft-banner-time",
+          "data-sticky-cd": "1",
+          role: "timer",
+        },
+        stickyTimeText(cd),
+      ),
+    );
+  }
 
   function updatePollError() {
     pollHost.textContent = pollError ? `状态刷新失败：${pollError}（正在自动重试）` : "";
@@ -217,17 +335,22 @@ export async function renderDraft(view, ctx) {
 
   function updateCountdownDom() {
     const cd = currentCountdown();
-    const grace = Number(data && data.grace_ms) || 0;
     for (const node of statusHost.querySelectorAll("[data-countdown]")) {
       node.className = countdownClass(cd.phase);
       node.textContent = cd.text || "";
     }
-    for (const node of statusHost.querySelectorAll("[data-countdown-hint]")) {
-      node.textContent = countdownHintText(cd, grace);
-      node.classList.toggle(
-        "countdown-hint-warn",
-        cd.phase === "grace" || cd.phase === "deadline" || cd.phase === "expired",
-      );
+    const stickyCd = stickyHost.querySelector("[data-sticky-cd]");
+    if (stickyCd) {
+      const phaseClass = countdownPhaseClass(cd.phase);
+      stickyCd.className = phaseClass
+        ? `draft-banner-time ${phaseClass}`
+        : "draft-banner-time";
+      stickyCd.textContent = stickyTimeText(cd);
+    }
+    const hintNode = poolHost.querySelector("[data-draft-hint]");
+    if (hintNode && data && data.status === "running") {
+      hintNode.textContent = poolHintText(cd);
+      hintNode.classList.toggle("is-mine", Boolean(data.can_pick));
     }
     if (data && data.status === "running" && cd.phase === "expired" && !busyPick) {
       const key = `${data.pick_no}:${data.version}:${data.turn_void_at_ms}`;
@@ -270,8 +393,10 @@ export async function renderDraft(view, ctx) {
   // ---------- 状态卡 ----------
   function renderStatus() {
     statusHost.replaceChildren();
+    stickyHost.replaceChildren();
     if (!data) return;
     const status = data.status;
+    syncViewMode(status);
 
     if (status === "idle") {
       const wrap = card("选人尚未开始");
@@ -329,95 +454,8 @@ export async function renderDraft(view, ctx) {
     }
 
     if (status === "running") {
-      const total =
-        Array.isArray(data.pick_order) && data.pick_order.length ? data.pick_order.length : 16;
-      const wrap = card(null);
-      const line = el(
-        "div",
-        { class: "status-line" },
-        el("span", { class: "badge status-drafting" }, "选人中"),
-        el("span", { class: "badge badge-strong" }, formatTurnProgress(data)),
-        data.period_no !== null && data.period_no !== undefined
-          ? el("span", { class: "badge" }, `第 ${data.period_no} 期`)
-          : null,
-      );
-      wrap.append(line);
-
-      const currentName = currentCaptainName(data);
-      const currentIsMe =
-        myId !== null &&
-        data.current_captain_id !== null &&
-        data.current_captain_id !== undefined &&
-        Number(data.current_captain_id) === myId;
-      const team = currentTeam(data);
-      const currentCaptainId =
-        data.current_captain_id !== null && data.current_captain_id !== undefined
-          ? data.current_captain_id
-          : team && team.captain_id !== undefined && team.captain_id !== null
-            ? team.captain_id
-            : null;
-      const currentHonors = honorBadges(currentCaptainId);
-      const turnLine = el("div", { class: "status-line turn-line" });
-      if (data.can_pick || currentIsMe) {
-        turnLine.append(
-          el("span", { class: "badge badge-strong turn-mine" }, "轮到你"),
-          el("strong", null, `当前轮到：${currentName || "你"}`),
-          ...currentHonors,
-        );
-      } else {
-        turnLine.append(
-          el("span", null, "当前轮到："),
-          el("strong", null, currentName || "—"),
-          ...currentHonors,
-        );
-      }
-      if (team) {
-        turnLine.append(el("span", { class: "badge" }, teamDisplayName(team)));
-      }
-      wrap.append(turnLine);
-
-      const cd = currentCountdown();
-      const grace = Number(data.grace_ms) || 0;
-      const countdownLine = el("div", { class: "status-line countdown-line" });
-      countdownLine.append(
-        el(
-          "span",
-          {
-            class: countdownClass(cd.phase),
-            "data-countdown": "1",
-            role: "timer",
-          },
-          cd.text,
-        ),
-        el(
-          "span",
-          { class: "meta", "data-countdown-hint": "1" },
-          countdownHintText(cd, grace),
-        ),
-      );
-      wrap.append(countdownLine);
-
-      if (data.can_pick) {
-        wrap.append(notice("轮到你选人：点选下方候选卡即完成本手（点完即定，不可反悔）。", "ok"));
-      } else if (currentIsMe) {
-        wrap.append(notice("当前轮次是你，但选人已冻结（不可点选）。", "warning"));
-      } else if (myId === null) {
-        wrap.append(notice("你是游客，仅可只读围观；仅当前轮次话事人可点卡。", "info"));
-      } else {
-        wrap.append(notice("仅当前轮次话事人可点卡；你可只读围观，页面自动刷新。", "info"));
-      }
-      if (swapNoticeText) wrap.append(notice(swapNoticeText, "warning"));
-
-      const pickedCount = (data.pool || []).filter((p) => p && p.picked).length;
-      const intervalMs = draftPollIntervalMs(data, myId);
-      wrap.append(
-        el(
-          "p",
-          { class: "meta" },
-          `已选 ${pickedCount}/${total} · 每 ${intervalMs ? intervalMs / 1000 : 0} 秒自动刷新 · 轮次、倒计时与超时以服务端为准。`,
-        ),
-      );
-      statusHost.append(wrap);
+      stickyHost.replaceChildren(buildStickyBar());
+      if (swapNoticeText) statusHost.append(notice(swapNoticeText, "warning"));
       return;
     }
 
@@ -436,6 +474,7 @@ export async function renderDraft(view, ctx) {
   // ---------- 四队面板 ----------
   function renderTeams() {
     teamsHost.replaceChildren();
+    teamsDetails = null;
     if (!data) return;
     const teams = sortTeams(data.teams || []);
     if (!teams.length) {
@@ -444,7 +483,6 @@ export async function renderDraft(view, ctx) {
       }
       return;
     }
-    const wrap = card("四队面板");
     const grid = el("div", { class: "draft-teams" });
     const currentId =
       data.status === "running" && data.current_captain_id !== null && data.current_captain_id !== undefined
@@ -524,6 +562,33 @@ export async function renderDraft(view, ctx) {
       }
       grid.append(cardNode);
     }
+    if (data.status === "running") {
+      const pickedTotal = teams.reduce(
+        (sum, team) => sum + (Array.isArray(team.picks) ? team.picks.length : 0),
+        0,
+      );
+      const total =
+        Array.isArray(data.pick_order) && data.pick_order.length ? data.pick_order.length : 16;
+      const details = el(
+        "details",
+        { class: "card draft-teams-fold" },
+        el(
+          "summary",
+          { class: "draft-teams-summary" },
+          el("strong", null, "四队阵容"),
+          el("span", { class: "meta" }, `已选 ${pickedTotal} / ${total}`),
+        ),
+        grid,
+      );
+      details.open = teamsOpen;
+      details.addEventListener("toggle", () => {
+        teamsOpen = details.open;
+      });
+      teamsDetails = details;
+      teamsHost.append(details);
+      return;
+    }
+    const wrap = card("四队面板");
     wrap.append(grid);
     teamsHost.append(wrap);
   }
@@ -535,10 +600,10 @@ export async function renderDraft(view, ctx) {
       const cta = btn.querySelector(".draft-pick-cta");
       if (Number(btn.getAttribute("data-player-id")) === busyPlayerId) {
         btn.classList.add("pending");
-        if (cta) cta.textContent = "提交中…";
+        if (cta) cta.textContent = "提交中";
       } else {
         btn.classList.remove("pending");
-        if (cta) cta.textContent = "点选";
+        if (cta) cta.textContent = "选择";
       }
     }
   }
@@ -548,75 +613,97 @@ export async function renderDraft(view, ctx) {
       btn.disabled = false;
       btn.classList.remove("pending");
       const cta = btn.querySelector(".draft-pick-cta");
-      if (cta) cta.textContent = "点选";
+      if (cta) cta.textContent = "选择";
     }
   }
 
   function renderPool() {
     poolHost.replaceChildren();
     if (!data || data.status === "idle") return;
+    const running = data.status === "running";
     const pool = sortPool(data.pool || []);
     const teams = sortTeams(data.teams || []);
-    const wrap = card(`候选池（${pool.length} 位宝可梦）`);
-    wrap.append(
-      el(
-        "p",
-        { class: "meta" },
-        "按冻结快照 slot 顺序展示；关系提示只作参考、不阻止点选，服务端判定为准。",
-      ),
-      el("p", { class: "meta honor-note" }, honorNoteText()),
-    );
+    const canPick = Boolean(data.can_pick) && running;
+    const section = running
+      ? el("section", { class: "draft-pool-section" })
+      : card(`候选池（${pool.length} 位宝可梦）`);
+
+    const notes = [
+      "按冻结快照 slot 顺序展示；关系提示只作参考、不阻止点选，服务端判定为准。",
+      honorNoteText(),
+    ];
+    if (running) {
+      section.append(
+        el(
+          "div",
+          { class: "draft-pool-head" },
+          el("h3", { class: "draft-pool-title" }, "候选池"),
+          el(
+            "span",
+            {
+              class: `draft-pool-hint${data.can_pick ? " is-mine" : ""}`,
+              "data-draft-hint": "1",
+            },
+            poolHintText(currentCountdown()),
+          ),
+        ),
+      );
+    } else {
+      section.append(
+        el("p", { class: "meta" }, notes[0]),
+        el("p", { class: "meta honor-note" }, notes[1]),
+      );
+    }
+
     if (!pool.length) {
-      wrap.append(el("p", { class: "muted" }, "暂无候选池。"));
-      poolHost.append(wrap);
+      section.append(el("p", { class: "muted" }, "暂无候选池。"));
+      poolHost.append(section);
       return;
     }
-    const canPick = Boolean(data.can_pick) && data.status === "running";
+
     const list = el("div", { class: "draft-pool" });
     for (const entry of pool) {
       const pid = Number(entry.player_id);
       const pickable = canPick && !entry.picked;
       const hints = Array.isArray(entry.hints) ? entry.hints : [];
       const name = entry.nickname || `玩家 #${pid}`;
+      const pending = Boolean(busyPick && busyPlayerId === pid);
       const children = [];
+      const honors = honorBadges(pid);
       const head = el(
         "span",
         { class: "draft-card-head" },
         el("span", { class: "draft-card-name" }, name),
-        ...honorBadges(pid),
-        el("span", { class: "badge" }, `SP ${entry.sp ?? "—"}`),
-        entry.slot_no !== null && entry.slot_no !== undefined
-          ? el("span", { class: "badge badge-muted" }, `#${entry.slot_no}`)
-          : null,
-        canPick && !entry.picked
-          ? el(
-              "span",
-              {
-                class: `badge badge-strong draft-pick-cta${
-                  busyPick && busyPlayerId === pid ? " pending" : ""
-                }`,
-              },
-              busyPick && busyPlayerId === pid ? "提交中…" : "点选",
-            )
-          : null,
+        el(
+          "span",
+          { class: `draft-pick-cta${pending ? " pending" : ""}` },
+          pending ? "提交中" : "选择",
+        ),
       );
       children.push(head);
-      children.push(
-        el("span", { class: "meta draft-card-meta" }, `位置 ${formatPositions(entry.positions)}`),
+      if (honors.length) {
+        children.push(el("span", { class: "draft-card-honors" }, ...honors));
+      }
+      const stats = el(
+        "span",
+        { class: "draft-card-stats" },
+        el("strong", { class: "draft-card-sp" }, `SP ${entry.sp ?? "—"}`),
+        entry.mmr !== null && entry.mmr !== undefined
+          ? el("span", { class: "draft-card-mmr" }, `${entry.mmr} MMR`)
+          : null,
       );
+      children.push(stats);
+      const metaBits = [];
+      if (entry.slot_no !== null && entry.slot_no !== undefined) metaBits.push(`#${entry.slot_no}`);
+      metaBits.push(`位置 ${formatPositions(entry.positions)}`);
+      children.push(el("span", { class: "meta draft-card-meta" }, metaBits.join(" · ")));
       if (entry.intro) {
         children.push(el("span", { class: "intro draft-card-intro" }, entry.intro));
       }
-      if (entry.picked) {
-        children.push(
-          el(
-            "span",
-            { class: "badge badge-muted draft-picked-badge" },
-            pickedByLabel(entry, teams) || "已被选走",
-          ),
-        );
-      } else if (hints.length) {
-        const hintRow = el("span", { class: "draft-hints" });
+
+      let hintRow = null;
+      if (!entry.picked && hints.length) {
+        hintRow = el("span", { class: "draft-hints" });
         for (const code of hints) {
           const info = hintInfo(code);
           hintRow.append(
@@ -630,6 +717,24 @@ export async function renderDraft(view, ctx) {
             ),
           );
         }
+      }
+      const pickedLabel = entry.picked ? pickedByLabel(entry, teams) || "已被选走" : "";
+      const pickedBadge = entry.picked
+        ? el(
+            "span",
+            { class: "badge badge-muted draft-picked-badge", title: pickedLabel },
+            pickedLabel,
+          )
+        : null;
+      if (running) {
+        // 固定高度底栏：未选/有提示/已选走都占同一行高，换手或选走卡片不推动下方候选位。
+        const footer = el("span", { class: "draft-card-footer" });
+        if (pickedBadge) footer.append(pickedBadge);
+        else if (hintRow) footer.append(hintRow);
+        children.push(footer);
+      } else if (pickedBadge) {
+        children.push(pickedBadge);
+      } else if (hintRow) {
         children.push(hintRow);
       }
 
@@ -639,7 +744,7 @@ export async function renderDraft(view, ctx) {
             "button",
             {
               type: "button",
-              class: `draft-card pickable${entry.picked ? " picked" : ""}`,
+              class: `draft-card pickable`,
               "data-player-id": String(pid),
               "data-pick-btn": "1",
               disabled: Boolean(busyPick),
@@ -658,12 +763,23 @@ export async function renderDraft(view, ctx) {
           },
           ...children,
         );
-        if (busyPick && busyPlayerId === pid) node.classList.add("pending");
+        if (pending) node.classList.add("pending");
         list.append(node);
       }
     }
-    wrap.append(list);
-    poolHost.append(wrap);
+    section.append(list);
+    if (running) {
+      section.append(
+        el(
+          "details",
+          { class: "rule-fold draft-pool-notes" },
+          el("summary", null, "候选池说明与荣誉标识"),
+          el("p", { class: "meta" }, notes[0]),
+          el("p", { class: "meta honor-note" }, notes[1]),
+        ),
+      );
+    }
+    poolHost.append(section);
   }
 
   // ---------- 点选 ----------
@@ -866,6 +982,13 @@ export async function renderDraft(view, ctx) {
       honorTimer = null;
     }
     stopTicker();
+    if (desktopMq) {
+      if (typeof desktopMq.removeEventListener === "function") {
+        desktopMq.removeEventListener("change", onDesktopMqChange);
+      } else if (typeof desktopMq.removeListener === "function") {
+        desktopMq.removeListener(onDesktopMqChange);
+      }
+    }
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     }

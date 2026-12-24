@@ -554,9 +554,27 @@ def get_state(
             "created_at": season["created_at"],
         }
 
+    period_payload = None
+    if sid is not None:
+        prow = conn.execute(
+            text(
+                "SELECT id, period_no, status FROM periods "
+                " WHERE season_id = :sid "
+                " ORDER BY period_no DESC, id DESC LIMIT 1"
+            ),
+            {"sid": sid},
+        ).mappings().first()
+        if prow is not None:
+            period_payload = {
+                "id": int(prow["id"]),
+                "period_no": int(prow["period_no"]),
+                "status": prow["status"],
+            }
+
     return {
         "now_ms": now,
         "status": status,
+        "period": period_payload,
         "season": season_payload,
         "league_url": season["league_url"] if season is not None else None,
         "periods_total": int(season["periods_total"]) if season is not None else None,

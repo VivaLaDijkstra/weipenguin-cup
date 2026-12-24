@@ -13,7 +13,10 @@ Response shapes
       "league_url": str | null,
       "signup_open": bool,
       "signup_count": int,              # 有效报名者（registered/active 且未匿名化）
+      "willing_captain_count": int,     # 有效话事人候选数（报名门槛展示用）
       "invite_required": bool,          # 部署方是否配置了 INVITE_CODE
+      "new_feedback_open": bool,        # 公示期内仍可新建异议/举报（顺延期仅处理已有反馈）
+      "settled_periods": int,           # 本赛季已结算期次数（首页终态文案区分有无记录）
       "period": {"id", "period_no", "status", "depart_epoch", "close_epoch",
                  "reopen_epoch", "clear_epoch", "draft_epoch",
                  "boarding_count", "roster_count", "captains_present"} | null,
@@ -177,6 +180,20 @@ def _current_period_summary(conn, season_id: int | None) -> dict[str, Any] | Non
     return summary
 
 
+def _settled_period_count(conn, season_id: int | None) -> int:
+    if season_id is None:
+        return 0
+    return int(
+        conn.execute(
+            text(
+                "SELECT COUNT(*) FROM periods "
+                " WHERE season_id = :season_id AND status = 'settled'"
+            ),
+            {"season_id": int(season_id)},
+        ).scalar_one()
+    )
+
+
 def _build_todos(
     season: dict[str, Any] | None, my: dict[str, Any] | None, signup_open: bool
 ) -> list[dict[str, str]]:
@@ -214,6 +231,9 @@ def get_home(request: Request) -> dict[str, Any]:
         season = players.latest_season(conn)
         season_id = int(season["id"]) if season else None
         signup_count = len(queries.eligible_registered_players(conn, season_id or 0))
+        willing_captain_count = (
+            len(queries.eligible_captain_candidates(conn, season_id)) if season_id else 0
+        )
         period = _current_period_summary(conn, season_id)
         me = session.optional_player(conn, request)
         signup_open = players.registration_is_open(season)
@@ -232,9 +252,12 @@ def get_home(request: Request) -> dict[str, Any]:
             "league_url": season.get("league_url") if season else None,
             "signup_open": signup_open,
             "signup_count": signup_count,
+            "willing_captain_count": willing_captain_count,
             "score_lock_at": season.get("score_lock_at") if season else None,
             "score_lock_remaining_ms": season_service._remaining_lock_ms(season, now_ms),
             "invite_required": config.invite_code() is not None,
+            "new_feedback_open": season_service.is_new_feedback_open(season, now_ms),
+            "settled_periods": _settled_period_count(conn, season_id),
             "period": period,
             "my": my,
             "todos": _build_todos(season, my, signup_open),

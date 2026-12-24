@@ -139,7 +139,7 @@ export function standingsHubStatuses(seasonStatus, standingsData = null, fallbac
 
 /** 荣誉/恩怨两页签。 */
 export function honorsHubStatuses(honorsData = null, grudgesData = null) {
-  let honorsLabel = "暂无已结算";
+  let honorsLabel = "";
   if (honorsData) {
     const settled = Number(honorsData.settled_periods || 0);
     honorsLabel = settled > 0 ? `已结算 ${settled} 期` : "暂无已结算";
@@ -147,8 +147,7 @@ export function honorsHubStatuses(honorsData = null, grudgesData = null) {
   let grudgesLabel = "";
   if (grudgesData) {
     const g = Array.isArray(grudgesData.grudges) ? grudgesData.grudges.length : 0;
-    const b = Array.isArray(grudgesData.bonds) ? grudgesData.bonds.length : 0;
-    grudgesLabel = `恩怨 ${g} · 羁绊 ${b}`;
+    grudgesLabel = g > 0 ? `${g}` : "";
   }
   return { honors: honorsLabel, grudges: grudgesLabel };
 }

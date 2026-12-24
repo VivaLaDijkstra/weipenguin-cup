@@ -1146,6 +1146,7 @@ def _build_state(
                 "slot_no": int(row["slot_no"]),
                 "nickname": row.get("nickname"),
                 "sp": int(row["sp"]),
+                "mmr": int(row["mmr"]),
                 "positions": row.get("positions", []),
                 "intro": row.get("intro") or "",
                 "picked": is_picked,

@@ -400,7 +400,7 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `/report/:match_id` | 单局战报 | 暂定/正式战报、名次变化、下一场对阵；运营可点「生成图片」 |
 | `/grudges` | 恩怨板 | 恩怨局（未交手/已交手）与羁绊 |
 | `/honors` | 荣誉与名人堂 | 流动荣誉、赛季名人堂、当期海报/分享图片生成（FR-13） |
-| `/ops` | 运营台 | 口令登录；阶段/投票/结果/结算/替补/审计 |
+| `/ops` | 运营台 | 口令登录；阶段/投票/结果/结算/替补/审计；结算页可生成当期海报与单局战报图片（FR-13.5） |
 
 - `vercel.json` rewrites 为每个新路由（及 `/period/:path*`、`/draft/:path*` 等前缀）加 `destination: /index.html`；导航 `index.html` 更新为：大厅 / 投票 / 本期 / 选人 / 对阵 / 排行榜 / 恩怨板。
 

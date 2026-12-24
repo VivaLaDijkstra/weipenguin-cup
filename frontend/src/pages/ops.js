@@ -40,6 +40,12 @@ import {
   orderedMatches,
 } from "../bracket-utils.js";
 import {
+  buildPosterViewModel,
+  buildReportViewModel,
+  createShareModal,
+  renderSharePages,
+} from "../share-image.js";
+import {
   OPS_API,
   OPS_AUDIT_LIMIT,
   OPS_DELETE_MODE_OPTIONS,
@@ -3691,6 +3697,99 @@ function mountConsole(view, ctx, runtime, initialState) {
     const confirmBtn = button("确认结算并落库", { class: "btn-primary" });
     const settleHint = el("p", { class: "meta" });
     const settleHost = el("div", { class: "ops-settlement-host" });
+
+    // FR-13.5: ops settlement page share image entries
+    const shareMsg = messageArea();
+    const sharePosterBtn = button("生成当期海报", { class: "btn-ghost btn-small" });
+    const shareReportHost = el("div", { class: "actions-row" });
+    let shareModal = null;
+    let shareSeq = 0;
+    let shareRegen = null;
+    function ensureShareModal() {
+      if (!shareModal) {
+        shareModal = createShareModal({
+          title: "分享图片",
+          onRegenerate: () => {
+            if (shareRegen) shareRegen();
+          },
+          onClose: () => {
+            shareModal = null;
+            shareRegen = null;
+          },
+        });
+        runtime.modals.add(() => {
+          if (shareModal) shareModal.close();
+        });
+      }
+      return shareModal;
+    }
+    async function runShare({ title, subtitle, loadingText, fetchFn, buildModel, errLabel }) {
+      if (runtime.stopped) return;
+      const seq = ++shareSeq;
+      const modal = ensureShareModal();
+      shareRegen = () => {
+        runShare({ title, subtitle, loadingText, fetchFn, buildModel, errLabel });
+      };
+      modal.open({ title, subtitle });
+      modal.setLoading(loadingText);
+      shareMsg.clear();
+      try {
+        const payload = await fetchFn();
+        if (runtime.stopped || seq !== shareSeq) return;
+        const model = buildModel(payload);
+        const images = renderSharePages(model);
+        if (runtime.stopped || seq !== shareSeq) return;
+        modal.setImages(images, {
+          subtitle: `${model.meta.subtitle} · ${model.meta.statusLabel}`,
+        });
+      } catch (err) {
+        if (runtime.stopped || seq !== shareSeq) return;
+        const text = errorMessage(err) || "图片生成失败，请重试";
+        modal.setError(text);
+        shareMsg.show(`${errLabel}：${text}`, "error");
+      }
+    }
+    sharePosterBtn.addEventListener("click", () => {
+      if (sharePosterBtn.dataset.stageDisabled === "1") return;
+      const periodNo =
+        ui.period.periodNo ??
+        (data.state && data.state.current_period ? data.state.current_period.period_no : null);
+      if (periodNo === null || periodNo === undefined) {
+        shareMsg.show("无法确定当前期次，不能生成当期海报。", "error");
+        return;
+      }
+      runShare({
+        title: "当期海报",
+        subtitle: `第 ${periodNo} 期`,
+        loadingText: "正在生成当期海报…",
+        fetchFn: () => api.get(`/api/share/poster?period=${encodeURIComponent(periodNo)}`),
+        buildModel: (payload) => buildPosterViewModel(payload, { now: new Date() }),
+        errLabel: "海报生成失败",
+      });
+    });
+    function generateReportShare(match) {
+      runShare({
+        title: "单局战报",
+        subtitle: matchTitle(match),
+        loadingText: "正在生成战报图片…",
+        fetchFn: () => api.get(`/api/reports/${match.id}`),
+        buildModel: (payload) => buildReportViewModel(payload, { now: new Date() }),
+        errLabel: "战报图片生成失败",
+      });
+    }
+    const shareBlock = el(
+      "div",
+      { class: "ops-settlement-block" },
+      el("h5", { class: "ops-subhead" }, "分享图片（FR-13.5）"),
+      el(
+        "p",
+        { class: "meta" },
+        "正式结算后可生成当期海报；已录入赛果（done/forfeit）的场次可生成单局战报图片。图片为 1080×1920 竖图，支持长按保存。",
+      ),
+      el("div", { class: "actions-row" }, sharePosterBtn),
+      shareReportHost,
+      shareMsg.node,
+    );
     const settleCard = el(
       "section",
       { class: "card ops-card", id: "ops-settlement" },
@@ -3704,6 +3803,7 @@ function mountConsole(view, ctx, runtime, initialState) {
       el("div", { class: "form-actions" }, previewBtn, confirmBtn),
       settleMsg.node,
       settleHost,
+      shareBlock,
     );
     previewBtn.addEventListener("click", async () => {
       settleMsg.clear();
@@ -3818,6 +3918,11 @@ function mountConsole(view, ctx, runtime, initialState) {
         host: settleHost,
         previewResult: null,
         previewKey: "",
+        sharePosterBtn,
+        shareReportHost,
+        shareMatchesKey: null,
+        generateReportShare,
+        shareMsg,
       },
     };
   }
@@ -4616,6 +4721,31 @@ function mountConsole(view, ctx, runtime, initialState) {
     const settle = ui.period.settle;
     setStageEnabled(settle.previewBtn, controls.canPreviewSettle);
     setStageEnabled(settle.confirmBtn, controls.canConfirmSettle);
+    setStageEnabled(settle.sharePosterBtn, status === "settled");
+    if (settle.shareReportHost) {
+      const reportMatches = (b && Array.isArray(b.matches) ? b.matches : []).filter(
+        (m) => m && ["done", "forfeit"].includes(m.status),
+      );
+      const matchKey = reportMatches
+        .map((m) => [m.id, m.status, m.winner_team, m.score_a, m.score_b].join(":"))
+        .join("|");
+      if (settle.shareMatchesKey !== matchKey) {
+        settle.shareMatchesKey = matchKey;
+        settle.shareReportHost.replaceChildren(
+          ...reportMatches.map((match) =>
+            button(`生成 ${matchTitle(match)} 战报图片`, {
+              class: "btn-ghost btn-small",
+              onclick: () => settle.generateReportShare(match),
+            }),
+          ),
+        );
+        if (!reportMatches.length) {
+          settle.shareReportHost.append(
+            el("span", { class: "meta" }, "尚无已录入赛果（done/forfeit）的场次，录入后可生成战报图片。"),
+          );
+        }
+      }
+    }
     if (!controls.canConfirmSettle) {
       if (status === "settled") {
         settle.confirmBtn.textContent = "本期已结算";

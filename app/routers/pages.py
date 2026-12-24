@@ -28,10 +28,12 @@ Response shapes
 ``player_session`` cookie.  ``POST /api/login``: ``{"nickname", "password"}``
 -> ``{"ok": true}`` + cookie.  ``POST /api/logout`` -> ``{"ok": true}``.
 ``GET /api/me``: own profile (incl. ``steam_friend_code``, ``allies``,
-``rivals``, ``can_edit``, ``role``, ``season_status``).  ``PUT /api/me``:
+``rivals``, ``can_edit``, ``role``, ``season_status``); ``allies`` /
+``rivals`` are the player's own entered Steam friend codes.  ``PUT /api/me``:
 partial update of the same fields (``nickname`` immutable; ``password``
-optional; relations replaced per provided kind) -> ``{"ok": true}`` without
-echoing whether relation nicknames matched.
+optional; relations replaced per provided kind; Steam friend code must stay
+unique among eligible players) -> ``{"ok": true}`` without echoing whether
+relation codes matched.
 
 Write endpoints call ``touch_player_session`` when the remaining session TTL
 is < 3 days; read-only GET endpoints never write to the database.
@@ -356,6 +358,14 @@ def post_signup(
                     raise _error(409, "该昵称已被使用，请换一个", "state_conflict")
                 if players.nickname_was_deleted(conn, validated["nickname"]):
                     raise _error(409, "该昵称已被使用，请换一个", "state_conflict")
+                if players.steam_friend_code_in_use(
+                    conn, validated["steam_friend_code"]
+                ):
+                    raise _error(
+                        409,
+                        "该 Steam 好友代码已被其他报名者使用",
+                        "state_conflict",
+                    )
                 player_id = int(
                     conn.execute(
                         text(
@@ -397,8 +407,8 @@ def post_signup(
                     "player",
                     player_id,
                     {
-                        "allies": validated["allies"],
-                        "rivals": validated["rivals"],
+                        "allies_count": len(validated["allies"]),
+                        "rivals_count": len(validated["rivals"]),
                     },
                     created_at=now_db,
                 )
@@ -597,7 +607,9 @@ def _validate_me_update(
     """Validate a partial ``PUT /api/me`` payload.
 
     Returns ``(column_updates, relation_updates)``; relation kinds that were
-    not provided map to ``None`` (leave untouched).
+    not provided map to ``None`` (leave untouched).  Relation inputs are
+    Steam friend codes; self-checks compare against the new Steam code when
+    provided, else the stored one.
     """
     updates: dict[str, Any] = {}
     if "nickname" in data:
@@ -623,6 +635,9 @@ def _validate_me_update(
         validated_password = players.validate_password(password_value)
         updates["password_hash"] = players.hash_password(validated_password)
 
+    own_steam_code = updates.get(
+        "steam_friend_code", player.get("steam_friend_code")
+    )
     relation_updates: dict[str, list[str] | None] = {"allies": None, "rivals": None}
     if "allies" in data or "rivals" in data:
         allies_raw = (
@@ -635,19 +650,32 @@ def _validate_me_update(
             if "rivals" in data
             else current_relations.get("rivals", [])
         )
-        allies = players.validate_relation_names(
-            allies_raw, kind="ally", own_nickname=player["nickname"]
+        allies = players.validate_relation_steam_ids(
+            allies_raw, kind="ally", own_steam_code=own_steam_code
         )
-        rivals = players.validate_relation_names(
+        rivals = players.validate_relation_steam_ids(
             rivals_raw,
             kind="rival",
-            own_nickname=player["nickname"],
+            own_steam_code=own_steam_code,
             forbidden=allies,
         )
         if "allies" in data:
             relation_updates["allies"] = allies
         if "rivals" in data:
             relation_updates["rivals"] = rivals
+    if "steam_friend_code" in updates:
+        effective_allies = (
+            relation_updates["allies"]
+            if relation_updates["allies"] is not None
+            else current_relations.get("allies", [])
+        )
+        effective_rivals = (
+            relation_updates["rivals"]
+            if relation_updates["rivals"] is not None
+            else current_relations.get("rivals", [])
+        )
+        if own_steam_code in effective_allies or own_steam_code in effective_rivals:
+            raise players.PlayerValidationError("不能把自己填为战友或宿敌")
     return updates, relation_updates
 
 
@@ -700,6 +728,19 @@ def put_me(
             # Re-check under the write lock (close-registration may race).
             if not players.registration_is_open(players.latest_season(conn)):
                 raise _error(409, "当前不在报名期，报名资料已锁定", "state_conflict")
+            if (
+                "steam_friend_code" in updates
+                and players.steam_friend_code_in_use(
+                    conn,
+                    updates["steam_friend_code"],
+                    exclude_player_id=int(player["id"]),
+                )
+            ):
+                raise _error(
+                    409,
+                    "该 Steam 好友代码已被其他报名者使用",
+                    "state_conflict",
+                )
             players.record_rate_limit_event(
                 conn, "me_update_player", player_key, now_ms=now_ms
             )
@@ -735,8 +776,16 @@ def put_me(
                     "player",
                     int(player["id"]),
                     {
-                        "allies": relation_updates["allies"],
-                        "rivals": relation_updates["rivals"],
+                        "allies_count": (
+                            None
+                            if relation_updates["allies"] is None
+                            else len(relation_updates["allies"])
+                        ),
+                        "rivals_count": (
+                            None
+                            if relation_updates["rivals"] is None
+                            else len(relation_updates["rivals"])
+                        ),
                     },
                     created_at=now_db,
                 )

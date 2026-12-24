@@ -625,13 +625,29 @@ def close_registration(conn: Connection, now_ms: int | None = None) -> dict[str,
         dict(row)
         for row in conn.execute(
             text(
-                "SELECT from_player, to_player, to_nickname, kind "
+                "SELECT from_player, to_player, to_steam_id, kind "
                 "  FROM player_relations ORDER BY id"
             )
         ).mappings().all()
     ]
+    # ``eligible_registered_players`` is privacy-whitelisted (no Steam codes);
+    # build a local lookup so relation matching stays by Steam friend code.
+    steam_codes = {
+        int(row["id"]): row["steam_friend_code"]
+        for row in conn.execute(
+            text(
+                "SELECT id, steam_friend_code FROM players "
+                " WHERE status IN ('registered', 'active') "
+                "   AND anonymized_at IS NULL"
+            )
+        ).mappings().all()
+    }
+    relation_players = [
+        {**row, "steam_friend_code": steam_codes.get(int(row["id"]))}
+        for row in registered
+    ]
     resolved = relations.compute_season_relations(
-        registered, raw_relations, season_id=sid, resolved_at=closed_at
+        relation_players, raw_relations, season_id=sid, resolved_at=closed_at
     )
     conn.execute(
         text("DELETE FROM season_relations WHERE season_id = :sid"), {"sid": sid}

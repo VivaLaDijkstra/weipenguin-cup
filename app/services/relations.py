@@ -2,6 +2,7 @@
 
 Implements dev-plan §5.4 / contract §1:
 
+- Relations are matched by counterpart Steam friend code (5–20 digits).
 - Both sides filled the same kind -> mutual bond (ally/ally) or grudge (rival/rival).
 - Mixed fills (one ally, one rival) -> grudge with ``origin='mixed'``; the
   ``a_fill`` / ``b_fill`` columns record which side filled what (used later for
@@ -51,7 +52,16 @@ def _is_record(obj: Any) -> bool:
         return False
     return any(
         hasattr(obj, attr)
-        for attr in ("id", "player_id", "nickname", "from_player", "to_player", "kind")
+        for attr in (
+            "id",
+            "player_id",
+            "nickname",
+            "steam_friend_code",
+            "from_player",
+            "to_player",
+            "to_steam_id",
+            "kind",
+        )
     )
 
 
@@ -70,45 +80,54 @@ def _player_is_eligible(player: Any) -> bool:
     return True
 
 
+def _norm_code(value: Any) -> str | None:
+    """Normalise a Steam friend code to a stripped string (``None`` if blank)."""
+    if value is None:
+        return None
+    code = str(value).strip()
+    return code or None
+
+
 def _index_players(players: Any) -> tuple[set, dict[str, Any], set]:
-    """Build id/nickname indexes from flexible ``players`` input.
+    """Build id/Steam-code indexes from flexible ``players`` input.
 
     Accepts ``None``, an iterable of mapping/object rows (``id``/``player_id``
-    and ``nickname``), an iterable of player ids, an iterable of
-    ``(id, nickname)`` pairs, a ``{id: row}`` mapping, ``{id: nickname}``, or
-    ``{nickname: id}``.
+    and ``steam_friend_code``), an iterable of player ids, an iterable of
+    ``(id, steam_friend_code)`` pairs, a ``{id: row}`` mapping,
+    ``{id: steam_friend_code}``, or ``{steam_friend_code: id}``.
 
-    Returns ``(eligible_ids, nickname_to_id, ineligible_ids)``. Duplicate
-    nicknames resolve deterministically to the lowest player id.
+    Returns ``(eligible_ids, steam_code_to_id, ineligible_ids)``. Duplicate
+    Steam codes resolve deterministically to the lowest player id.
     """
     eligible_ids: set = set()
     ineligible_ids: set = set()
-    by_nickname: dict[str, Any] = {}
-    nickname_candidates: dict[str, list[Any]] = {}
+    by_steam_code: dict[str, Any] = {}
+    code_candidates: dict[str, list[Any]] = {}
 
-    def add(pid: Any, nickname: Any, row: Any) -> None:
+    def add(pid: Any, steam_code: Any, row: Any) -> None:
         if pid is None:
             return
         if row is not None and not _player_is_eligible(row):
             ineligible_ids.add(pid)
             return
         eligible_ids.add(pid)
-        if nickname is not None:
-            nickname_candidates.setdefault(str(nickname), []).append(pid)
+        code = _norm_code(steam_code)
+        if code is not None:
+            code_candidates.setdefault(code, []).append(pid)
 
     if players is None:
-        return eligible_ids, by_nickname, ineligible_ids
+        return eligible_ids, by_steam_code, ineligible_ids
 
-    def add_row(row: Any, fallback_id: Any = None, fallback_nickname: Any = None) -> None:
+    def add_row(row: Any, fallback_id: Any = None, fallback_code: Any = None) -> None:
         pid = _get(row, "id")
         if pid is None:
             pid = _get(row, "player_id")
         if pid is None:
             pid = fallback_id
-        nickname = _get(row, "nickname")
-        if nickname is None:
-            nickname = fallback_nickname
-        add(pid, nickname, row)
+        steam_code = _get(row, "steam_friend_code")
+        if steam_code is None:
+            steam_code = fallback_code
+        add(pid, steam_code, row)
 
     if isinstance(players, Mapping):
         for key, value in players.items():
@@ -118,14 +137,14 @@ def _index_players(players: Any) -> tuple[set, dict[str, Any], set]:
                 add(key, None, {"id": key})
             elif isinstance(value, int):
                 if isinstance(key, str):
-                    add(value, key, None)  # {nickname: id}
+                    add(value, key, None)  # {steam_code: id}
                 else:
                     add(key, None, None)
             elif isinstance(value, str):
                 if not isinstance(key, str):
-                    add(key, value, None)  # {id: nickname}
+                    add(key, value, None)  # {id: steam_code}
                 else:
-                    add_row({"id": None, "nickname": value}, fallback_nickname=key)
+                    add_row({"id": None, "steam_friend_code": value}, fallback_code=key)
             else:
                 add(key, None, None)
     else:
@@ -139,22 +158,22 @@ def _index_players(players: Any) -> tuple[set, dict[str, Any], set]:
             elif isinstance(item, (tuple, list)) and len(item) >= 2:
                 add(item[0], item[1], None)
 
-    for nickname, ids in nickname_candidates.items():
+    for code, ids in code_candidates.items():
         try:
-            by_nickname[nickname] = min(ids)
+            by_steam_code[code] = min(ids)
         except TypeError:
-            by_nickname[nickname] = ids[0]
+            by_steam_code[code] = ids[0]
 
-    return eligible_ids, by_nickname, ineligible_ids
+    return eligible_ids, by_steam_code, ineligible_ids
 
 
 def _relation_fields(row: Any) -> tuple[Any, Any, Any, Any]:
-    """Extract ``(from_player, to_player, to_nickname, kind)`` from a raw row."""
+    """Extract ``(from_player, to_player, to_steam_id, kind)`` from a raw row."""
     if isinstance(row, Mapping) or _is_record(row):
         return (
             _get(row, "from_player"),
             _get(row, "to_player"),
-            _get(row, "to_nickname"),
+            _get(row, "to_steam_id"),
             _get(row, "kind"),
         )
     if isinstance(row, (tuple, list)):
@@ -172,19 +191,20 @@ def normalize_relations(players: Any, raw_relations: Iterable[Any] | None) -> li
     """Resolve raw ``player_relations`` rows into directed edges.
 
     ``players`` supplies the eligible player set used to resolve
-    ``to_nickname`` and to drop pointers to withdrawn/anonymized/unknown
-    players — pass the full eligible-registered list (``eligible_registered_players``).
-    Pass ``None`` when raw rows already carry trusted ``to_player`` ids.
+    ``to_steam_id`` (by ``steam_friend_code``) and to drop pointers to
+    withdrawn/anonymized/unknown players — pass the full eligible-registered
+    list (``eligible_registered_players`` plus their Steam codes).  Pass
+    ``None`` when raw rows already carry trusted ``to_player`` ids.
 
     Returns ``[{"from_player", "to_player", "kind"}]`` sorted by ids; self
     pointers, unresolved targets and duplicates are dropped.
     """
-    eligible_ids, by_nickname, ineligible_ids = _index_players(players)
+    eligible_ids, by_steam_code, ineligible_ids = _index_players(players)
     has_players = players is not None
 
     edges: dict[tuple[Any, Any], dict] = {}
     for row in raw_relations or ():
-        from_player, to_player, to_nickname, kind = _relation_fields(row)
+        from_player, to_player, to_steam_id, kind = _relation_fields(row)
         if from_player is None:
             continue
         if kind not in ("ally", "rival"):
@@ -196,8 +216,10 @@ def normalize_relations(players: Any, raw_relations: Iterable[Any] | None) -> li
         target: Any = None
         if to_player is not None and (not has_players or to_player in eligible_ids):
             target = to_player
-        elif to_nickname is not None:
-            target = by_nickname.get(str(to_nickname))
+        elif to_steam_id is not None:
+            code = _norm_code(to_steam_id)
+            if code is not None:
+                target = by_steam_code.get(code)
 
         if target is None or target == from_player:
             continue

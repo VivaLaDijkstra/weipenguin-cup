@@ -120,37 +120,42 @@ export function validateIntro(value) {
   return { value: intro, error: "" };
 }
 
-export function validateRelationNames(
+export function validateRelationSteamIds(
   raw,
-  { kind, ownNickname = null, forbidden = [] } = {},
+  { kind, ownSteamCode = null, forbidden = [] } = {},
 ) {
   const label = kind === "ally" ? "战友" : "宿敌";
   if (raw === null || raw === undefined) return { value: [], error: "" };
-  if (!Array.isArray(raw)) return { value: [], error: `${label}必须是昵称列表` };
-  const forbiddenSet = new Set((forbidden || []).map((n) => String(n)));
-  const names = [];
+  if (!Array.isArray(raw)) return { value: [], error: `${label}必须是 Steam 好友代码列表` };
+  const forbiddenSet = new Set((forbidden || []).map((code) => String(code).trim()));
+  const ownCode =
+    ownSteamCode === null || ownSteamCode === undefined ? null : String(ownSteamCode).trim();
+  const codes = [];
   const seen = new Set();
   for (const item of raw) {
-    if (typeof item !== "string") return { value: names, error: `${label}昵称格式不正确` };
-    const name = clean(item);
-    if (!name) continue;
-    if (charLength(name) > NICKNAME_MAX_LEN) {
-      return { value: names, error: `${label}昵称最多 ${NICKNAME_MAX_LEN} 字` };
+    if (typeof item !== "string") return { value: codes, error: `${label} Steam 好友代码格式不正确` };
+    const code = item.trim();
+    if (!code) continue;
+    if (!/^[0-9]{5,20}$/.test(code)) {
+      return {
+        value: codes,
+        error: `${label} Steam 好友代码需为 ${STEAM_MIN_DIGITS}–${STEAM_MAX_DIGITS} 位数字`,
+      };
     }
-    if (ownNickname !== null && name === ownNickname) {
-      return { value: names, error: "不能把自己填为战友或宿敌" };
+    if (ownCode && code === ownCode) {
+      return { value: codes, error: "不能把自己填为战友或宿敌" };
     }
-    if (seen.has(name)) return { value: names, error: `${label}不能重复填写同一人` };
-    if (forbiddenSet.has(name)) {
-      return { value: names, error: "同一人不能同时填为战友和宿敌" };
+    if (seen.has(code)) return { value: codes, error: `${label}不能重复填写同一人` };
+    if (forbiddenSet.has(code)) {
+      return { value: codes, error: "同一人不能同时填为战友和宿敌" };
     }
-    seen.add(name);
-    names.push(name);
+    seen.add(code);
+    codes.push(code);
   }
-  if (names.length > MAX_RELATIONS_PER_KIND) {
-    return { value: names, error: `${label}最多填写 ${MAX_RELATIONS_PER_KIND} 位` };
+  if (codes.length > MAX_RELATIONS_PER_KIND) {
+    return { value: codes, error: `${label}最多填写 ${MAX_RELATIONS_PER_KIND} 位` };
   }
-  return { value: names, error: "" };
+  return { value: codes, error: "" };
 }
 
 const SIGNUP_FIELD_ORDER = [
@@ -174,17 +179,23 @@ export function firstErrorMessage(errors) {
   return keys.length ? errors[keys[0]] : "";
 }
 
-function validateRelationsPair(rawAllies, rawRivals, ownNickname) {
+function validateRelationsPair(rawAllies, rawRivals, ownSteamCode) {
   const errors = {};
-  const alliesRes = validateRelationNames(rawAllies, { kind: "ally", ownNickname });
+  const alliesRes = validateRelationSteamIds(rawAllies, { kind: "ally", ownSteamCode });
   if (alliesRes.error) errors.allies = alliesRes.error;
-  const rivalsRes = validateRelationNames(rawRivals, {
+  const rivalsRes = validateRelationSteamIds(rawRivals, {
     kind: "rival",
-    ownNickname,
+    ownSteamCode,
     forbidden: alliesRes.value,
   });
   if (rivalsRes.error) errors.rivals = rivalsRes.error;
   return { allies: alliesRes.value, rivals: rivalsRes.value, errors };
+}
+
+function relationOwnSteamCode(rawSteamCode, steamRes, fallback = "") {
+  if (!steamRes.error) return steamRes.value;
+  if (typeof fallback === "string" && fallback.trim()) return fallback.trim();
+  return typeof rawSteamCode === "string" ? rawSteamCode.trim() : "";
 }
 
 export function validateSignupForm(raw = {}) {
@@ -210,7 +221,7 @@ export function validateSignupForm(raw = {}) {
   const relations = validateRelationsPair(
     raw.allies,
     raw.rivals,
-    clean(typeof raw.nickname === "string" ? raw.nickname : ""),
+    relationOwnSteamCode(raw.steam_friend_code, steamRes),
   );
   Object.assign(errors, relations.errors);
 
@@ -231,7 +242,7 @@ export function validateSignupForm(raw = {}) {
   };
 }
 
-export function validateMeForm(raw = {}, { ownNickname = "" } = {}) {
+export function validateMeForm(raw = {}, { ownSteamCode = "" } = {}) {
   const errors = {};
   const mmrRes = validateMmr(raw.mmr);
   if (mmrRes.error) errors.mmr = mmrRes.error;
@@ -252,7 +263,11 @@ export function validateMeForm(raw = {}, { ownNickname = "" } = {}) {
     else passwordValue = passwordRes.value;
   }
 
-  const relations = validateRelationsPair(raw.allies, raw.rivals, ownNickname || "");
+  const relations = validateRelationsPair(
+    raw.allies,
+    raw.rivals,
+    relationOwnSteamCode(raw.steam_friend_code, steamRes, ownSteamCode),
+  );
   Object.assign(errors, relations.errors);
 
   const payload = {

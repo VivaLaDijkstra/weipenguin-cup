@@ -16,7 +16,7 @@ import {
   validateOptionalNote,
   validatePassword,
   validatePositions,
-  validateRelationNames,
+  validateRelationSteamIds,
   validateReportForm,
   validateReportNote,
   validateSignupForm,
@@ -86,18 +86,42 @@ test("自我介绍校验", () => {
   assert.equal(validateIntro("字".repeat(121)).error, "自我介绍最多 120 字");
 });
 
-test("关系昵称校验（≤2、不重复、不自指、不跨类）", () => {
-  assert.deepEqual(validateRelationNames(["", "  "], { kind: "ally" }), { value: [], error: "" });
-  assert.equal(validateRelationNames(["a", "a"], { kind: "ally" }).error, "战友不能重复填写同一人");
-  assert.equal(validateRelationNames(["me"], { kind: "ally", ownNickname: "me" }).error, "不能把自己填为战友或宿敌");
+test("关系 Steam 好友代码校验（≤2、不重复、不自指、不跨类）", () => {
+  assert.deepEqual(validateRelationSteamIds(["", "  "], { kind: "ally" }), { value: [], error: "" });
   assert.equal(
-    validateRelationNames(["bob"], { kind: "rival", forbidden: ["bob"] }).error,
+    validateRelationSteamIds(["11111", "11111"], { kind: "ally" }).error,
+    "战友不能重复填写同一人",
+  );
+  assert.equal(
+    validateRelationSteamIds(["12345"], { kind: "ally", ownSteamCode: "12345" }).error,
+    "不能把自己填为战友或宿敌",
+  );
+  assert.equal(
+    validateRelationSteamIds(["67890"], { kind: "rival", forbidden: ["67890"] }).error,
     "同一人不能同时填为战友和宿敌",
   );
-  assert.equal(validateRelationNames(["a", "b", "c"], { kind: "rival" }).error, "宿敌最多填写 2 位");
-  assert.equal(validateRelationNames(["a".repeat(33)], { kind: "ally" }).error, "战友昵称最多 32 字");
-  assert.deepEqual(validateRelationNames([" 甲 ", "乙"], { kind: "rival" }), {
-    value: ["甲", "乙"],
+  assert.equal(
+    validateRelationSteamIds(["11111", "22222", "33333"], { kind: "rival" }).error,
+    "宿敌最多填写 2 位",
+  );
+  assert.equal(
+    validateRelationSteamIds(["1234"], { kind: "ally" }).error,
+    "战友 Steam 好友代码需为 5–20 位数字",
+  );
+  assert.equal(
+    validateRelationSteamIds(["abcde"], { kind: "rival" }).error,
+    "宿敌 Steam 好友代码需为 5–20 位数字",
+  );
+  assert.equal(
+    validateRelationSteamIds([12345], { kind: "ally" }).error,
+    "战友 Steam 好友代码格式不正确",
+  );
+  assert.equal(
+    validateRelationSteamIds("11111", { kind: "ally" }).error,
+    "战友必须是 Steam 好友代码列表",
+  );
+  assert.deepEqual(validateRelationSteamIds([" 11111 ", "22222"], { kind: "rival" }), {
+    value: ["11111", "22222"],
     error: "",
   });
 });
@@ -109,8 +133,8 @@ test("validateSignupForm 完整校验与 payload 归一化", () => {
     mmr: "4850",
     steam_friend_code: "123456789",
     positions: [1, 3],
-    allies: ["阿强", ""],
-    rivals: ["宿敌甲", "宿敌乙"],
+    allies: [" 11111222223 ", ""],
+    rivals: ["22222333334", "33333444445"],
     intro: "  你好   世界 ",
     willing_captain: true,
   });
@@ -124,8 +148,8 @@ test("validateSignupForm 完整校验与 payload 归一化", () => {
     positions: [1, 3],
     intro: "你好 世界",
     willing_captain: true,
-    allies: ["阿强"],
-    rivals: ["宿敌甲", "宿敌乙"],
+    allies: ["11111222223"],
+    rivals: ["22222333334", "33333444445"],
   });
 
   const bad = validateSignupForm({
@@ -134,8 +158,8 @@ test("validateSignupForm 完整校验与 payload 归一化", () => {
     mmr: "",
     steam_friend_code: "",
     positions: [],
-    allies: ["自己", "重复", "重复"],
-    rivals: ["自己"],
+    allies: ["11111222223", "11111222223"],
+    rivals: ["11111222223"],
     intro: "字".repeat(121),
     willing_captain: false,
   });
@@ -156,8 +180,8 @@ test("validateSignupForm 完整校验与 payload 归一化", () => {
     mmr: 4000,
     steam_friend_code: "12345",
     positions: [2],
-    allies: ["阿强"],
-    rivals: ["阿强"],
+    allies: ["22222333334"],
+    rivals: ["22222333334"],
   });
   assert.equal(cross.errors.rivals, "同一人不能同时填为战友和宿敌");
 
@@ -167,10 +191,21 @@ test("validateSignupForm 完整校验与 payload 归一化", () => {
     mmr: 4000,
     steam_friend_code: "12345",
     positions: [2],
-    allies: ["小明"],
+    allies: [" 12345 "],
     rivals: [],
   });
   assert.equal(self.errors.allies, "不能把自己填为战友或宿敌");
+
+  const invalid = validateSignupForm({
+    nickname: "小明",
+    password: "secret1",
+    mmr: 4000,
+    steam_friend_code: "12345",
+    positions: [2],
+    allies: ["1234"],
+    rivals: [],
+  });
+  assert.equal(invalid.errors.allies, "战友 Steam 好友代码需为 5–20 位数字");
 });
 
 test("validateMeForm：昵称不改、密码留空不改、其余字段必填", () => {
@@ -180,17 +215,18 @@ test("validateMeForm：昵称不改、密码留空不改、其余字段必填", 
       mmr: 5000,
       steam_friend_code: "123456",
       positions: [4, 5],
-      allies: ["阿强"],
+      allies: ["11111222223"],
       rivals: [],
       intro: "hi",
       willing_captain: false,
     },
-    { ownNickname: "小明" },
+    { ownSteamCode: "123456" },
   );
   assert.equal(ok.ok, true);
   assert.equal("password" in ok.payload, false);
   assert.deepEqual(ok.payload.positions, [4, 5]);
   assert.equal(ok.payload.mmr, 5000);
+  assert.deepEqual(ok.payload.allies, ["11111222223"]);
 
   const withPw = validateMeForm(
     {
@@ -203,7 +239,7 @@ test("validateMeForm：昵称不改、密码留空不改、其余字段必填", 
       intro: "",
       willing_captain: true,
     },
-    { ownNickname: "小明" },
+    { ownSteamCode: "123456" },
   );
   assert.equal(withPw.ok, true);
   assert.equal(withPw.payload.password, "newpass1");
@@ -215,18 +251,34 @@ test("validateMeForm：昵称不改、密码留空不改、其余字段必填", 
       mmr: 0,
       steam_friend_code: "12",
       positions: [],
-      allies: ["小明"],
+      allies: ["123456"],
       rivals: [],
       intro: "",
       willing_captain: false,
     },
-    { ownNickname: "小明" },
+    { ownSteamCode: "123456" },
   );
   assert.equal(bad.errors.password, "登录密码至少 6 位");
   assert.equal(bad.errors.mmr, "天梯分（MMR）需在 1–20000 之间");
   assert.equal(bad.errors.steam_friend_code, "Steam 好友代码需为 5–20 位数字");
   assert.equal(bad.errors.positions, "请至少选择 1 个常打位置");
   assert.equal(bad.errors.allies, "不能把自己填为战友或宿敌");
+
+  // Changing the Steam code to match a relation entry is rejected by code.
+  const selfSteam = validateMeForm(
+    {
+      password: "",
+      mmr: 5000,
+      steam_friend_code: "22222333334",
+      positions: [1],
+      allies: ["22222333334"],
+      rivals: [],
+      intro: "",
+      willing_captain: false,
+    },
+    { ownSteamCode: "123456" },
+  );
+  assert.equal(selfSteam.errors.allies, "不能把自己填为战友或宿敌");
 });
 
 test("validateLoginForm", () => {

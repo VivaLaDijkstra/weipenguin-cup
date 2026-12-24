@@ -358,49 +358,54 @@ def test_bt_expected_and_format():
 # ===========================================================================
 
 
+def _code(pid: int) -> str:
+    return f"90000{pid:06d}"
+
+
 REL_PLAYERS = [
-    {"id": 1, "nickname": "alice", "status": "registered"},
-    {"id": 2, "nickname": "bob", "status": "active"},
-    {"id": 3, "nickname": "carol", "status": "registered"},
-    {"id": 4, "nickname": "dave", "status": "registered"},
-    {"id": 5, "nickname": "erin", "status": "withdrawn"},
+    {"id": 1, "nickname": "alice", "steam_friend_code": _code(1), "status": "registered"},
+    {"id": 2, "nickname": "bob", "steam_friend_code": _code(2), "status": "active"},
+    {"id": 3, "nickname": "carol", "steam_friend_code": _code(3), "status": "registered"},
+    {"id": 4, "nickname": "dave", "steam_friend_code": _code(4), "status": "registered"},
+    {"id": 5, "nickname": "erin", "steam_friend_code": _code(5), "status": "withdrawn"},
     {
         "id": 6,
         "nickname": "frank",
+        "steam_friend_code": _code(6),
         "status": "registered",
         "anonymized_at": "2026-12-01T00:00:00.000000+00:00",
     },
-    {"id": 7, "nickname": "grace", "status": "registered"},
-    {"id": 8, "nickname": "heidi", "status": "registered"},
-    {"id": 10, "nickname": "judy", "status": "registered"},
-    {"id": 11, "nickname": "kate", "status": "registered"},
+    {"id": 7, "nickname": "grace", "steam_friend_code": _code(7), "status": "registered"},
+    {"id": 8, "nickname": "heidi", "steam_friend_code": _code(8), "status": "registered"},
+    {"id": 10, "nickname": "judy", "steam_friend_code": _code(10), "status": "registered"},
+    {"id": 11, "nickname": "kate", "steam_friend_code": _code(11), "status": "registered"},
 ]
 
 REL_RAW = [
     # mutual ally -> bond
-    {"from_player": 1, "to_player": 2, "to_nickname": "bob", "kind": "ally"},
-    {"from_player": 2, "to_player": 1, "to_nickname": "alice", "kind": "ally"},
+    {"from_player": 1, "to_player": 2, "to_steam_id": _code(2), "kind": "ally"},
+    {"from_player": 2, "to_player": 1, "to_steam_id": _code(1), "kind": "ally"},
     # mutual rival -> grudge
-    {"from_player": 3, "to_player": 4, "to_nickname": "dave", "kind": "rival"},
-    {"from_player": 4, "to_player": 3, "to_nickname": "carol", "kind": "rival"},
+    {"from_player": 3, "to_player": 4, "to_steam_id": _code(4), "kind": "rival"},
+    {"from_player": 4, "to_player": 3, "to_steam_id": _code(3), "kind": "rival"},
     # mixed: 7 filled ally, 8 filled rival
-    {"from_player": 7, "to_player": 8, "to_nickname": "heidi", "kind": "ally"},
-    {"from_player": 8, "to_player": 7, "to_nickname": "grace", "kind": "rival"},
+    {"from_player": 7, "to_player": 8, "to_steam_id": _code(8), "kind": "ally"},
+    {"from_player": 8, "to_player": 7, "to_steam_id": _code(7), "kind": "rival"},
     # mixed: 10 filled rival, 11 filled ally
-    {"from_player": 10, "to_player": 11, "to_nickname": "kate", "kind": "rival"},
-    {"from_player": 11, "to_player": 10, "to_nickname": "judy", "kind": "ally"},
+    {"from_player": 10, "to_player": 11, "to_steam_id": _code(11), "kind": "rival"},
+    {"from_player": 11, "to_player": 10, "to_steam_id": _code(10), "kind": "ally"},
     # one-way (archived only)
-    {"from_player": 1, "to_player": 3, "to_nickname": "carol", "kind": "ally"},
-    {"from_player": 2, "to_player": 7, "to_nickname": "grace", "kind": "rival"},
+    {"from_player": 1, "to_player": 3, "to_steam_id": _code(3), "kind": "ally"},
+    {"from_player": 2, "to_player": 7, "to_steam_id": _code(7), "kind": "rival"},
     # self reference
-    {"from_player": 7, "to_player": 7, "to_nickname": "grace", "kind": "ally"},
+    {"from_player": 7, "to_player": 7, "to_steam_id": _code(7), "kind": "ally"},
     # withdrawn / anonymized participants
-    {"from_player": 5, "to_player": 2, "to_nickname": "bob", "kind": "ally"},
-    {"from_player": 2, "to_player": 5, "to_nickname": "erin", "kind": "ally"},
-    {"from_player": 6, "to_player": 1, "to_nickname": "alice", "kind": "ally"},
-    {"from_player": 1, "to_player": 6, "to_nickname": "frank", "kind": "ally"},
-    # unresolved nickname
-    {"from_player": 3, "to_player": None, "to_nickname": "nobody", "kind": "ally"},
+    {"from_player": 5, "to_player": 2, "to_steam_id": _code(2), "kind": "ally"},
+    {"from_player": 2, "to_player": 5, "to_steam_id": _code(5), "kind": "ally"},
+    {"from_player": 6, "to_player": 1, "to_steam_id": _code(1), "kind": "ally"},
+    {"from_player": 1, "to_player": 6, "to_steam_id": _code(6), "kind": "ally"},
+    # unresolved Steam code
+    {"from_player": 3, "to_player": None, "to_steam_id": "99999999999", "kind": "ally"},
 ]
 
 
@@ -447,7 +452,7 @@ def test_parse_relations_mutual_mixed_oneway():
     assert edge_keys[(1, 3)] == "ally"
     assert edge_keys[(2, 7)] == "rival"
     assert (7, 7) not in edge_keys
-    # Withdrawn / anonymized players and unresolved nicknames never appear.
+    # Withdrawn / anonymized players and unresolved Steam codes never appear.
     for player_id in (5, 6):
         assert all(
             e["from_player"] != player_id and e["to_player"] != player_id
@@ -455,14 +460,14 @@ def test_parse_relations_mutual_mixed_oneway():
         )
 
 
-def test_parse_relations_resolves_nickname_and_target_eligibility():
+def test_parse_relations_resolves_steam_code_and_target_eligibility():
     players = [
-        {"id": 1, "nickname": "alice", "status": "registered"},
-        {"id": 2, "nickname": "bob", "status": "registered"},
+        {"id": 1, "nickname": "alice", "steam_friend_code": _code(1), "status": "registered"},
+        {"id": 2, "nickname": "bob", "steam_friend_code": _code(2), "status": "registered"},
     ]
     raw = [
-        {"from_player": 1, "to_player": None, "to_nickname": "bob", "kind": "ally"},
-        {"from_player": 2, "to_player": 1, "to_nickname": "alice", "kind": "ally"},
+        {"from_player": 1, "to_player": None, "to_steam_id": _code(2), "kind": "ally"},
+        {"from_player": 2, "to_player": 1, "to_steam_id": _code(1), "kind": "ally"},
     ]
     rows = rel.compute_season_relations(
         players, raw, season_id=7, resolved_at="2026-12-10T00:00:00.000000+00:00"
@@ -480,26 +485,26 @@ def test_parse_relations_resolves_nickname_and_target_eligibility():
         }
     ]
 
-    # A nickname pointing at a withdrawn/anonymized player is unresolved.
+    # A Steam code pointing at a withdrawn/anonymized player is unresolved.
     ineligible_players = [
-        {"id": 1, "nickname": "alice", "status": "registered"},
-        {"id": 2, "nickname": "bob", "status": "withdrawn"},
-        {"id": 3, "nickname": "carol", "status": "registered", "anonymized_at": "x"},
-        {"id": 4, "nickname": "dave", "status": "registered"},
+        {"id": 1, "steam_friend_code": _code(1), "status": "registered"},
+        {"id": 2, "steam_friend_code": _code(2), "status": "withdrawn"},
+        {"id": 3, "steam_friend_code": _code(3), "status": "registered", "anonymized_at": "x"},
+        {"id": 4, "steam_friend_code": _code(4), "status": "registered"},
     ]
     raw_ineligible = [
-        (1, None, "bob", "ally"),
-        (2, None, "alice", "ally"),
-        (1, None, "carol", "rival"),
-        (3, None, "alice", "rival"),
+        (1, None, _code(2), "ally"),
+        (2, None, _code(1), "ally"),
+        (1, None, _code(3), "rival"),
+        (3, None, _code(1), "rival"),
         # Explicit pointer to an anonymized id must not establish either.
-        (4, 3, "carol", "ally"),
-        (3, 4, "dave", "ally"),
+        (4, 3, _code(3), "ally"),
+        (3, 4, _code(4), "ally"),
     ]
     assert rel.parse_relations(ineligible_players, raw_ineligible) == []
 
-    # players=None trusts explicit to_player ids but cannot resolve nicknames.
-    raw_resolved = [(1, 2, "bob", "rival"), (2, 1, "alice", "rival")]
+    # players=None trusts explicit to_player ids but cannot resolve codes.
+    raw_resolved = [(1, 2, _code(2), "rival"), (2, 1, _code(1), "rival")]
     assert rel.parse_relations(None, raw_resolved) == [
         {
             "player_a": 1,
@@ -510,36 +515,49 @@ def test_parse_relations_resolves_nickname_and_target_eligibility():
             "b_fill": "rival",
         }
     ]
-    assert rel.parse_relations(None, [(1, None, "bob", "ally")]) == []
+    assert rel.parse_relations(None, [(1, None, _code(2), "ally")]) == []
+
+    # Nickname is no longer a matching key.
+    nickname_only_players = [
+        {"id": 1, "nickname": "alice", "steam_friend_code": _code(1), "status": "registered"},
+        {"id": 2, "nickname": "bob", "steam_friend_code": _code(2), "status": "registered"},
+    ]
+    assert (
+        rel.parse_relations(
+            nickname_only_players,
+            [{"from_player": 1, "to_player": None, "to_steam_id": "bob", "kind": "ally"}],
+        )
+        == []
+    )
 
 
-def test_parse_relations_duplicate_nickname_self_and_mapping_inputs():
-    # Duplicate nickname resolves deterministically to the lowest player id.
+def test_parse_relations_duplicate_steam_code_self_and_mapping_inputs():
+    # Duplicate Steam code resolves deterministically to the lowest player id.
     dup_players = [
-        {"id": 5, "nickname": "dup", "status": "registered"},
-        {"id": 2, "nickname": "dup", "status": "registered"},
+        {"id": 5, "steam_friend_code": "99990000001", "status": "registered"},
+        {"id": 2, "steam_friend_code": "99990000001", "status": "registered"},
     ]
     edges = rel.normalize_relations(
         dup_players,
-        [{"from_player": 1, "to_player": None, "to_nickname": "dup", "kind": "ally"}],
+        [{"from_player": 1, "to_player": None, "to_steam_id": "99990000001", "kind": "ally"}],
     )
     assert edges == [{"from_player": 1, "to_player": 2, "kind": "ally"}]
 
-    # Self-reference via nickname is dropped.
+    # Self-reference via Steam code is dropped.
     assert (
         rel.parse_relations(
-            [{"id": 1, "nickname": "alice"}],
+            [{"id": 1, "steam_friend_code": _code(1)}],
             [
-                {"from_player": 1, "to_player": None, "to_nickname": "alice", "kind": "ally"},
-                {"from_player": 1, "to_player": 1, "to_nickname": "alice", "kind": "ally"},
+                {"from_player": 1, "to_player": None, "to_steam_id": _code(1), "kind": "ally"},
+                {"from_player": 1, "to_player": 1, "to_steam_id": _code(1), "kind": "ally"},
             ],
         )
         == []
     )
 
-    # {id: nickname} and {nickname: id} mappings both resolve targets.
-    raw = [(1, 2, "bob", "ally"), (2, 1, "alice", "ally")]
-    assert rel.parse_relations({1: "alice", 2: "bob"}, raw) == [
+    # {id: steam_code} and {steam_code: id} mappings both resolve targets.
+    raw = [(1, None, _code(2), "ally"), (2, None, _code(1), "ally")]
+    assert rel.parse_relations({1: _code(1), 2: _code(2)}, raw) == [
         {
             "player_a": 1,
             "player_b": 2,
@@ -549,14 +567,14 @@ def test_parse_relations_duplicate_nickname_self_and_mapping_inputs():
             "b_fill": "ally",
         }
     ]
-    assert rel.parse_relations({"alice": 1, "bob": 2}, raw) == rel.parse_relations(
-        {1: "alice", 2: "bob"}, raw
+    assert rel.parse_relations({_code(1): 1, _code(2): 2}, raw) == rel.parse_relations(
+        {1: _code(1), 2: _code(2)}, raw
     )
 
     with pytest.raises(ValueError):
         rel.parse_relations(
             None,
-            [{"from_player": 1, "to_player": 2, "to_nickname": "b", "kind": "enemy"}],
+            [{"from_player": 1, "to_player": 2, "to_steam_id": _code(2), "kind": "enemy"}],
         )
 
 

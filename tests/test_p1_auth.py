@@ -118,8 +118,8 @@ def test_signup_happy_path_cookie_session_and_relations(app_client, fixed_clock)
         app_client,
         nickname="  测试  玩家  ",
         positions=[3, 1, 3],
-        allies=["  朋友甲  ", ""],
-        rivals=["宿敌乙"],
+        allies=["  11111222223  ", ""],
+        rivals=["22222333334"],
         intro="  你好 \n 世界  ",
         willing_captain=True,
     )
@@ -164,20 +164,20 @@ def test_signup_happy_path_cookie_session_and_relations(app_client, fixed_clock)
     assert session_rows[0]["expires_at"] == now_ms // 1000 + 7 * 86400
 
     relations = _rows(
-        "SELECT from_player, to_player, to_nickname, kind FROM player_relations "
+        "SELECT from_player, to_player, to_steam_id, kind FROM player_relations "
         "ORDER BY id"
     )
     assert relations == [
         {
             "from_player": player["id"],
             "to_player": None,
-            "to_nickname": "朋友甲",
+            "to_steam_id": "11111222223",
             "kind": "ally",
         },
         {
             "from_player": player["id"],
             "to_player": None,
-            "to_nickname": "宿敌乙",
+            "to_steam_id": "22222333334",
             "kind": "rival",
         },
     ]
@@ -194,8 +194,8 @@ def test_signup_happy_path_cookie_session_and_relations(app_client, fixed_clock)
     assert me["intro"] == "你好 世界"
     assert me["steam_friend_code"] == "123456789"
     assert me["willing_captain"] is True
-    assert me["allies"] == ["朋友甲"]
-    assert me["rivals"] == ["宿敌乙"]
+    assert me["allies"] == ["11111222223"]
+    assert me["rivals"] == ["22222333334"]
     assert me["role"] == "player"
     assert me["season_status"] == "signup"
     assert me["can_edit"] is True
@@ -220,6 +220,8 @@ def test_signup_happy_path_cookie_session_and_relations(app_client, fixed_clock)
         "can_edit": True,
     }
     assert "123456789" not in home_resp.text
+    assert "11111222223" not in home_resp.text
+    assert "22222333334" not in home_resp.text
     assert "scrypt" not in home_resp.text
     assert PASSWORD not in home_resp.text
 
@@ -228,33 +230,38 @@ def test_relation_to_registered_player_resolved_unknown_stays_pending(
     app_client, fixed_clock
 ):
     _create_season()
-    assert _signup(app_client, nickname="已报名者").status_code == 200
+    assert (
+        _signup(
+            app_client, nickname="已报名者", steam_friend_code="55555666667"
+        ).status_code
+        == 200
+    )
     target = _rows("SELECT id FROM players WHERE nickname = '已报名者'")[0]
 
     assert (
         _signup(
             app_client,
             nickname="填写者",
-            allies=["已报名者", "尚未报名者"],
-            rivals=["never-seen"],
+            allies=["55555666667", "77777888889"],
+            rivals=["99999000001"],
         ).status_code
         == 200
     )
     filler = _rows("SELECT id FROM players WHERE nickname = '填写者'")[0]
     relations = {
-        row["to_nickname"]: row
+        row["to_steam_id"]: row
         for row in _rows(
-            "SELECT to_player, to_nickname, kind FROM player_relations "
+            "SELECT to_player, to_steam_id, kind FROM player_relations "
             "WHERE from_player = :pid",
             {"pid": filler["id"]},
         )
     }
-    assert relations["已报名者"]["to_player"] == target["id"]
-    assert relations["已报名者"]["kind"] == "ally"
-    assert relations["尚未报名者"]["to_player"] is None
-    assert relations["尚未报名者"]["kind"] == "ally"
-    assert relations["never-seen"]["to_player"] is None
-    assert relations["never-seen"]["kind"] == "rival"
+    assert relations["55555666667"]["to_player"] == target["id"]
+    assert relations["55555666667"]["kind"] == "ally"
+    assert relations["77777888889"]["to_player"] is None
+    assert relations["77777888889"]["kind"] == "ally"
+    assert relations["99999000001"]["to_player"] is None
+    assert relations["99999000001"]["kind"] == "rival"
 
 
 @pytest.mark.parametrize(
@@ -284,13 +291,16 @@ def test_relation_to_registered_player_resolved_unknown_stays_pending(
         ({"positions": ["x"]}, "1–5"),
         ({"positions": [True]}, "1–5"),
         ({"intro": "字" * 121}, "120"),
-        ({"allies": ["甲", "乙", "丙"]}, "最多"),
-        ({"rivals": ["甲", "乙", "丙"]}, "最多"),
-        ({"allies": ["测试玩家"]}, "自己"),
-        ({"rivals": ["  测试玩家  "]}, "自己"),
-        ({"allies": ["某人"], "rivals": ["某人"]}, "同时"),
-        ({"allies": ["某人", "某人"]}, "重复"),
-        ({"allies": "某人"}, "列表"),
+        ({"allies": ["11111", "22222", "33333"]}, "最多"),
+        ({"rivals": ["11111", "22222", "33333"]}, "最多"),
+        ({"allies": ["123456789"]}, "自己"),
+        ({"rivals": ["  123456789  "]}, "自己"),
+        ({"allies": ["11111"], "rivals": ["11111"]}, "同时"),
+        ({"allies": ["11111", "11111"]}, "重复"),
+        ({"allies": ["1234"]}, "5–20"),
+        ({"allies": ["abcde"]}, "5–20"),
+        ({"allies": ["1" * 21]}, "5–20"),
+        ({"allies": "11111"}, "列表"),
         ({"allies": [123]}, "格式"),
         ({"willing_captain": "yes"}, "布尔"),
     ],
@@ -383,7 +393,9 @@ def test_signup_closed_registration_409(app_client, fixed_clock):
 
 def test_relation_changes_write_audit_logs(app_client, fixed_clock):
     _create_season()
-    resp = _signup(app_client, allies=["阿明"], rivals=["阿强"])
+    resp = _signup(
+        app_client, allies=["11111222223"], rivals=["22222333334"]
+    )
     assert resp.status_code == 200, resp.text
     player_id = int(_scalar("SELECT id FROM players WHERE nickname = '测试玩家'"))
     rows = _rows(
@@ -396,11 +408,15 @@ def test_relation_changes_write_audit_logs(app_client, fixed_clock):
     assert rows[0]["target_type"] == "player"
     assert rows[0]["target_id"] == player_id
     assert json.loads(rows[0]["payload"]) == {
-        "allies": ["阿明"],
-        "rivals": ["阿强"],
+        "allies_count": 1,
+        "rivals_count": 1,
     }
+    assert "11111222223" not in (rows[0]["payload"] or "")
+    assert "22222333334" not in (rows[0]["payload"] or "")
 
-    put = app_client.put("/api/me", json={"allies": [], "rivals": ["阿强", "阿伟"]})
+    put = app_client.put(
+        "/api/me", json={"allies": [], "rivals": ["22222333334", "33333444445"]}
+    )
     assert put.status_code == 200, put.text
     updates = _rows(
         "SELECT actor_type, actor_id, target_type, target_id, payload "
@@ -412,9 +428,11 @@ def test_relation_changes_write_audit_logs(app_client, fixed_clock):
     assert updates[0]["target_type"] == "player"
     assert updates[0]["target_id"] == player_id
     assert json.loads(updates[0]["payload"]) == {
-        "allies": [],
-        "rivals": ["阿强", "阿伟"],
+        "allies_count": 0,
+        "rivals_count": 2,
     }
+    assert "22222333334" not in (updates[0]["payload"] or "")
+    assert "33333444445" not in (updates[0]["payload"] or "")
 
     # Updating non-relation fields must not create a relation audit row.
     assert app_client.put("/api/me", json={"mmr": 5001}).status_code == 200
@@ -423,8 +441,18 @@ def test_relation_changes_write_audit_logs(app_client, fixed_clock):
 
 def test_deleted_or_anonymized_nickname_cannot_be_reused(app_client, fixed_clock):
     _create_season()
-    assert _signup(app_client, nickname="被删选手").status_code == 200
-    assert _signup(app_client, nickname="被匿名选手").status_code == 200
+    assert (
+        _signup(
+            app_client, nickname="被删选手", steam_friend_code="70000000001"
+        ).status_code
+        == 200
+    )
+    assert (
+        _signup(
+            app_client, nickname="被匿名选手", steam_friend_code="70000000002"
+        ).status_code
+        == 200
+    )
     with db.write_connect() as conn:
         for nickname in ("被删选手", "被匿名选手"):
             pid = conn.execute(
@@ -500,7 +528,12 @@ def test_invite_gating_and_cookie(app_client, fixed_clock, monkeypatch):
     assert app_client.cookies.get(session.INVITE_COOKIE) == "invite-123"
 
     # Cookie alone satisfies signup.
-    first = _signup(app_client, nickname="有邀请甲", headers={"x-forwarded-for": "203.0.113.11"})
+    first = _signup(
+        app_client,
+        nickname="有邀请甲",
+        steam_friend_code="71000000001",
+        headers={"x-forwarded-for": "203.0.113.11"},
+    )
     assert first.status_code == 200
 
     # Body invite_code works without cookie.
@@ -508,6 +541,7 @@ def test_invite_gating_and_cookie(app_client, fixed_clock, monkeypatch):
     second = _signup(
         app_client,
         nickname="有邀请乙",
+        steam_friend_code="71000000002",
         invite_code="invite-123",
         headers={"x-forwarded-for": "203.0.113.12"},
     )
@@ -518,6 +552,7 @@ def test_invite_gating_and_cookie(app_client, fixed_clock, monkeypatch):
     third = _signup(
         app_client,
         nickname="有邀请丙",
+        steam_friend_code="71000000003",
         invite_code="bad-code",
         headers={"x-forwarded-for": "203.0.113.13"},
     )
@@ -531,7 +566,12 @@ def test_invite_gating_and_cookie(app_client, fixed_clock, monkeypatch):
     assert no_gate.status_code == 200
     assert no_gate.json() == {"ok": True}
     assert "set-cookie" not in no_gate.headers
-    fourth = _signup(app_client, nickname="无邀请丁", headers={"x-forwarded-for": "203.0.113.14"})
+    fourth = _signup(
+        app_client,
+        nickname="无邀请丁",
+        steam_friend_code="71000000004",
+        headers={"x-forwarded-for": "203.0.113.14"},
+    )
     assert fourth.status_code == 200
 
 
@@ -624,7 +664,12 @@ def test_login_success_wrong_password_hash_and_missing(app_client, fixed_clock):
     assert app_client.get("/api/me").status_code == 200
 
     # Same password for two users yields different per-user salts/hashes.
-    assert _signup(app_client, nickname="登录乙").status_code == 200
+    assert (
+        _signup(
+            app_client, nickname="登录乙", steam_friend_code="72000000002"
+        ).status_code
+        == 200
+    )
     other_hash = _scalar("SELECT password_hash FROM players WHERE nickname = '登录乙'")
     assert other_hash != stored_hash
     assert other_hash.startswith("scrypt$")
@@ -785,15 +830,23 @@ def test_put_me_updates_relations_password_and_locks_after_close(
     app_client, fixed_clock
 ):
     _create_season()
-    assert _signup(app_client, nickname="已报名对手", mmr=4100).status_code == 200
+    assert (
+        _signup(
+            app_client,
+            nickname="已报名对手",
+            mmr=4100,
+            steam_friend_code="55555666667",
+        ).status_code
+        == 200
+    )
     target_id = _scalar("SELECT id FROM players WHERE nickname = '已报名对手'")
 
     assert (
         _signup(
             app_client,
             nickname="资料用户",
-            allies=["朋友甲"],
-            rivals=["宿敌乙"],
+            allies=["11111222223"],
+            rivals=["22222333334"],
         ).status_code
         == 200
     )
@@ -822,8 +875,8 @@ def test_put_me_updates_relations_password_and_locks_after_close(
     assert me["steam_friend_code"] == "987654321"
     assert me["willing_captain"] is True
     assert me["nickname"] == "资料用户"
-    assert me["allies"] == ["朋友甲"]
-    assert me["rivals"] == ["宿敌乙"]
+    assert me["allies"] == ["11111222223"]
+    assert me["rivals"] == ["22222333334"]
     row = _rows("SELECT * FROM players WHERE id = :id", {"id": my_id})[0]
     assert row["created_at"] == created_at
     assert row["updated_at"] == "2026-01-01T00:00:01.000000+00:00"
@@ -838,42 +891,61 @@ def test_put_me_updates_relations_password_and_locks_after_close(
     # Relations: provided kinds are replaced, pending targets stored with NULL id.
     rel = app_client.put(
         "/api/me",
-        json={"allies": ["已报名对手", "待报名甲"], "rivals": []},
+        json={"allies": ["55555666667", "77777888889"], "rivals": []},
     )
     assert rel.status_code == 200
     assert rel.json() == {"ok": True}
     rel_rows = _rows(
-        "SELECT to_player, to_nickname, kind FROM player_relations "
+        "SELECT to_player, to_steam_id, kind FROM player_relations "
         "WHERE from_player = :pid ORDER BY id",
         {"pid": my_id},
     )
-    assert rel_rows[0]["to_nickname"] == "已报名对手"
+    assert rel_rows[0]["to_steam_id"] == "55555666667"
     assert rel_rows[0]["to_player"] == target_id
     assert rel_rows[0]["kind"] == "ally"
-    assert rel_rows[1]["to_nickname"] == "待报名甲"
+    assert rel_rows[1]["to_steam_id"] == "77777888889"
     assert rel_rows[1]["to_player"] is None
     assert rel_rows[1]["kind"] == "ally"
     me = app_client.get("/api/me").json()
-    assert me["allies"] == ["已报名对手", "待报名甲"]
+    assert me["allies"] == ["55555666667", "77777888889"]
     assert me["rivals"] == []
 
     # Only provided kind is replaced; the other is preserved.
-    assert app_client.put("/api/me", json={"rivals": ["朋友丙"]}).status_code == 200
+    assert app_client.put("/api/me", json={"rivals": ["33333444445"]}).status_code == 200
     me = app_client.get("/api/me").json()
-    assert me["allies"] == ["已报名对手", "待报名甲"]
-    assert me["rivals"] == ["朋友丙"]
+    assert me["allies"] == ["55555666667", "77777888889"]
+    assert me["rivals"] == ["33333444445"]
 
     # Cross-kind conflict against existing relations is rejected.
-    conflict = app_client.put("/api/me", json={"allies": ["朋友丙"]})
+    conflict = app_client.put("/api/me", json={"allies": ["33333444445"]})
     assert conflict.status_code == 400
     assert "同时" in conflict.json()["detail"]
-    self_rel = app_client.put("/api/me", json={"allies": ["资料用户"]})
+    self_rel = app_client.put("/api/me", json={"allies": ["987654321"]})
     assert self_rel.status_code == 400
-    too_many = app_client.put("/api/me", json={"allies": ["甲", "乙", "丙"]})
+    dup_rel = app_client.put("/api/me", json={"allies": ["11111", "11111"]})
+    assert dup_rel.status_code == 400
+    assert "重复" in dup_rel.json()["detail"]
+    bad_rel = app_client.put("/api/me", json={"allies": ["abc"]})
+    assert bad_rel.status_code == 400
+    assert "5–20" in bad_rel.json()["detail"]
+    too_many = app_client.put(
+        "/api/me", json={"allies": ["11111", "22222", "33333"]}
+    )
     assert too_many.status_code == 400
+    # Changing own Steam code must not collide with an effective relation code.
+    steam_self = app_client.put("/api/me", json={"steam_friend_code": "33333444445"})
+    assert steam_self.status_code == 400
+    assert "自己" in steam_self.json()["detail"]
+    steam_self2 = app_client.put(
+        "/api/me",
+        json={"steam_friend_code": "33333444445", "allies": []},
+    )
+    assert steam_self2.status_code == 400
+    assert "自己" in steam_self2.json()["detail"]
     me = app_client.get("/api/me").json()
-    assert me["allies"] == ["已报名对手", "待报名甲"]
-    assert me["rivals"] == ["朋友丙"]
+    assert me["allies"] == ["55555666667", "77777888889"]
+    assert me["rivals"] == ["33333444445"]
+    assert me["steam_friend_code"] == "987654321"
 
     # Password change.
     old_hash = _scalar("SELECT password_hash FROM players WHERE id = :id", {"id": my_id})
@@ -1337,3 +1409,130 @@ def test_players_service_public_serializer_redacts_private_fields():
     assert "999888777" not in serialized
     assert "scrypt" not in serialized
     assert "wx" not in serialized
+
+
+# ---------------------------------------------------------------------------
+# Steam-code identity: uniqueness and relation matching
+# ---------------------------------------------------------------------------
+
+
+def test_steam_friend_code_unique_on_signup_and_me_update(app_client, fixed_clock):
+    _create_season()
+    assert (
+        _signup(
+            app_client, nickname="甲", steam_friend_code="55555666667"
+        ).status_code
+        == 200
+    )
+
+    dup = _signup(
+        app_client,
+        nickname="乙",
+        steam_friend_code="55555666667",
+        headers={"x-forwarded-for": "203.0.113.61"},
+    )
+    assert dup.status_code == 409
+    assert dup.json()["code"] == "state_conflict"
+    assert dup.json()["detail"] == "该 Steam 好友代码已被其他报名者使用"
+    assert _scalar("SELECT COUNT(*) FROM players") == 1
+
+    # A second player may register with a different code.
+    assert (
+        _signup(
+            app_client,
+            nickname="丙",
+            steam_friend_code="55555666668",
+            headers={"x-forwarded-for": "203.0.113.62"},
+        ).status_code
+        == 200
+    )
+    # /api/me cannot take another eligible player's code.
+    upd = app_client.put("/api/me", json={"steam_friend_code": "55555666667"})
+    assert upd.status_code == 409
+    assert upd.json()["code"] == "state_conflict"
+    assert upd.json()["detail"] == "该 Steam 好友代码已被其他报名者使用"
+    # Saving one's own current code is allowed (self excluded).
+    same = app_client.put("/api/me", json={"steam_friend_code": "55555666668"})
+    assert same.status_code == 200, same.text
+    me = app_client.get("/api/me").json()
+    assert me["steam_friend_code"] == "55555666668"
+
+    # Withdrawn players are outside the eligible uniqueness pool.
+    with db.write_connect() as conn:
+        conn.execute(
+            text("UPDATE players SET status = 'withdrawn' WHERE nickname = '甲'")
+        )
+    freed = _signup(
+        app_client,
+        nickname="丁",
+        steam_friend_code="55555666667",
+        headers={"x-forwarded-for": "203.0.113.63"},
+    )
+    assert freed.status_code == 200, freed.text
+
+
+def test_relations_match_by_steam_code_after_nickname_change(
+    app_client, fixed_clock
+):
+    _create_season()
+    assert (
+        _signup(
+            app_client, nickname="选手A", steam_friend_code="60000000001"
+        ).status_code
+        == 200
+    )
+    a_id = int(_scalar("SELECT id FROM players WHERE nickname = '选手A'"))
+    assert (
+        _signup(
+            app_client, nickname="选手B", steam_friend_code="60000000002"
+        ).status_code
+        == 200
+    )
+    b_id = int(_scalar("SELECT id FROM players WHERE nickname = '选手B'"))
+
+    # Target's nickname changes before the filler submits; matching is by code.
+    with db.write_connect() as conn:
+        conn.execute(
+            text("UPDATE players SET nickname = '选手B改名' WHERE id = :id"),
+            {"id": b_id},
+        )
+
+    resp = _signup(
+        app_client,
+        nickname="选手C",
+        steam_friend_code="60000000003",
+        allies=["60000000002"],
+        rivals=["60000000001"],
+    )
+    assert resp.status_code == 200, resp.text
+    c_id = int(_scalar("SELECT id FROM players WHERE nickname = '选手C'"))
+    rel_rows = _rows(
+        "SELECT to_player, to_steam_id, kind FROM player_relations "
+        "WHERE from_player = :pid ORDER BY id",
+        {"pid": c_id},
+    )
+    assert rel_rows == [
+        {"to_player": b_id, "to_steam_id": "60000000002", "kind": "ally"},
+        {"to_player": a_id, "to_steam_id": "60000000001", "kind": "rival"},
+    ]
+
+    # Nicknames are no longer accepted as relation targets.
+    bad_nick = _signup(
+        app_client,
+        nickname="选手D",
+        steam_friend_code="60000000004",
+        allies=["选手A"],
+        headers={"x-forwarded-for": "203.0.113.64"},
+    )
+    assert bad_nick.status_code == 400
+    assert "5–20" in bad_nick.json()["detail"]
+
+    # /api/me exposes the caller's own entered codes; public home never does.
+    me = app_client.get("/api/me").json()
+    assert me["steam_friend_code"] == "60000000003"
+    assert me["allies"] == ["60000000002"]
+    assert me["rivals"] == ["60000000001"]
+    home = app_client.get("/api/home")
+    assert home.status_code == 200
+    for code in ("60000000001", "60000000002", "60000000003"):
+        assert code not in home.text

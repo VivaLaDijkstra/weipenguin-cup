@@ -142,15 +142,21 @@ def _add_players(
     return ids
 
 
-def _add_player_relation(from_id: int, to_id: int | None, to_nickname: str, kind: str) -> None:
+def _steam(player_id: int) -> str:
+    return _scalar(
+        "SELECT steam_friend_code FROM players WHERE id = :id", {"id": player_id}
+    )
+
+
+def _add_player_relation(from_id: int, to_id: int | None, to_steam_id: str, kind: str) -> None:
     with db.write_connect() as conn:
         conn.execute(
             text(
                 "INSERT INTO player_relations "
-                "  (from_player, to_player, to_nickname, kind) "
-                "VALUES (:f, :t, :nick, :kind)"
+                "  (from_player, to_player, to_steam_id, kind) "
+                "VALUES (:f, :t, :steam, :kind)"
             ),
-            {"f": from_id, "t": to_id, "nick": to_nickname, "kind": kind},
+            {"f": from_id, "t": to_id, "steam": to_steam_id, "kind": kind},
         )
 
 
@@ -332,14 +338,14 @@ def test_close_registration_resolves_relations_and_keeps_raw(db_path):
     sid = _create_season(status="signup")
     ids = _add_players(20, willing_first=5)
     p = ids  # p[0] == player 1 ...
-    _add_player_relation(p[0], p[1], "选手02", "rival")
-    _add_player_relation(p[1], p[0], "选手01", "rival")
-    _add_player_relation(p[2], p[3], "选手04", "ally")
-    _add_player_relation(p[3], p[2], "选手03", "ally")
-    _add_player_relation(p[0], p[4], "选手05", "ally")  # mixed: A ally, B rival
-    _add_player_relation(p[4], p[0], "选手01", "rival")
-    _add_player_relation(p[1], p[5], "选手06", "ally")  # one-way only
-    _add_player_relation(p[3], None, "尚未报名的人", "rival")  # unresolved target
+    _add_player_relation(p[0], p[1], _steam(p[1]), "rival")
+    _add_player_relation(p[1], p[0], _steam(p[0]), "rival")
+    _add_player_relation(p[2], p[3], _steam(p[3]), "ally")
+    _add_player_relation(p[3], p[2], _steam(p[2]), "ally")
+    _add_player_relation(p[0], p[4], _steam(p[4]), "ally")  # mixed: A ally, B rival
+    _add_player_relation(p[4], p[0], _steam(p[0]), "rival")
+    _add_player_relation(p[1], p[5], _steam(p[5]), "ally")  # one-way only
+    _add_player_relation(p[3], None, "99999999999", "rival")  # unresolved target
     raw_before = _rows("SELECT * FROM player_relations ORDER BY id")
     assert len(raw_before) == 8
 
@@ -375,9 +381,46 @@ def test_close_registration_resolves_relations_and_keeps_raw(db_path):
     raw_after = _rows("SELECT * FROM player_relations ORDER BY id")
     assert raw_after == raw_before
     unresolved = [
-        r for r in raw_after if r["to_player"] is None and r["to_nickname"] == "尚未报名的人"
+        r for r in raw_after if r["to_player"] is None and r["to_steam_id"] == "99999999999"
     ]
     assert len(unresolved) == 1
+
+
+def test_close_registration_matches_pending_relation_by_steam_code_after_nickname_change(
+    db_path,
+):
+    db.init_db()
+    clock.set_now_ms_for_tests(FIXED_NOW_MS)
+    sid = _create_season(status="signup")
+    ids = _add_players(20, willing_first=5)
+    codes = {pid: _steam(pid) for pid in ids}
+    # The target changes nickname before close; the raw relation is still
+    # pending (to_player NULL) and stores only the target's Steam code.
+    with db.write_connect() as conn:
+        conn.execute(
+            text("UPDATE players SET nickname = '改名后的选手02' WHERE id = :id"),
+            {"id": ids[1]},
+        )
+    _add_player_relation(ids[0], None, codes[ids[1]], "ally")
+    _add_player_relation(ids[1], None, codes[ids[0]], "ally")
+
+    with db.write_connect() as conn:
+        result = season_service.close_registration(conn)
+    assert result["relation_count"] == 1
+    assert result["bond_count"] == 1
+    rows = _rows(
+        "SELECT player_a, player_b, kind, origin FROM season_relations "
+        "WHERE season_id = :sid",
+        {"sid": sid},
+    )
+    assert rows == [
+        {
+            "player_a": ids[0],
+            "player_b": ids[1],
+            "kind": "bond",
+            "origin": "mutual_ally",
+        }
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -598,12 +641,12 @@ def test_reopen_registration_round_trip(db_path):
         score_lock_at=_iso(now_ms + DAY_MS),
     )
     ids = _add_players(20, willing_first=5)
-    names = {
-        r["id"]: r["nickname"]
-        for r in _rows("SELECT id, nickname FROM players")
+    codes = {
+        r["id"]: r["steam_friend_code"]
+        for r in _rows("SELECT id, steam_friend_code FROM players")
     }
-    _add_player_relation(ids[0], ids[1], names[ids[1]], "rival")
-    _add_player_relation(ids[1], ids[0], names[ids[0]], "rival")
+    _add_player_relation(ids[0], ids[1], codes[ids[1]], "rival")
+    _add_player_relation(ids[1], ids[0], codes[ids[0]], "rival")
     _add_season_relation(sid, ids[0], ids[1], "grudge")
 
     with db.write_connect() as conn:

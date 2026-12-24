@@ -183,6 +183,13 @@ def _nickname(player_id: int) -> str:
     )[0]["nickname"]
 
 
+def _steam(player_id: int) -> str:
+    return rows(
+        "SELECT steam_friend_code FROM players WHERE id = :pid",
+        {"pid": int(player_id)},
+    )[0]["steam_friend_code"]
+
+
 def _expected_honor_players(
     honors_body: dict[str, Any], code: str
 ) -> list[dict[str, Any]]:
@@ -957,13 +964,13 @@ def test_share_card_full_flow_stats_honors_grudges_and_privacy(
         conn.execute(
             text(
                 "INSERT INTO player_relations "
-                "  (from_player, to_player, to_nickname, kind) "
-                "VALUES (:a, :b, :nick, 'rival')"
+                "  (from_player, to_player, to_steam_id, kind) "
+                "VALUES (:a, :b, :steam, 'rival')"
             ),
             {
                 "a": grudge_a,
                 "b": oneway_target,
-                "nick": _nickname(oneway_target),
+                "steam": _steam(oneway_target),
             },
         )
 

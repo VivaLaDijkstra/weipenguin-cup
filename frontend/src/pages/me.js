@@ -94,7 +94,7 @@ export async function renderMe(view, ctx) {
     el(
       "p",
       { class: "meta" },
-      "战友 / 宿敌在报名截止时统一全表匹配：填了尚未报名的昵称会先暂存，截止时仍未匹配到的仅存档、不成立、不公开。",
+      "战友 / 宿敌按对方 Steam 好友代码匹配；截止时统一匹配，未匹配仅存档、不成立、不公开。",
     ),
   );
 
@@ -296,7 +296,7 @@ export async function renderMe(view, ctx) {
       ev.preventDefault();
       if (submitting) return;
       msg.clear();
-      const check = validateMeForm(fields.read(), { ownNickname: me.nickname });
+      const check = validateMeForm(fields.read(), { ownSteamCode: me.steam_friend_code || "" });
       fields.setErrors(check.errors);
       if (!check.ok) {
         msg.show(firstErrorMessage(check.errors), "error");

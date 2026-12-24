@@ -8,8 +8,9 @@ Validation rules follow FR-1.2/1.3/1.4 and dev-plan §6:
   (stdlib :mod:`hashlib`, per-user random salt);
 - MMR: integer 1–20000; Steam friend code: 5–20 digits (private);
 - positions: non-empty subset of {1..5}, stored as sorted CSV ``"1,2"``;
-- allies / rivals: <= 2 each, counterpart nicknames, never self, a person
-  cannot appear in both kinds, pending targets stay unresolved (NULL id);
+- allies / rivals: <= 2 each, counterpart Steam friend codes (5–20 digits),
+  never self, a person cannot appear in both kinds, pending targets stay
+  unresolved (NULL id);
 - intro: <= 120 chars after whitespace compression.
 
 Validation failures raise :class:`PlayerValidationError` (Chinese message);
@@ -201,16 +202,17 @@ def validate_willing_captain(value: Any) -> int:
     raise PlayerValidationError("愿意当话事人必须是布尔值")
 
 
-def validate_relation_names(
+def validate_relation_steam_ids(
     raw: Any,
     *,
     kind: str,
-    own_nickname: str | None = None,
+    own_steam_code: str | None = None,
     forbidden: Iterable[str] = (),
 ) -> list[str]:
-    """Validate one relation list (``allies``/``rivals``) and return cleaned names.
+    """Validate one relation list (``allies``/``rivals``) of Steam codes.
 
-    Blank entries are ignored (empty form slots are allowed); duplicates,
+    Blank entries are ignored (empty form slots are allowed); each non-blank
+    entry must be a 5–20 digit Steam friend code after trimming.  Duplicates,
     self references, cross-kind overlap and > 2 entries are rejected.
     """
     if kind not in ("ally", "rival"):
@@ -219,29 +221,35 @@ def validate_relation_names(
     if raw is None:
         return []
     if not isinstance(raw, (list, tuple)):
-        raise PlayerValidationError(f"{label}必须是昵称列表")
-    forbidden_set = {str(name) for name in forbidden}
-    names: list[str] = []
+        raise PlayerValidationError(f"{label}必须是 Steam 好友代码列表")
+    own_code = None if own_steam_code is None else str(own_steam_code).strip()
+    forbidden_set = {
+        str(code).strip() for code in forbidden if code is not None
+    }
+    codes: list[str] = []
     seen: set[str] = set()
     for item in raw:
         if not isinstance(item, str):
-            raise PlayerValidationError(f"{label}昵称格式不正确")
-        name = clean(item)
-        if not name:
+            raise PlayerValidationError(f"{label} Steam 好友代码格式不正确")
+        code = item.strip()
+        if not code:
             continue
-        if len(name) > NICKNAME_MAX_LEN:
-            raise PlayerValidationError(f"{label}昵称最多 {NICKNAME_MAX_LEN} 字")
-        if own_nickname is not None and name == own_nickname:
+        if not _STEAM_RE.fullmatch(code):
+            raise PlayerValidationError(
+                f"{label} Steam 好友代码需为 "
+                f"{STEAM_FRIEND_CODE_MIN_DIGITS}–{STEAM_FRIEND_CODE_MAX_DIGITS} 位数字"
+            )
+        if own_code is not None and code == own_code:
             raise PlayerValidationError("不能把自己填为战友或宿敌")
-        if name in seen:
+        if code in seen:
             raise PlayerValidationError(f"{label}不能重复填写同一人")
-        if name in forbidden_set:
+        if code in forbidden_set:
             raise PlayerValidationError("同一人不能同时填为战友和宿敌")
-        seen.add(name)
-        names.append(name)
-    if len(names) > MAX_RELATIONS_PER_KIND:
+        seen.add(code)
+        codes.append(code)
+    if len(codes) > MAX_RELATIONS_PER_KIND:
         raise PlayerValidationError(f"{label}最多填写 {MAX_RELATIONS_PER_KIND} 位")
-    return names
+    return codes
 
 
 def validate_signup_payload(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -257,11 +265,14 @@ def validate_signup_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     positions = validate_positions(data.get("positions"))
     intro = validate_intro(data.get("intro"))
     willing_captain = validate_willing_captain(data.get("willing_captain"))
-    allies = validate_relation_names(
-        data.get("allies"), kind="ally", own_nickname=nickname
+    allies = validate_relation_steam_ids(
+        data.get("allies"), kind="ally", own_steam_code=steam_friend_code
     )
-    rivals = validate_relation_names(
-        data.get("rivals"), kind="rival", own_nickname=nickname, forbidden=allies
+    rivals = validate_relation_steam_ids(
+        data.get("rivals"),
+        kind="rival",
+        own_steam_code=steam_friend_code,
+        forbidden=allies,
     )
     return {
         "nickname": nickname,
@@ -436,12 +447,12 @@ def player_role(
 def load_player_relations(conn: Connection, player_id: int) -> dict[str, list[str]]:
     """Return this player's own relation inputs grouped as ``allies`` / ``rivals``.
 
-    Only nicknames are returned: whether a target is already registered or
-    matched is never exposed.
+    Returns the Steam friend codes the player entered: whether a target is
+    already registered or matched is never exposed.
     """
     rows = conn.execute(
         text(
-            "SELECT to_nickname, kind FROM player_relations "
+            "SELECT to_steam_id, kind FROM player_relations "
             " WHERE from_player = :player_id ORDER BY id"
         ),
         {"player_id": int(player_id)},
@@ -449,26 +460,27 @@ def load_player_relations(conn: Connection, player_id: int) -> dict[str, list[st
     out: dict[str, list[str]] = {"allies": [], "rivals": []}
     for row in rows:
         if row["kind"] == "ally":
-            out["allies"].append(row["to_nickname"])
+            out["allies"].append(row["to_steam_id"])
         elif row["kind"] == "rival":
-            out["rivals"].append(row["to_nickname"])
+            out["rivals"].append(row["to_steam_id"])
     return out
 
 
 def _resolve_relation_target(
-    conn: Connection, nickname: str, self_player_id: int
+    conn: Connection, steam_code: str, self_player_id: int
 ) -> int | None:
-    """Resolve a counterpart nickname to an eligible player id, else ``None``."""
+    """Resolve a counterpart Steam friend code to an eligible player id, else ``None``."""
     row = conn.execute(
         text(
             "SELECT id FROM players "
-            " WHERE nickname = :nickname "
+            " WHERE steam_friend_code = :steam_code "
             "   AND status IN ('registered', 'active') "
             "   AND anonymized_at IS NULL "
             "   AND id <> :self_id "
+            " ORDER BY id "
             " LIMIT 1"
         ),
-        {"nickname": nickname, "self_id": int(self_player_id)},
+        {"steam_code": steam_code, "self_id": int(self_player_id)},
     ).first()
     return int(row[0]) if row is not None else None
 
@@ -476,22 +488,22 @@ def _resolve_relation_target(
 def _insert_relation_rows(
     conn: Connection,
     player_id: int,
-    names: list[str],
+    steam_ids: list[str],
     kind: str,
     created_at: str,
 ) -> None:
-    for name in names:
-        to_player = _resolve_relation_target(conn, name, player_id)
+    for steam_id in steam_ids:
+        to_player = _resolve_relation_target(conn, steam_id, player_id)
         conn.execute(
             text(
                 "INSERT INTO player_relations "
-                "  (from_player, to_player, to_nickname, kind, created_at) "
-                "VALUES (:from_player, :to_player, :to_nickname, :kind, :created_at)"
+                "  (from_player, to_player, to_steam_id, kind, created_at) "
+                "VALUES (:from_player, :to_player, :to_steam_id, :kind, :created_at)"
             ),
             {
                 "from_player": int(player_id),
                 "to_player": to_player,
-                "to_nickname": name,
+                "to_steam_id": steam_id,
                 "kind": kind,
                 "created_at": created_at,
             },
@@ -509,9 +521,9 @@ def replace_player_relations(
     """Replace the provided relation kinds for ``player_id``.
 
     ``None`` leaves that kind untouched; an empty list clears it.  Each new
-    nickname is resolved to an eligible player id when possible, otherwise
-    stored pending with ``to_player = NULL`` and ``to_nickname`` kept.
-    Must be called inside a write transaction.
+    Steam friend code is resolved to an eligible player id when possible,
+    otherwise stored pending with ``to_player = NULL`` and ``to_steam_id``
+    kept.  Must be called inside a write transaction.
     """
     timestamp = now if now is not None else clock.db_now()
     if allies is not None:
@@ -532,6 +544,31 @@ def replace_player_relations(
             {"player_id": int(player_id)},
         )
         _insert_relation_rows(conn, player_id, list(rivals), "rival", timestamp)
+
+
+def steam_friend_code_in_use(
+    conn: Connection,
+    steam_code: str,
+    *,
+    exclude_player_id: int | None = None,
+) -> bool:
+    """True when an eligible player already uses ``steam_code``.
+
+    Eligible = ``status IN ('registered','active')`` and not anonymized;
+    ``exclude_player_id`` lets ``/api/me`` ignore the caller's own row.
+    """
+    sql = (
+        "SELECT 1 FROM players "
+        " WHERE steam_friend_code = :steam_code "
+        "   AND status IN ('registered', 'active') "
+        "   AND anonymized_at IS NULL "
+    )
+    params: dict[str, Any] = {"steam_code": str(steam_code).strip()}
+    if exclude_player_id is not None:
+        sql += "   AND id <> :exclude_id "
+        params["exclude_id"] = int(exclude_player_id)
+    sql += " LIMIT 1"
+    return conn.execute(text(sql), params).first() is not None
 
 
 DELETED_NICKNAME_AUDIT_ACTIONS = ("ops.player_delete", "ops.player_anonymize")

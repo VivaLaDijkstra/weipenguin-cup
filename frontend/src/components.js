@@ -155,8 +155,9 @@ export function relationKindInputs(label, values = [], hint = "") {
   const inputs = [0, 1].map((idx) =>
     el("input", {
       type: "text",
-      placeholder: "对方参赛昵称（可留空）",
-      maxlength: "64",
+      placeholder: "对方 Steam 好友代码（可留空）",
+      inputmode: "numeric",
+      maxlength: "20",
       autocomplete: "off",
       "aria-label": `${label} 第 ${idx + 1} 位`,
       value: (values && values[idx]) || "",
@@ -268,7 +269,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   const allies = relationKindInputs(
     "战友（最多 2 位，可选）",
     v.allies || [],
-    "填对方参赛昵称；可填尚未报名者，截止时统一匹配；不能填自己。",
+    "填对方报名时填写的 Steam 好友代码（5–20 位数字）；可填尚未报名者，截止时统一匹配；不能填自己。把自己的好友代码发给对方即可。",
   );
   errorMap.allies = allies.node;
   container.append(allies.node);
@@ -276,7 +277,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   const rivals = relationKindInputs(
     "宿敌（最多 2 位，可选）",
     v.rivals || [],
-    "填对方参赛昵称；同一人不能同时填为战友和宿敌。",
+    "填对方 Steam 好友代码；同一人不能同时填为战友和宿敌（按好友代码判断）。",
   );
   errorMap.rivals = rivals.node;
   container.append(rivals.node);

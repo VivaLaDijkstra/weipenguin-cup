@@ -116,10 +116,10 @@ CREATE TABLE IF NOT EXISTS player_relations (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   from_player INTEGER NOT NULL REFERENCES players(id),
   to_player   INTEGER REFERENCES players(id),         -- 截止前可空（对方尚未报名）
-  to_nickname TEXT    NOT NULL,
+  to_steam_id TEXT    NOT NULL,                       -- 对方报名时填写的 Steam 好友代码（匹配键，不公开）
   kind        TEXT    NOT NULL CHECK (kind IN ('ally','rival')),
   created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00','now')),
-  UNIQUE (from_player, to_nickname),
+  UNIQUE (from_player, to_steam_id),
   CHECK (to_player IS NULL OR to_player <> from_player)
 );
 CREATE INDEX IF NOT EXISTS idx_player_relations_to ON player_relations(to_player);

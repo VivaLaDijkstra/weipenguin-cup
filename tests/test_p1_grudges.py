@@ -52,15 +52,19 @@ def _seed_players(count: int = 20, willing_first: int = 5) -> list[int]:
     return ids
 
 
-def _add_relation(a: int, b: int | None, to_nickname: str, kind: str) -> None:
+def _code(index: int) -> str:
+    return f"98765{index:05d}"
+
+
+def _add_relation(a: int, b: int | None, to_steam_id: str, kind: str) -> None:
     with db.write_connect() as conn:
         conn.execute(
             text(
                 "INSERT INTO player_relations "
-                "  (from_player, to_player, to_nickname, kind) "
-                "VALUES (:a, :b, :nick, :kind)"
+                "  (from_player, to_player, to_steam_id, kind) "
+                "VALUES (:a, :b, :steam, :kind)"
             ),
-            {"a": a, "b": b, "nick": to_nickname, "kind": kind},
+            {"a": a, "b": b, "steam": to_steam_id, "kind": kind},
         )
 
 
@@ -89,14 +93,14 @@ def test_grudges_shows_only_established_no_oneway_or_private_fields(
         )
     ids = _seed_players()
     # mutual rivals 01-02 -> grudge; mixed 01/05 -> grudge; mutual allies 03-04 -> bond.
-    _add_relation(ids[0], ids[1], "选手02", "rival")
-    _add_relation(ids[1], ids[0], "选手01", "rival")
-    _add_relation(ids[0], ids[4], "选手05", "ally")
-    _add_relation(ids[4], ids[0], "选手01", "rival")
-    _add_relation(ids[2], ids[3], "选手04", "ally")
-    _add_relation(ids[3], ids[2], "选手03", "ally")
+    _add_relation(ids[0], ids[1], _code(1), "rival")
+    _add_relation(ids[1], ids[0], _code(0), "rival")
+    _add_relation(ids[0], ids[4], _code(4), "ally")
+    _add_relation(ids[4], ids[0], _code(0), "rival")
+    _add_relation(ids[2], ids[3], _code(3), "ally")
+    _add_relation(ids[3], ids[2], _code(2), "ally")
     # One-way 02 -> 06 must never appear.
-    _add_relation(ids[1], ids[5], "选手06", "rival")
+    _add_relation(ids[1], ids[5], _code(5), "rival")
     with db.write_connect() as conn:
         season_service.close_registration(conn)
 
@@ -151,10 +155,10 @@ def test_grudges_encounter_aggregation_anonymized_and_settled_periods(
             ).scalar_one()
         )
     ids = _seed_players()
-    _add_relation(ids[0], ids[1], "选手02", "rival")
-    _add_relation(ids[1], ids[0], "选手01", "rival")
-    _add_relation(ids[0], ids[4], "选手05", "ally")
-    _add_relation(ids[4], ids[0], "选手01", "rival")
+    _add_relation(ids[0], ids[1], _code(1), "rival")
+    _add_relation(ids[1], ids[0], _code(0), "rival")
+    _add_relation(ids[0], ids[4], _code(4), "ally")
+    _add_relation(ids[4], ids[0], _code(0), "rival")
     with db.write_connect() as conn:
         season_service.close_registration(conn)
 

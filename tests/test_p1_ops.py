@@ -1146,20 +1146,25 @@ def test_delete_and_anonymize_thresholds_and_effects(
         signup_ip_hash="deadbeef",
     )
     other = ids[5]
+    other_steam = _scalar(
+        "SELECT steam_friend_code FROM players WHERE id = :id", {"id": other}
+    )
     with db.write_connect() as conn:
         conn.execute(
             text(
-                "INSERT INTO player_relations (from_player, to_player, to_nickname, kind) "
-                "VALUES (:f, :t, :n, 'ally')"
+                "INSERT INTO player_relations "
+                "  (from_player, to_player, to_steam_id, kind) "
+                "VALUES (:f, :t, :steam, 'ally')"
             ),
-            {"f": extra, "t": other, "n": "选手06"},
+            {"f": extra, "t": other, "steam": other_steam},
         )
         conn.execute(
             text(
-                "INSERT INTO player_relations (from_player, to_player, to_nickname, kind) "
-                "VALUES (:f, :t, :n, 'rival')"
+                "INSERT INTO player_relations "
+                "  (from_player, to_player, to_steam_id, kind) "
+                "VALUES (:f, :t, :steam, 'rival')"
             ),
-            {"f": other, "t": extra, "n": "额外玩家"},
+            {"f": other, "t": extra, "steam": "11111222223"},
         )
         session.issue_player_session(conn, extra)
         conn.execute(
@@ -1190,7 +1195,8 @@ def test_delete_and_anonymize_thresholds_and_effects(
     assert _scalar("SELECT COUNT(*) FROM players WHERE id = :id", {"id": extra}) == 0
     assert _scalar("SELECT COUNT(*) FROM player_relations WHERE from_player = :id", {"id": extra}) == 0
     other_rel = _rows(
-        "SELECT * FROM player_relations WHERE from_player = :f AND to_nickname = '额外玩家'",
+        "SELECT * FROM player_relations "
+        " WHERE from_player = :f AND to_steam_id = '11111222223'",
         {"f": other},
     )
     assert len(other_rel) == 1
@@ -1233,17 +1239,19 @@ def test_delete_and_anonymize_thresholds_and_effects(
     with db.write_connect() as conn:
         conn.execute(
             text(
-                "INSERT INTO player_relations (from_player, to_player, to_nickname, kind) "
-                "VALUES (:f, :t, :n, 'ally')"
+                "INSERT INTO player_relations "
+                "  (from_player, to_player, to_steam_id, kind) "
+                "VALUES (:f, :t, :steam, 'ally')"
             ),
-            {"f": victim, "t": other, "n": "选手06"},
+            {"f": victim, "t": other, "steam": other_steam},
         )
         conn.execute(
             text(
-                "INSERT INTO player_relations (from_player, to_player, to_nickname, kind) "
-                "VALUES (:f, :t, :n, 'rival')"
+                "INSERT INTO player_relations "
+                "  (from_player, to_player, to_steam_id, kind) "
+                "VALUES (:f, :t, :steam, 'rival')"
             ),
-            {"f": other, "t": victim, "n": "待匿名"},
+            {"f": other, "t": victim, "steam": "22222333334"},
         )
         session.issue_player_session(conn, victim)
         conn.execute(
@@ -1271,7 +1279,8 @@ def test_delete_and_anonymize_thresholds_and_effects(
     assert row["signup_ip_hash"] is None
     assert _scalar("SELECT COUNT(*) FROM player_relations WHERE from_player = :id", {"id": victim}) == 0
     to_victim = _rows(
-        "SELECT * FROM player_relations WHERE from_player = :f AND to_nickname = '待匿名'",
+        "SELECT * FROM player_relations "
+        " WHERE from_player = :f AND to_steam_id = '22222333334'",
         {"f": other},
     )
     assert len(to_victim) == 1 and to_victim[0]["to_player"] is None

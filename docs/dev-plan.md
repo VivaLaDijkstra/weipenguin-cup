@@ -402,7 +402,7 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `/honors` | 荣誉与名人堂 | 流动荣誉、赛季名人堂、当期海报/分享图片生成（FR-13） |
 | `/ops` | 运营台 | 口令登录；阶段/投票/结果/结算/替补/审计；结算页可生成当期海报与单局战报图片（FR-13.5） |
 
-- `vercel.json` rewrites 为每个新路由（及 `/period/:path*`、`/draft/:path*` 等前缀）加 `destination: /index.html`；导航 `index.html` 更新为：大厅 / 投票 / 本期 / 选人 / 对阵 / 排行榜 / 恩怨板。
+- `vercel.json` rewrites 为每个新路由（及 `/period/:path*`、`/draft/:path*` 等前缀）加 `destination: /index.html`；顶部一级导航收敛为四项：**首页 / 本期 / 榜单 / 荣誉**（登录/我的固定右上角）；一级内二级页签：本期（出勤 / 选人 / 对阵）、榜单（公示 / 排行榜）、荣誉（荣誉 / 恩怨）；单局战报只从对阵卡片进入；报名入口在首页当前阶段主 CTA（报名期），投票入口在 `captain_vote` 阶段首页主 CTA。
 
 ### 4.2 实时刷新与时钟
 - 轮询封装：`poll(fetchState, intervalMs)`；选人页：**当前话事人 1s、其他 2s**；出勤/投票页 2s、其余 5s；`document.hidden` 时暂停，`visibilitychange` 恢复；页面切换/卸载清理定时器；请求串行（上一次返回后再排下一次，避免堆积）。

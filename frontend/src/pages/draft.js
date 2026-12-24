@@ -3,6 +3,7 @@
 // 后台暂停、切页清理；倒计时文本本地每秒更新，不整页重绘。
 
 import { el } from "../dom.js";
+import { hubPageHeader, hubNav, periodHubStatuses, updateHubNav } from "../hub-nav.js";
 import { api, errorMessage } from "../api.js";
 import {
   card,
@@ -97,10 +98,20 @@ export async function renderDraft(view, ctx) {
   let honorTimer = null;
   let honorSignature = "";
 
-  const heading = pageHeading(
-    "选人页",
-    "4 位话事人按 1–2–3–4 / 4–3–2–1 蛇形顺序共 16 手，每手 60 秒；当前轮次话事人点候选卡即定、不可反悔。所有人可只读围观。",
-  );
+  const hub = hubNav("period", "draft", periodHubStatuses(initial && initial.period_status, {
+    picksMade:
+      initial && initial.status === "done"
+        ? 16
+        : initial && initial.status === "running"
+          ? Math.max(0, Number(initial.pick_no || 1) - 1)
+          : null,
+  }));
+  const heading = hubPageHeader({
+    title: "选人页",
+    subtitle: "蛇形选人 16 手 · 每手 60 秒 · 当前话事人点卡",
+    rule: "4 位话事人按 1–2–3–4 / 4–3–2–1 蛇形顺序共 16 手，每手 60 秒；当前轮次话事人点候选卡即定、不可反悔。所有人可只读围观。",
+    nav: hub,
+  });
   const msg = messageArea();
   const statusHost = el("div");
   const teamsHost = el("div");
@@ -711,6 +722,19 @@ export async function renderDraft(view, ctx) {
 
   // ---------- 状态应用与轮询 ----------
   function applyState(fresh, { force = false } = {}) {
+    if (fresh && typeof fresh === "object") {
+      updateHubNav(
+        hub,
+        periodHubStatuses(fresh.period_status, {
+          picksMade:
+            fresh.status === "done"
+              ? 16
+              : fresh.status === "running"
+                ? Math.max(0, Number(fresh.pick_no || 1) - 1)
+                : null,
+        }),
+      );
+    }
     const prev = data;
     if (
       fresh &&

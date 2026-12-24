@@ -3286,3 +3286,79 @@ header nav .nav-more-panel a:hover {
     transform: translateX(-50%);
   }
 }
+
+/* ---------- P6: hub-level secondary tabs ---------- */
+.hub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 14px;
+}
+
+.hub-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--accent);
+  text-decoration: none;
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.hub-tab.active {
+  background: #1d3357;
+  border-color: #4f7ec8;
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 0 0 1px rgba(91, 156, 255, 0.25);
+}
+
+/* ---------- P6: hub tab meta + single-line 4-item nav ---------- */
+.hub-tab {
+  gap: 8px;
+}
+.hub-tab-meta {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #a9b8cf;
+  font-size: 0.72rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.hub-tab-meta:empty {
+  display: none;
+}
+.hub-tab.active .hub-tab-meta {
+  background: rgba(255, 255, 255, 0.16);
+  color: #e8f1ff;
+}
+.hub-header .page-heading {
+  margin-bottom: 8px;
+}
+.hub-header .page-rule-fold {
+  margin: 0 0 10px;
+  border-top: none;
+  padding-top: 0;
+}
+
+@media (max-width: 639px) {
+  header nav {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 0 2px;
+    overflow-x: visible;
+  }
+  header nav a {
+    flex: 1 1 0;
+    min-width: 44px;
+    padding: 0 6px;
+  }
+}

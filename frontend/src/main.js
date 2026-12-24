@@ -6,7 +6,6 @@ import {
   APP_TITLE,
   FOOTER_NOTICE,
   NAV_ITEMS,
-  NAV_MORE_ITEMS,
   ROUTES,
   matchRoute,
   normalizePath,
@@ -132,10 +131,27 @@ function buildHeader(path) {
   header.append(buildAuth(path));
 
   const nav = el("nav", { "aria-label": "主导航" });
-  const navPath = path.startsWith("/report/") ? "/bracket" : path;
+  // 一级导航按用户任务分组：本期承载出勤/选人/对阵/战报，榜单承载公示/排行，荣誉承载荣誉/恩怨。
+  const navActiveFor = (href) => {
+    if (href === "/") return path === "/";
+    if (href === "/period") {
+      return (
+        path === "/period" ||
+        path === "/draft" ||
+        path === "/bracket" ||
+        path.startsWith("/report/")
+      );
+    }
+    if (href === "/standings") {
+      return path === "/standings" || path === "/scoreboard";
+    }
+    if (href === "/honors") {
+      return path === "/honors" || path === "/grudges";
+    }
+    return path === href || (href !== "/" && path.startsWith(`${href}/`));
+  };
   for (const [href, label] of NAV_ITEMS) {
-    const active =
-      navPath === href || (href !== "/" && navPath.startsWith(`${href}/`));
+    const active = navActiveFor(href);
     nav.append(
       el(
         "a",
@@ -148,39 +164,6 @@ function buildHeader(path) {
       ),
     );
   }
-  const moreActive =
-    NAV_MORE_ITEMS.some(
-      ([href]) => path === href || path.startsWith(`${href}/`),
-    ) || path.startsWith("/report/");
-  const more = el("details", { class: "nav-more" });
-  more.append(
-    el(
-      "summary",
-      {
-        class: `nav-more-btn${moreActive ? " active" : ""}`,
-        "aria-label": "更多页面入口",
-      },
-      "更多",
-    ),
-  );
-  const panel = el("div", { class: "nav-more-panel" });
-  for (const [href, label] of NAV_MORE_ITEMS) {
-    const active =
-      path === href || (href !== "/" && path.startsWith(`${href}/`));
-    panel.append(
-      el(
-        "a",
-        {
-          href,
-          class: active ? "active" : undefined,
-          "aria-current": active ? "page" : undefined,
-        },
-        label,
-      ),
-    );
-  }
-  more.append(panel);
-  nav.append(more);
   header.append(nav);
   return header;
 }

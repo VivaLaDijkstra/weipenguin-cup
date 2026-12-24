@@ -5,6 +5,7 @@
 //   我提的异议 / 举报、被举报提示与一次性说明、被异议申诉（若后端提供 disputes_against_me）。
 
 import { el } from "../dom.js";
+import { hubPageHeader, hubNav, standingsHubStatuses } from "../hub-nav.js";
 import { api, ApiError, errorMessage } from "../api.js";
 import {
   button,
@@ -51,6 +52,12 @@ export async function renderScoreboard(view, ctx) {
   } catch (err) {
     view.replaceChildren(loadErrorNode(err, () => ctx.reload()));
     return;
+  }
+  let standingsSummary = null;
+  try {
+    standingsSummary = await api.get("/api/standings?period=all");
+  } catch (_err) {
+    standingsSummary = null;
   }
 
   const loggedIn = Boolean(ctx.session.player);
@@ -107,10 +114,17 @@ export async function renderScoreboard(view, ctx) {
     });
   }
 
-  const heading = pageHeading(
-    "分数公示与异议",
-    "报名截止后公示 24 小时：公开昵称 / MMR / SP / 常打位置 / 自我介绍；Steam 好友代码永不公开。",
+  const hub = hubNav(
+    "standings",
+    "scoreboard",
+    standingsHubStatuses(payload ? payload.status : null, standingsSummary, payload && Array.isArray(payload.players) ? payload.players.length : null),
   );
+  const heading = hubPageHeader({
+    title: "分数公示与异议",
+    subtitle: "公开昵称 / MMR / SP / 位置 / 简介；Steam 好友代码永不公开",
+    rule: "报名截止后公示 24 小时：公开昵称 / MMR / SP / 常打位置 / 自我介绍；Steam 好友代码永不公开。公示期内可提分数异议/举报，到期自动锁定。",
+    nav: hub,
+  });
   const noticesHost = el("div");
   const contentHost = el("div");
   const mineHost = el("div");

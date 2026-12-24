@@ -7,6 +7,7 @@
 // 本页只读，不提供任何写操作。
 
 import { el } from "../dom.js";
+import { honorsHubStatuses, hubPageHeader, hubNav, updateHubNav } from "../hub-nav.js";
 import { api, ApiError, errorMessage } from "../api.js";
 import {
   button,
@@ -102,6 +103,12 @@ export async function renderHonors(view, ctx) {
     }
   }
 
+  let grudgesSummary = null;
+  try {
+    grudgesSummary = await api.get("/api/grudges");
+  } catch (_err) {
+    grudgesSummary = null;
+  }
   let data = initial;
   let lastKey = honorsFingerprint(initial);
   let pollError = "";
@@ -118,10 +125,13 @@ export async function renderHonors(view, ctx) {
   let posterSeq = 0;
   let posterTarget = { available: false, period: null, label: "", reason: "加载中…" };
 
-  const heading = pageHeading(
-    "荣誉与名人堂",
-    "流动荣誉每期正式结算后更新并保留各期记录，第一期开始时为空；积分相同共享名次、后续跳位（如 1、1、3）；空榜空缺，允许负分登顶；次数类纪录至少发生一次才颁发。正常完赛后生成赛季名人堂；提前结束时保留已确认各期记录，赛季大奖空缺。",
-  );
+  const hub = hubNav("honors", "honors", honorsHubStatuses(initial, grudgesSummary));
+  const heading = hubPageHeader({
+    title: "荣誉与名人堂",
+    subtitle: "流动荣誉 · 各期记录 · 赛季名人堂",
+    rule: "流动荣誉每期正式结算后更新并保留各期记录，第一期开始时为空；积分相同共享名次、后续跳位（如 1、1、3）；空榜空缺，允许负分登顶；次数类纪录至少发生一次才颁发。正常完赛后生成赛季名人堂；提前结束时保留已确认各期记录，赛季大奖空缺。",
+    nav: hub,
+  });
 
   const periodSelect = el("select", { "aria-label": "期次筛选" });
   const posterBtn = button("生成当期海报", {
@@ -617,6 +627,7 @@ export async function renderHonors(view, ctx) {
 
   // ---------- 主重绘 ----------
   function paint() {
+    updateHubNav(hub, honorsHubStatuses(data, grudgesSummary));
     syncControls();
     feedbackHost.replaceChildren();
     filterErrorShown = false;

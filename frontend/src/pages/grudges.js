@@ -6,6 +6,7 @@
 // 状态指纹变化才重绘主体，轮询错误仅在 poll-status 轻提示。
 
 import { el } from "../dom.js";
+import { honorsHubStatuses, hubPageHeader, hubNav, updateHubNav } from "../hub-nav.js";
 import { api, errorMessage } from "../api.js";
 import {
   card,
@@ -43,6 +44,12 @@ export async function renderGrudges(view, ctx) {
 
   const myIdRaw = ctx.session && ctx.session.player ? Number(ctx.session.player.player_id) : NaN;
   const myId = Number.isFinite(myIdRaw) ? myIdRaw : null;
+  let honorsSummary = null;
+  try {
+    honorsSummary = await api.get("/api/honors?period=all");
+  } catch (_err) {
+    honorsSummary = null;
+  }
   let data = initial;
   let lastKey = grudgesFingerprint(initial);
   let pollError = "";
@@ -51,10 +58,13 @@ export async function renderGrudges(view, ctx) {
   let inFlight = false;
   let pollSeq = 0;
 
-  const heading = pageHeading(
-    "恩怨板",
-    "只展示成立的关系：互填宿敌 / 互填战友，混填按宿敌算；单向填写仅存档、不公开。交手数据仅来自已结算期次。",
-  );
+  const hub = hubNav("honors", "grudges", honorsHubStatuses(honorsSummary, initial));
+  const heading = hubPageHeader({
+    title: "恩怨板",
+    subtitle: "只展示成立关系；单向填写仅存档、不公开",
+    rule: "只展示成立的关系：互填宿敌 / 互填战友，混填按宿敌算；单向填写仅存档、不公开。交手数据仅来自已结算期次。",
+    nav: hub,
+  });
   const summaryHost = el("div");
   const grudgesHost = el("div");
   const bondsHost = el("div");
@@ -227,6 +237,7 @@ export async function renderGrudges(view, ctx) {
   }
 
   function paint() {
+    updateHubNav(hub, honorsHubStatuses(honorsSummary, data));
     summaryHost.replaceChildren();
     grudgesHost.replaceChildren();
     bondsHost.replaceChildren();

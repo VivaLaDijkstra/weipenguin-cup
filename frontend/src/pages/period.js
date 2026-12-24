@@ -2,6 +2,7 @@
 // 在任 4 席点关车门/重新开门/清车/开始选人；每 2 秒串行轮询（后台暂停、切页清理）。
 
 import { el } from "../dom.js";
+import { hubPageHeader, hubNav, periodHubStatuses, updateHubNav } from "../hub-nav.js";
 import { api, errorMessage } from "../api.js";
 import {
   button,
@@ -96,10 +97,24 @@ export async function renderPeriod(view, ctx) {
   let honorTimer = null;
   let honorSignature = "";
 
-  const heading = pageHeading(
-    "本期出勤",
-    "每期同一天：话事人点「发车」入席（4/4 发车），报名者上车（前 16 位在车上、其余排队），在任 4 席 4/4「关车门」冻结 20 人名单，再 4/4「开始选人」。页面每 2 秒自动刷新。",
+  const initialPeriod = initial && initial.period ? initial.period : null;
+  const hub = hubNav(
+    "period",
+    "period",
+    periodHubStatuses(initialPeriod ? initialPeriod.status : null, {
+      onBoardCount:
+        initialPeriod && initialPeriod.boarding && Array.isArray(initialPeriod.boarding.on_board)
+          ? initialPeriod.boarding.on_board.length
+          : null,
+      rosterCount: initialPeriod && Array.isArray(initialPeriod.roster) ? initialPeriod.roster.length : null,
+    }),
   );
+  const heading = hubPageHeader({
+    title: "本期出勤",
+    subtitle: "话事人发车 · 宝可梦上车 · 4/4 关车门 · 4/4 开始选人",
+    rule: "每期同一天：话事人点「发车」入席（4/4 发车），报名者上车（前 16 位在车上、其余排队），在任 4 席 4/4「关车门」冻结 20 人名单，再 4/4「开始选人」。页面每 2 秒自动刷新。",
+    nav: hub,
+  });
   const msg = messageArea();
   const statusHost = el("div");
   const honorNoteHost = el("div");
@@ -890,6 +905,18 @@ export async function renderPeriod(view, ctx) {
   }
 
   function paint() {
+    if (data && data.period) {
+      updateHubNav(
+        hub,
+        periodHubStatuses(data.period.status, {
+          onBoardCount:
+            data.period.boarding && Array.isArray(data.period.boarding.on_board)
+              ? data.period.boarding.on_board.length
+              : null,
+          rosterCount: Array.isArray(data.period.roster) ? data.period.roster.length : null,
+        }),
+      );
+    }
     renderStatus();
     renderHonorNote();
     renderCaptains();

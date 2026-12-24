@@ -6,6 +6,7 @@
 // 状态指纹变化才重绘主体，保留当前筛选状态；轮询错误仅在 poll-status 提示。
 
 import { el } from "../dom.js";
+import { hubPageHeader, hubNav, standingsHubStatuses, updateHubNav } from "../hub-nav.js";
 import { api, ApiError, errorMessage } from "../api.js";
 import {
   button,
@@ -84,10 +85,17 @@ export async function renderStandings(view, ctx) {
   let inFlight = false;
   let requestSeq = 0;
 
-  const heading = pageHeading(
-    "排行榜",
-    "总榜 = 话事人 track + 宝可梦 track（含替补与候补话事人）；默认赛季累计，可按期筛选。称号明细含 0 分称号，负分照实显示，同分并列同名次。",
+  const hub = hubNav(
+    "standings",
+    "standings",
+    standingsHubStatuses(data && data.season ? data.season.status : null, data),
   );
+  const heading = hubPageHeader({
+    title: "排行榜",
+    subtitle: "话事人 track + 宝可梦 track · 同分并列 · 可按期查看",
+    rule: "总榜 = 话事人 track + 宝可梦 track（含替补与候补话事人）；默认赛季累计，可按期筛选。称号明细含 0 分称号，负分照实显示，同分并列同名次。",
+    nav: hub,
+  });
 
   const periodSelect = el("select", { "aria-label": "期次筛选" });
   const trackSelect = el("select", { "aria-label": "track 筛选" });
@@ -364,6 +372,7 @@ export async function renderStandings(view, ctx) {
   }
 
   function paint() {
+    updateHubNav(hub, standingsHubStatuses(data && data.season ? data.season.status : null, data));
     syncControls();
     feedbackHost.replaceChildren();
     filterErrorShown = false;

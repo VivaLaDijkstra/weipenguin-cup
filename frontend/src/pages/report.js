@@ -7,6 +7,7 @@
 // 结果更正或作废撤下时自动刷新为最新内容或 404 说明。
 
 import { el } from "../dom.js";
+import { hubPageHeader, hubNav, periodHubStatuses } from "../hub-nav.js";
 import { api, errorMessage } from "../api.js";
 import {
   button,
@@ -63,10 +64,11 @@ function errorStateKey(err) {
 }
 
 function renderInvalidMatchId(view, raw) {
-  const heading = pageHeading(
-    "单局战报",
-    "单场对局的称号得分明细、总榜名次变化与下一场已确定对阵。",
-  );
+  const heading = hubPageHeader({
+    title: "单局战报",
+    subtitle: "单场对局的称号明细、名次变化与下一场",
+    nav: hubNav("period", "bracket"),
+  });
   const wrap = card("场次编号不合法");
   const reason =
     raw === undefined || raw === null || raw === ""
@@ -121,10 +123,18 @@ export async function renderReport(view, ctx) {
     errorKey = errorStateKey(err);
   }
 
-  const heading = pageHeading(
-    "单局战报",
-    "单场对局的称号得分明细、总榜名次变化与下一场已确定对阵；录入结果后即可查看，暂定/正式自动更新。",
+  const reportPeriod = data && data.period ? data.period : null;
+  const hub = hubNav(
+    "period",
+    "bracket",
+    periodHubStatuses(reportPeriod ? reportPeriod.status : null, {}),
   );
+  const heading = hubPageHeader({
+    title: "单局战报",
+    subtitle: "称号明细 · 名次变化 · 下一场对阵",
+    rule: "单场对局的称号得分明细、总榜名次变化与下一场已确定对阵；录入结果后即可查看，暂定/正式自动更新。",
+    nav: hub,
+  });
   const statusHost = el("div");
   const shareHost = el("div");
   const sidesHost = el("div");

@@ -7,6 +7,7 @@
 // 赛果由运营在运营台录入/修改，本页不提供任何写操作按钮。
 
 import { el } from "../dom.js";
+import { hubPageHeader, hubNav, periodHubStatuses, updateHubNav } from "../hub-nav.js";
 import { api, ApiError, errorMessage } from "../api.js";
 import {
   card,
@@ -99,10 +100,13 @@ export async function renderBracket(view, ctx) {
     typeof window !== "undefined" && window.location ? window.location.search : "";
   let period = parseBracketQuery(initialSearch).period;
 
-  const heading = pageHeading(
-    "分组与对阵",
-    "4 队单败：半决赛 ×2 → 决赛；配对按成立恩怨期望手刃次数取最大，完全并列时随机抽签并公示可复核记录。开打前公示三套方案。",
-  );
+  const hub = hubNav("period", "bracket");
+  const heading = hubPageHeader({
+    title: "分组与对阵",
+    subtitle: "4 队单败 · 半决赛 ×2 → 决赛 · 点击场次看单局战报",
+    rule: "4 队单败：半决赛 ×2 → 决赛；配对按成立恩怨期望手刃次数取最大，完全并列时随机抽签并公示可复核记录。开打前公示三套方案。",
+    nav: hub,
+  });
 
   view.replaceChildren(loadingView("加载分组与对阵…"));
   let initial;
@@ -124,6 +128,12 @@ export async function renderBracket(view, ctx) {
   const myId = normalizeMyId(ctx);
 
   let data = initial;
+  function updateBracketHub(payload) {
+    const pp = payload && payload.period ? payload.period : null;
+    const matches = payload && Array.isArray(payload.matches) ? payload.matches.length : null;
+    updateHubNav(hub, periodHubStatuses(pp ? pp.status : null, { matchCount: matches }));
+  }
+  updateBracketHub(data);
   let lastKey = bracketFingerprint(initial);
   let pollError = "";
   let stopped = false;
@@ -576,6 +586,7 @@ export async function renderBracket(view, ctx) {
   }
 
   function paint() {
+    updateBracketHub(data);
     syncControls();
     if (periodError) {
       archivedHost.replaceChildren();

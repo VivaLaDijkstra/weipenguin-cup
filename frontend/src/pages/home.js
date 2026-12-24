@@ -223,6 +223,9 @@ export async function renderHome(view, ctx) {
             "div",
             { class: "hero-actions" },
             link(next.href, next.label, { class: "btn btn-primary hero-cta-btn" }),
+            next.href === "/standings"
+              ? link("/bracket", "查看本期对阵", { class: "btn btn-ghost btn-small" })
+              : null,
             my
               ? link("/me", "我的报名", { class: "btn btn-ghost btn-small" })
               : link("/login", "已有账号？登录", { class: "btn btn-ghost btn-small" }),
@@ -483,6 +486,7 @@ export async function renderHome(view, ctx) {
       ),
     );
 
+    nodes.push(statusCard);
     nodes.push(
       el(
         "details",
@@ -491,7 +495,6 @@ export async function renderHome(view, ctx) {
         el("div", { class: "home-all-links-body" }, quickGrid),
       ),
     );
-    nodes.push(statusCard);
 
     // ---- 我的身份 ----
     let meCard = card("我的身份");

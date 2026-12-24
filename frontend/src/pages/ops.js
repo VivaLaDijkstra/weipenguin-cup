@@ -3775,6 +3775,9 @@ function mountConsole(view, ctx, runtime, initialState) {
         errLabel: "海报生成失败",
       });
     });
+    function closeShare() {
+      if (shareModal) shareModal.close();
+    }
     function generateReportShare(match) {
       runShare({
         title: "单局战报",
@@ -3930,6 +3933,7 @@ function mountConsole(view, ctx, runtime, initialState) {
         shareReportHost,
         shareMatchesKey: null,
         generateReportShare,
+        closeShare,
         shareMsg,
       },
     };
@@ -4659,6 +4663,9 @@ function mountConsole(view, ctx, runtime, initialState) {
     const periodExists = Boolean(s.current_period || (data.period && data.period.period));
     if (!periodExists) {
       if (!ui.period || ui.period.periodId !== null) {
+        if (ui.period && ui.period.settle && typeof ui.period.settle.closeShare === "function") {
+          ui.period.settle.closeShare();
+        }
         periodHost.replaceChildren(
           sectionHeading("本期赛务", "当前没有期次。"),
           card(
@@ -4677,6 +4684,9 @@ function mountConsole(view, ctx, runtime, initialState) {
     }
     const periodId = s.current_period ? s.current_period.id : livePeriod.id;
     if (!ui.period || Number(ui.period.periodId) !== Number(periodId)) {
+      if (ui.period && ui.period.settle && typeof ui.period.settle.closeShare === "function") {
+        ui.period.settle.closeShare();
+      }
       buildPeriodUI(periodId);
     }
     renderPeriodSummary();

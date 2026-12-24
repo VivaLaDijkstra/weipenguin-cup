@@ -213,6 +213,8 @@ test("赛后首屏：正常决赛比分、MVP 与总榜亮点", () => {
   assert.equal(showcase.hasScore, true);
   assert.equal(showcase.isForfeit, false);
   assert.equal(showcase.reportHref, "/report/9");
+  assert.equal(showcase.reportLabel, "看决赛战报");
+  assert.equal(showcase.seasonFinished, false);
   assert.deepEqual(showcase.mvp.names, ["宝可梦01"]);
   assert.equal(showcase.mvp.value, 27);
   assert.deepEqual(showcase.standings.rows[0].highlights, ["领头鹅", "手刃 ×1"]);
@@ -241,6 +243,7 @@ test("赛后首屏：无比分只写胜者；判负照实标识；胜者在 b �
   assert.equal(noScore.hasScore, false);
   assert.equal(noScore.hasOpponent, true);
   assert.equal(noScore.reportHref, "/report/10");
+  assert.equal(noScore.reportLabel, "看决赛战报");
   assert.equal(noScore.mvp, null);
 
   const forfeit = buildHomeShowcase({
@@ -261,6 +264,15 @@ test("赛后首屏：无比分只写胜者；判负照实标识；胜者在 b �
   assert.equal(bWinner.scoreWinner, 2);
   assert.equal(bWinner.scoreLoser, 1);
   assert.equal(bWinner.loserLabel, "2 号种子队");
+
+  const noId = buildHomeShowcase({
+    bracket: { final: { ...base, id: null, status: "done", score_a: null, score_b: null } },
+    honors: {},
+    standings,
+    periodNo: 2,
+  });
+  assert.equal(noId.reportHref, "/bracket?period=2");
+  assert.equal(noId.reportLabel, "查看对阵");
 });
 
 test("赛后首屏：并列 MVP 保留多人；最终/总榜缺失退回 null", () => {
@@ -314,4 +326,33 @@ test("赛后首屏：并列 MVP 保留多人；最终/总榜缺失退回 null", 
     }),
     null,
   );
+});
+
+test("赛后首屏：正常 finished 标记赛季已结束，保留决赛与比分", () => {
+  const showcase = buildHomeShowcase({
+    bracket: {
+      final: {
+        id: 12,
+        stage: "final",
+        status: "done",
+        team_a: 1,
+        team_b: 2,
+        team_a_info: { seed_no: 1 },
+        team_b_info: { seed_no: 2 },
+        winner_team: 1,
+        score_a: 2,
+        score_b: 1,
+      },
+    },
+    honors: {},
+    standings: { rows: [{ rank: 1, nickname: "甲", total: 9, honors: [], titles: [] }] },
+    periodNo: 2,
+    season: { status: "finished", periods_total: 2 },
+  });
+  assert.equal(showcase.seasonFinished, true);
+  assert.equal(showcase.seasonStatus, "finished");
+  assert.equal(showcase.championLabel, "1 号种子队");
+  assert.equal(showcase.hasScore, true);
+  assert.equal(showcase.scoreWinner, 2);
+  assert.equal(showcase.scoreLoser, 1);
 });

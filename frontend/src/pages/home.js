@@ -1,6 +1,7 @@
 // 首页 `/`：赛后首屏（决赛结果 / 本期焦点 / 赛季总榜）、报名进度、阶段化主行动。
-// 赛后数据仅在期次已结算后按需读取 `/api/bracket`、`/api/honors`、`/api/standings`，
-// 按期缓存；读取失败或数据缺失时退回原行动入口。
+// 赛后数据仅在期次已结算后按需读取 `/api/bracket`、`/api/honors`、`/api/standings`；
+// 不跨刷新缓存（避免匿名化/扣分后旧昵称残留），停留期间每 30 秒与从后台返回时刷新；
+// 读取失败或数据缺失时退回原行动入口。
 
 import { el } from "../dom.js";
 import { api } from "../api.js";
@@ -11,8 +12,8 @@ import { buildHomeShowcase, homeNextAction, homeScoreSubText } from "../home-uti
 
 const SIGNUP_GOAL_PLAYERS = 20;
 const SIGNUP_GOAL_CAPTAINS = 4;
-const SHOWCASE_STORAGE_PREFIX = "wpc:home-showcase:";
-const showcaseMemory = new Map();
+const SHOWCASE_REFRESH_MS = 30000;
+const LEGACY_SHOWCASE_STORAGE_PREFIX = "wpc:home-showcase:";
 
 function showcaseKeyFor(data) {
   const season = data && data.season ? data.season : null;
@@ -22,39 +23,23 @@ function showcaseKeyFor(data) {
   if (season.status === "ended_early") return "";
   return [
     season.id !== undefined ? season.id : "s",
+    season.status || "",
     period.id !== undefined ? period.id : "p",
     period.period_no !== undefined ? period.period_no : "",
     period.settled_at || "",
   ].join("|");
 }
 
-function cachedShowcase(key) {
-  if (!key) return null;
-  if (showcaseMemory.has(key)) return showcaseMemory.get(key);
+function clearLegacyShowcaseStorage() {
+  // 旧版曾把赛后首屏（含昵称）写入 sessionStorage；新版不再落盘，并顺手清理历史残留。
   try {
-    if (typeof sessionStorage !== "undefined") {
-      const raw = sessionStorage.getItem(`${SHOWCASE_STORAGE_PREFIX}${key}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object" && parsed.championLabel) {
-          showcaseMemory.set(key, parsed);
-          return parsed;
-        }
-      }
+    if (typeof sessionStorage === "undefined") return;
+    const stale = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const key = sessionStorage.key(i);
+      if (key && key.startsWith(LEGACY_SHOWCASE_STORAGE_PREFIX)) stale.push(key);
     }
-  } catch (_err) {
-    /* ignore storage errors */
-  }
-  return null;
-}
-
-function storeShowcase(key, payload) {
-  if (!key || !payload) return;
-  showcaseMemory.set(key, payload);
-  try {
-    if (typeof sessionStorage !== "undefined") {
-      sessionStorage.setItem(`${SHOWCASE_STORAGE_PREFIX}${key}`, JSON.stringify(payload));
-    }
+    for (const key of stale) sessionStorage.removeItem(key);
   } catch (_err) {
     /* ignore storage errors */
   }
@@ -63,8 +48,6 @@ function storeShowcase(key, payload) {
 async function loadShowcaseFor(data) {
   const key = showcaseKeyFor(data);
   if (!key) return { key: "", showcase: null };
-  const cached = cachedShowcase(key);
-  if (cached) return { key, showcase: cached };
   const period = data.period;
   try {
     const [bracket, honors, standings] = await Promise.all([
@@ -79,7 +62,6 @@ async function loadShowcaseFor(data) {
       periodNo: period.period_no,
       season: data.season,
     });
-    if (showcase) storeShowcase(key, showcase);
     return { key, showcase };
   } catch (_err) {
     return { key, showcase: null };
@@ -147,7 +129,9 @@ function buildShowcaseView(showcase) {
         el(
           "p",
           { class: "home-result-kicker" },
-          `第 ${periodNo ?? "—"} 期 / ${showcase.isForfeit ? "决赛判负" : "决赛已结束"}`,
+          `${showcase.seasonFinished ? "赛季已结束 · " : ""}第 ${periodNo ?? "—"} 期 / ${
+            showcase.isForfeit ? "决赛判负" : "决赛已结束"
+          }`,
         ),
         el("h2", { class: "home-result-title" }, `${showcase.championLabel}夺冠`),
         resultScoreLine(showcase),
@@ -163,9 +147,12 @@ function buildShowcaseView(showcase) {
       "div",
       { class: "home-result-actions" },
       link("/standings", "看总榜", { class: "btn btn-primary home-result-primary" }),
+      showcase.seasonFinished
+        ? link("/honors", "赛季名人堂", { class: "btn home-hall-btn" })
+        : null,
       link(
         showcase.reportHref,
-        showcase.hasScore || showcase.isForfeit ? "看决赛战报" : "查看对阵",
+        showcase.reportLabel || (showcase.hasScore || showcase.isForfeit ? "看决赛战报" : "查看对阵"),
         { class: "home-result-report" },
       ),
     ),
@@ -290,7 +277,7 @@ function signupHero(data, next, my) {
     "section",
     { class: "hero-cta signup-hero" },
     el("span", { class: "hero-eyebrow" }, next.eyebrow),
-    el("h2", { class: "hero-title" }, my ? next.title : "报名参赛，凑满 20 人开赛"),
+    el("h2", { class: "hero-title" }, my ? next.title : "报名参赛"),
     el(
       "div",
       { class: "signup-stats" },
@@ -332,7 +319,7 @@ function signupHero(data, next, my) {
       { class: "hero-text signup-hero-text" },
       my
         ? "报名截止前可随时修改资料；也欢迎拉群友一起报名。"
-        : "开赛门槛：有效报名 ≥ 20 人，且愿意当话事人 ≥ 4 位。",
+        : "开赛门槛：有效报名 ≥ 20 人，且愿意当话事人 ≥ 4 位；达标后先公示 24 小时、再投票选话事人。",
     ),
     el(
       "div",
@@ -369,6 +356,7 @@ function genericHero(next, my) {
 }
 
 export async function renderHome(view, ctx) {
+  clearLegacyShowcaseStorage();
   view.replaceChildren(loadingView("加载赛事大厅…"));
   let data;
   try {
@@ -380,9 +368,11 @@ export async function renderHome(view, ctx) {
 
   let currentShowcaseKey = showcaseKeyFor(data);
   let showcase = null;
+  let showcaseFetchedAt = 0;
   if (currentShowcaseKey) {
     const loaded = await loadShowcaseFor(data);
     showcase = loaded.showcase;
+    showcaseFetchedAt = Date.now();
   }
 
   let scoreSubEl = null;
@@ -543,38 +533,61 @@ export async function renderHome(view, ctx) {
   paintHome(data, showcase);
 
   // 可见时每 5 秒同步大厅状态（停止于后台标签页；切页清理）。
+  // 赛后首屏数据同页停留期间每 30 秒、从后台返回时复读，避免匿名化/扣分后仍显示旧昵称；
+  // 全部请求串行执行 + 排队标记，防止慢请求乱序覆盖新结果。
   let stopped = false;
   let timer = null;
   let inFlight = false;
+  let pendingRefresh = false;
   let lastKey = homeKey(data);
   function schedule() {
     if (stopped || typeof document === "undefined" || document.hidden) return;
     if (timer !== null) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
-      pollOnce();
+      pollOnce(false);
     }, 5000);
   }
-  async function pollOnce() {
-    if (stopped || inFlight) return;
+  async function pollOnce(forceShowcase = false) {
+    if (stopped) return;
+    if (inFlight) {
+      if (forceShowcase) pendingRefresh = true;
+      return;
+    }
     inFlight = true;
     try {
       const fresh = await api.get("/api/home");
       if (stopped) return;
       const key = homeKey(fresh);
-      if (key !== lastKey) {
-        lastKey = key;
-        const nextKey = showcaseKeyFor(fresh);
-        if (nextKey !== currentShowcaseKey) {
-          currentShowcaseKey = nextKey;
-          if (nextKey) {
-            const loaded = await loadShowcaseFor(fresh);
-            if (stopped) return;
-            showcase = loaded.showcase;
-          } else {
-            showcase = null;
-          }
+      const keyChanged = key !== lastKey;
+      if (keyChanged) lastKey = key;
+      const nextKey = showcaseKeyFor(fresh);
+      const now = Date.now();
+      let nextShowcase = showcase;
+      let showcaseChanged = false;
+      if (nextKey !== currentShowcaseKey) {
+        showcaseChanged = true;
+        currentShowcaseKey = nextKey;
+        if (!nextKey) {
+          nextShowcase = null;
+          showcaseFetchedAt = now;
         }
+      }
+      const needsShowcase =
+        Boolean(nextKey) &&
+        (nextKey !== currentShowcaseKey ||
+          showcaseChanged ||
+          forceShowcase ||
+          now - showcaseFetchedAt >= SHOWCASE_REFRESH_MS);
+      if (needsShowcase) {
+        const loaded = await loadShowcaseFor(fresh);
+        if (stopped) return;
+        nextShowcase = loaded.showcase;
+        showcaseFetchedAt = Date.now();
+        showcaseChanged = true;
+      }
+      if (keyChanged || showcaseChanged) {
+        showcase = nextShowcase;
         paintHome(fresh, showcase);
       } else if (
         scoreSubEl &&
@@ -588,7 +601,16 @@ export async function renderHome(view, ctx) {
       /* 下一轮重试 */
     } finally {
       inFlight = false;
-      if (!stopped) schedule();
+      if (!stopped) {
+        const hidden = typeof document !== "undefined" && document.hidden;
+        if (pendingRefresh && !hidden) {
+          pendingRefresh = false;
+          pollOnce(true);
+        } else {
+          pendingRefresh = false;
+          schedule();
+        }
+      }
     }
   }
   function onVisibilityChange() {
@@ -600,7 +622,11 @@ export async function renderHome(view, ctx) {
       }
       return;
     }
-    pollOnce();
+    if (inFlight) {
+      pendingRefresh = true;
+      return;
+    }
+    pollOnce(true);
   }
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onVisibilityChange);

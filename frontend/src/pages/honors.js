@@ -545,18 +545,21 @@ export async function renderHonors(view, ctx) {
       if (!players.length) {
         body.append(el("p", { class: "honor-mini-winner honor-vacant" }, "暂无"));
       } else if (players.length > 2) {
-        const winnersList = el("div", { class: "honor-mini-winners" });
-        const names = players.map((player) => honorPlayerName(player));
-        const line = el("div", { class: "honor-mini-winner-line" });
-        line.append(
-          el(
-            "strong",
-            { class: "honor-mini-winner", title: names.join("、") },
-            `${names.slice(0, 2).join("、")} 等 ${players.length} 人`,
-          ),
-        );
-        winnersList.append(line);
-        body.append(winnersList);
+        // 多人并列（如 5 人共享卫冕冠军）直接列出全部昵称并允许换行，不再只给“等 N 人”。
+        const namesWrap = el("div", { class: "honor-mini-multi-names" });
+        players.forEach((player, index) => {
+          if (index > 0) namesWrap.append(el("span", { class: "honor-mini-sep" }, "、"));
+          const nameNode = el("span", { class: "honor-mini-multi-name" }, honorPlayerName(player));
+          if (isMyPlayer(player, myId)) {
+            nameNode.append(el("span", { class: "badge badge-mine honor-mini-mine" }, "我"));
+          }
+          namesWrap.append(nameNode);
+        });
+        body.append(namesWrap);
+        if (entry.code !== "defending_champion") {
+          const valueText = displayHonorValue(entry.code, players[0].value_label, players[0].value);
+          if (valueText) body.append(el("span", { class: "honor-mini-value" }, valueText));
+        }
       } else {
         const winnersList = el("div", { class: "honor-mini-winners" });
         for (const player of players) {
@@ -575,7 +578,9 @@ export async function renderHonors(view, ctx) {
     }
 
     const noteLine = honorRankNote(entry);
-    if (noteLine && entry.tied) body.append(el("p", { class: "honor-mini-note is-tied" }, noteLine));
+    if (noteLine && entry.tied && entry.code !== "defending_champion") {
+      body.append(el("p", { class: "honor-mini-note is-tied" }, noteLine));
+    }
     node.append(body);
     if (hasRanking) {
       const list = el("ul", { class: "honor-ranking-list honor-mini-rank-list" });

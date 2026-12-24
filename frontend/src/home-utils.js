@@ -306,6 +306,15 @@ export function buildHomeShowcase({ bracket, honors, standings, periodNo, season
         : null;
   const periodsTotal = numericOrNull(periodsTotalRaw);
 
+  const hasFinalId =
+    final.id !== null && final.id !== undefined && String(final.id).trim() !== "";
+  const reportHref = hasFinalId
+    ? `/report/${final.id}`
+    : effectivePeriodNo !== null && effectivePeriodNo !== undefined
+      ? `/bracket?period=${effectivePeriodNo}`
+      : "/bracket";
+  const reportLabel = hasFinalId ? "看决赛战报" : "查看对阵";
+  const seasonStatus = season && season.status ? String(season.status) : null;
   return {
     periodNo: effectivePeriodNo,
     status: final.status,
@@ -316,12 +325,10 @@ export function buildHomeShowcase({ bracket, honors, standings, periodNo, season
     scoreWinner,
     scoreLoser,
     hasOpponent,
-    reportHref:
-      final.id !== null && final.id !== undefined
-        ? `/report/${final.id}`
-        : effectivePeriodNo !== null
-          ? `/bracket?period=${effectivePeriodNo}`
-          : "/bracket",
+    reportHref,
+    reportLabel,
+    seasonStatus,
+    seasonFinished: seasonStatus === "finished",
     mvp,
     standings: {
       rows,

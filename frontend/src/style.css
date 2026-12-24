@@ -5250,3 +5250,46 @@ main {
   border-color: transparent;
   padding: 4px 6px;
 }
+
+.honors-mini-grid {
+  align-items: start;
+}
+
+.honor-mini-multi-names {
+  line-height: 1.55;
+  color: #ffffff;
+  overflow-wrap: anywhere;
+}
+
+.honor-mini-multi-name {
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.honor-mini-sep {
+  color: var(--muted);
+}
+
+.honor-mini-mine {
+  margin-left: 4px;
+  font-size: 0.68rem;
+  padding: 0 5px;
+}
+
+.home-hall-btn {
+  min-height: 46px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border-color: var(--gold-border);
+  background: var(--gold-soft);
+  color: var(--gold);
+  font-weight: 800;
+}
+
+.home-hall-btn:hover {
+  background: rgba(255, 202, 106, 0.2);
+}
+
+.home-result-actions {
+  flex-wrap: wrap;
+}

@@ -37,7 +37,20 @@ function kv(label, value) {
   );
 }
 
-function relationText(list) {
+function relationText(list, detail) {
+  if (Array.isArray(detail) && detail.length) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (!item || typeof item !== "object") return "";
+        const code = item.steam_friend_code ? String(item.steam_friend_code) : "";
+        const nickname = item.nickname ? String(item.nickname) : "";
+        if (nickname && code) return `${nickname}（${code}）`;
+        return nickname || code;
+      })
+      .filter(Boolean);
+    if (parts.length) return parts.join("、");
+  }
   if (!Array.isArray(list) || !list.length) return "未填写";
   return list.join("、");
 }
@@ -86,15 +99,15 @@ export async function renderMe(view, ctx) {
       ),
     ),
     kv("愿意当话事人", me.willing_captain ? "是（已勾选愿意当话事人）" : "否（只当宝可梦）"),
-    kv("战友", relationText(me.allies)),
-    kv("宿敌", relationText(me.rivals)),
+    kv("战友", relationText(me.allies, me.allies_detail)),
+    kv("宿敌", relationText(me.rivals, me.rivals_detail)),
     kv("更新时间", formatDateTimeOr(me.updated_at)),
   );
   profileCard.append(
     el(
       "p",
       { class: "meta" },
-      "战友 / 宿敌按对方 Steam 好友代码匹配；截止时统一匹配，未匹配仅存档、不成立、不公开。",
+      "已报名的好友显示「昵称（Steam 好友代码）」；未报名的仅显示好友代码。截止时统一匹配，未匹配仅存档、不成立、不公开。",
     ),
   );
 

@@ -1538,3 +1538,77 @@ def test_relations_match_by_steam_code_after_nickname_change(
     assert home.status_code == 200
     for code in ("60000000001", "60000000002", "60000000003"):
         assert code not in home.text
+
+
+def test_me_relation_details_show_registered_nicknames(app_client, fixed_clock):
+    _create_season()
+    a_resp = _signup(
+        app_client,
+        nickname="选手A",
+        steam_friend_code="61000000001",
+        allies=["61000000002", "61000000009"],
+        rivals=["61000000003"],
+    )
+    assert a_resp.status_code == 200, a_resp.text
+    a_token = _cookie_token(a_resp)
+    a_id = int(_scalar("SELECT id FROM players WHERE nickname = '选手A'"))
+
+    # Before targets register: only codes, nickname null.
+    app_client.cookies.set(session.PLAYER_SESSION_COOKIE, a_token, path="/")
+    me = app_client.get("/api/me").json()
+    assert me["allies"] == ["61000000002", "61000000009"]
+    assert me["rivals"] == ["61000000003"]
+    assert me["allies_detail"] == [
+        {"steam_friend_code": "61000000002", "nickname": None},
+        {"steam_friend_code": "61000000009", "nickname": None},
+    ]
+    assert me["rivals_detail"] == [
+        {"steam_friend_code": "61000000003", "nickname": None}
+    ]
+
+    # Targets register later; A's stored relation rows still have NULL to_player
+    # until close, but /api/me resolves current registered nicknames dynamically.
+    b_resp = _signup(
+        app_client, nickname="选手B", steam_friend_code="61000000002"
+    )
+    assert b_resp.status_code == 200, b_resp.text
+    c_resp = _signup(
+        app_client, nickname="选手C", steam_friend_code="61000000003"
+    )
+    assert c_resp.status_code == 200, c_resp.text
+    c_id = int(_scalar("SELECT id FROM players WHERE nickname = '选手C'"))
+    assert _rows(
+        "SELECT to_player FROM player_relations WHERE from_player = :pid ORDER BY id",
+        {"pid": a_id},
+    ) == [{"to_player": None}, {"to_player": None}, {"to_player": None}]
+
+    app_client.cookies.set(session.PLAYER_SESSION_COOKIE, a_token, path="/")
+    me = app_client.get("/api/me").json()
+    assert me["allies_detail"] == [
+        {"steam_friend_code": "61000000002", "nickname": "选手B"},
+        {"steam_friend_code": "61000000009", "nickname": None},
+    ]
+    assert me["rivals_detail"] == [
+        {"steam_friend_code": "61000000003", "nickname": "选手C"}
+    ]
+
+    # Nickname change is reflected; anonymized/withdrawn target hides nickname.
+    with db.write_connect() as conn:
+        conn.execute(
+            text("UPDATE players SET nickname = '选手B改名' WHERE nickname = '选手B'")
+        )
+        conn.execute(
+            text(
+                "UPDATE players SET status = 'withdrawn', anonymized_at = :now, "
+                "       nickname = '已删除-测试' WHERE id = :id"
+            ),
+            {"now": "2026-01-02T00:00:00.000000+00:00", "id": c_id},
+        )
+    me = app_client.get("/api/me").json()
+    assert me["allies_detail"][0] == {
+        "steam_friend_code": "61000000002",
+        "nickname": "选手B改名",
+    }
+    assert me["rivals_detail"] == [
+        {"steam_friend_code": "61000000003", "nickname": None}
+    ]

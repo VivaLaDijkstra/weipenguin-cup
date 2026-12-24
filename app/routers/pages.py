@@ -31,8 +31,11 @@ Response shapes
 ``player_session`` cookie.  ``POST /api/login``: ``{"nickname", "password"}``
 -> ``{"ok": true}`` + cookie.  ``POST /api/logout`` -> ``{"ok": true}``.
 ``GET /api/me``: own profile (incl. ``steam_friend_code``, ``allies``,
-``rivals``, ``can_edit``, ``role``, ``season_status``); ``allies`` /
-``rivals`` are the player's own entered Steam friend codes.  ``PUT /api/me``:
+``rivals``, ``allies_detail``, ``rivals_detail``, ``can_edit``, ``role``,
+``season_status``); ``allies`` / ``rivals`` are the player's own entered Steam
+friend codes; ``*_detail`` pairs each code with the registered player's
+current nickname (``null`` when not an eligible registrant) for display.
+``PUT /api/me``:
 partial update of the same fields (``nickname`` immutable; ``password``
 optional; relations replaced per provided kind; Steam friend code must stay
 unique among eligible players) -> ``{"ok": true}`` without echoing whether
@@ -609,6 +612,9 @@ def get_me(request: Request) -> dict[str, Any]:
         player = session.require_player(conn, request)
         season = players.latest_season(conn)
         relations = players.load_player_relations(conn, player["id"])
+        relation_details = players.load_relation_details(
+            conn, player["id"], relations=relations
+        )
         can_edit = players.registration_is_open(season)
         role = players.player_role(
             conn, season["id"] if season else None, player["id"]
@@ -616,6 +622,7 @@ def get_me(request: Request) -> dict[str, Any]:
         return players.serialize_me(
             player,
             relations=relations,
+            relation_details=relation_details,
             can_edit=can_edit,
             role=role,
             season_status=season.get("status") if season else None,

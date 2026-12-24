@@ -370,6 +370,53 @@ def serialize_public_player(row: Any) -> dict[str, Any]:
     }
 
 
+def _eligible_nickname_for_steam_code(
+    conn: Connection, steam_code: str, self_player_id: int
+) -> str | None:
+    """Current nickname of an eligible registrant with this Steam friend code."""
+    row = conn.execute(
+        text(
+            "SELECT nickname FROM players "
+            " WHERE steam_friend_code = :steam_code "
+            "   AND status IN ('registered', 'active') "
+            "   AND anonymized_at IS NULL "
+            "   AND id <> :self_id "
+            " ORDER BY id "
+            " LIMIT 1"
+        ),
+        {"steam_code": steam_code, "self_id": int(self_player_id)},
+    ).first()
+    if row is None or not row[0]:
+        return None
+    return str(row[0])
+
+
+def load_relation_details(
+    conn: Connection,
+    player_id: int,
+    relations: Mapping[str, list[str]] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Own relation codes paired with the counterpart's current nickname if registered.
+
+    Only used for the caller's own ``/api/me`` display: if the Steam friend code
+    belongs to an eligible registered player (not anonymized), show that
+    nickname alongside the code; otherwise nickname is ``None``.
+    """
+    current = relations if relations is not None else load_player_relations(conn, player_id)
+    out: dict[str, list[dict[str, Any]]] = {"allies": [], "rivals": []}
+    for kind in ("allies", "rivals"):
+        for code in current.get(kind, []):
+            out[kind].append(
+                {
+                    "steam_friend_code": code,
+                    "nickname": _eligible_nickname_for_steam_code(
+                        conn, code, player_id
+                    ),
+                }
+            )
+    return out
+
+
 def serialize_me(
     player: Mapping[str, Any],
     *,
@@ -377,10 +424,24 @@ def serialize_me(
     can_edit: bool,
     role: str = "player",
     season_status: str | None = None,
+    relation_details: Mapping[str, list[Mapping[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """``GET /api/me`` payload: own private fields (incl. steam code) + relations."""
     mmr_raw = player.get("mmr")
     mmr = int(mmr_raw) if mmr_raw is not None else None
+    details = relation_details or {}
+    allies_detail = [dict(item) for item in details.get("allies", [])]
+    rivals_detail = [dict(item) for item in details.get("rivals", [])]
+    if not allies_detail:
+        allies_detail = [
+            {"steam_friend_code": code, "nickname": None}
+            for code in relations.get("allies", [])
+        ]
+    if not rivals_detail:
+        rivals_detail = [
+            {"steam_friend_code": code, "nickname": None}
+            for code in relations.get("rivals", [])
+        ]
     return {
         "player_id": player.get("id", player.get("player_id")),
         "nickname": player.get("nickname"),
@@ -392,6 +453,8 @@ def serialize_me(
         "willing_captain": bool(player.get("willing_captain")),
         "allies": list(relations.get("allies", [])),
         "rivals": list(relations.get("rivals", [])),
+        "allies_detail": allies_detail,
+        "rivals_detail": rivals_detail,
         "status": player.get("status"),
         "role": role,
         "season_status": season_status,

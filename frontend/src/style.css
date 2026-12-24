@@ -3362,3 +3362,19 @@ header nav .nav-more-panel a:hover {
     padding: 0 6px;
   }
 }
+
+/* Compact hub tabs at 390 so 本期三页签保持单行 */
+@media (max-width: 639px) {
+  .hub-tabs {
+    gap: 5px;
+  }
+  .hub-tab {
+    padding: 0 10px;
+    font-size: 0.86rem;
+    gap: 5px;
+  }
+  .hub-tab-meta {
+    padding: 2px 5px;
+    font-size: 0.68rem;
+  }
+}

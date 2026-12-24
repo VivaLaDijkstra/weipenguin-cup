@@ -148,7 +148,7 @@ function buildShowcaseView(showcase) {
       { class: "home-result-actions" },
       link("/standings", "看总榜", { class: "btn btn-primary home-result-primary" }),
       showcase.seasonFinished
-        ? link("/honors", "赛季名人堂", { class: "btn home-hall-btn" })
+        ? link("/honors?section=hall", "赛季名人堂", { class: "btn home-hall-btn" })
         : null,
       link(
         showcase.reportHref,

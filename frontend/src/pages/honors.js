@@ -87,9 +87,19 @@ function honorPlayerName(player) {
   return displayName(player);
 }
 
+function wantsHallSection(search) {
+  try {
+    const query = String(search || "").replace(/^\?/, "");
+    return new URLSearchParams(query).get("section") === "hall";
+  } catch (_err) {
+    return false;
+  }
+}
+
 export async function renderHonors(view, ctx) {
   const initialSearch =
     typeof window !== "undefined" && window.location ? window.location.search : "";
+  const focusHallOnLanding = wantsHallSection(initialSearch);
   let period = parseHonorsQuery(initialSearch).period;
   const myId = normalizePlayerId(ctx && ctx.session ? ctx.session.player : null);
 
@@ -957,6 +967,15 @@ export async function renderHonors(view, ctx) {
   updateUrl();
   paint();
   schedule();
+  if (focusHallOnLanding && typeof hallHost.scrollIntoView === "function") {
+    // 仅首轮渲染后一次性定位到赛季名人堂；正常进入与历史期次链接保持从页首开始。
+    const scrollToHall = () => {
+      if (stopped) return;
+      hallHost.scrollIntoView({ block: "start" });
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(scrollToHall);
+    else setTimeout(scrollToHall, 0);
+  }
 
   return () => {
     stopped = true;

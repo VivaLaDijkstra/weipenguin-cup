@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { NAV_ITEMS, ROUTES, matchRoute } from "./router.js";
 import { PAGES } from "./pages/index.js";
 
-test("顶部导航包含首页 / 报名 / 公示 / 投票 / 本期 / 选人 / 对阵 / 我的", () => {
+test("顶部导航包含主要玩家入口，登录/我的由顶部右侧账号区承担", () => {
   assert.deepEqual(NAV_ITEMS, [
     ["/", "首页"],
     ["/signup", "报名"],
@@ -13,7 +13,9 @@ test("顶部导航包含首页 / 报名 / 公示 / 投票 / 本期 / 选人 / �
     ["/period", "本期"],
     ["/draft", "选人"],
     ["/bracket", "对阵"],
-    ["/me", "我的"],
+    ["/standings", "排行"],
+    ["/honors", "荣誉"],
+    ["/grudges", "恩怨"],
   ]);
 });
 

@@ -31,7 +31,9 @@ export const NAV_ITEMS = [
   ["/period", "本期"],
   ["/draft", "选人"],
   ["/bracket", "对阵"],
-  ["/me", "我的"],
+  ["/standings", "排行"],
+  ["/honors", "荣誉"],
+  ["/grudges", "恩怨"],
 ];
 
 export function normalizePath(pathname) {

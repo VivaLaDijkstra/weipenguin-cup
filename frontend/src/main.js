@@ -85,13 +85,56 @@ async function handleLogout() {
   await navigate("/", { replace: true });
 }
 
+function buildAuth(path) {
+  const box = el("div", { class: "header-auth" });
+  if (session.player) {
+    const nickname = session.player.nickname || "我的";
+    box.append(
+      el(
+        "a",
+        {
+          href: "/me",
+          class: `header-user${path === "/me" ? " active" : ""}`,
+          title: "我的报名",
+          "aria-current": path === "/me" ? "page" : undefined,
+        },
+        el("span", { class: "header-user-label" }, "我的"),
+        el("strong", { class: "header-user-name" }, nickname),
+      ),
+      el(
+        "button",
+        { type: "button", class: "btn btn-ghost btn-small header-logout", onclick: handleLogout },
+        "退出",
+      ),
+    );
+  } else {
+    const active = path === "/login";
+    box.append(
+      el(
+        "a",
+        {
+          href: "/login",
+          class: "btn btn-primary btn-small header-login",
+          "aria-current": active ? "page" : undefined,
+        },
+        "登录",
+      ),
+    );
+  }
+  return box;
+}
+
 function buildHeader(path) {
   const header = el("header");
   header.append(el("h1", { class: "brand" }, el("a", { href: "/" }, `${APP_TITLE} · S1`)));
+  // 登录/账号放在顶部右侧主操作区，优先于导航（不再是导航最后一项）
+  header.append(buildAuth(path));
 
   const nav = el("nav", { "aria-label": "主导航" });
+  const navPath = path.startsWith("/report/") ? "/bracket" : path;
   for (const [href, label] of NAV_ITEMS) {
-    const active = path === href || (href !== "/" && path.startsWith(`${href}/`));
+    const active =
+      navPath === href || (href !== "/" && navPath.startsWith(`${href}/`));
     nav.append(
       el(
         "a",
@@ -101,28 +144,6 @@ function buildHeader(path) {
           "aria-current": active ? "page" : undefined,
         },
         label,
-      ),
-    );
-  }
-  if (session.player) {
-    nav.append(
-      el(
-        "button",
-        { type: "button", class: "nav-auth", onclick: handleLogout },
-        "退出",
-      ),
-    );
-  } else {
-    const active = path === "/login";
-    nav.append(
-      el(
-        "a",
-        {
-          href: "/login",
-          class: active ? "active" : undefined,
-          "aria-current": active ? "page" : undefined,
-        },
-        "登录",
       ),
     );
   }

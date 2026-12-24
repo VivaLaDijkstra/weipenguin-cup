@@ -384,7 +384,15 @@ export async function renderHome(view, ctx) {
     nodes.push(meCard);
 
     // ---- 待办（仅展示已上线入口）----
-    const todos = Array.isArray(data.todos) ? data.todos.filter((t) => t && LIVE_TODO_HREFS.has(t.href)) : [];
+    const todos = Array.isArray(data.todos)
+      ? data.todos.filter(
+          (t) =>
+            t &&
+            LIVE_TODO_HREFS.has(t.href) &&
+            // 顶部账号区和「我的身份」已给出登录/报名入口，避免重复提示
+            !(!my && (t.href === "/login" || (signupOpen && t.href === "/signup"))),
+        )
+      : [];
     if (todos.length) {
       const todoCard = card("建议操作");
       const list = el("ul", { class: "todo-list" });

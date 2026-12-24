@@ -317,14 +317,7 @@ export async function renderPeriod(view, ctx) {
         if (bits.length) wrap.append(el("p", { class: "meta" }, `我的状态：${bits.join(" · ")}`));
       }
     } else if (period.status === "settled") {
-      wrap.append(
-        notice(
-          season && !seasonEnded
-            ? `赛季仍在进行，当前第 ${period.period_no} 期已结算；名单与积分已锁定，下一期开放后再参与。`
-            : `第 ${period.period_no} 期已结算，名单与积分已锁定；下一期开放后再参与。`,
-          "info",
-        ),
-      );
+      // 已结算组合文案在下方阶段说明统一展示，避免同一提示出现两次
     } else if (seasonEnded) {
       wrap.append(notice("赛季已结束，本期不可再参与。", "info"));
     } else if (ctx.session.player) {

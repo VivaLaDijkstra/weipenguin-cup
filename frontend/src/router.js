@@ -31,9 +31,9 @@ export const NAV_ITEMS = [
   ["/period", "本期"],
   ["/draft", "选人"],
   ["/bracket", "对阵"],
-  ["/standings", "排行"],
-  ["/honors", "荣誉"],
-  ["/grudges", "恩怨"],
+  ["/standings", "排行榜"],
+  ["/honors", "荣誉与名人堂"],
+  ["/grudges", "恩怨板"],
 ];
 
 export function normalizePath(pathname) {

@@ -12,20 +12,147 @@ import {
 } from "../format.js";
 import { periodStatusLabel } from "../period-utils.js";
 
-// 待办里只展示已上线的玩家侧页面入口。
-const LIVE_TODO_HREFS = new Set([
-  "/signup",
-  "/login",
-  "/me",
-  "/scoreboard",
-  "/vote",
-  "/period",
-  "/draft",
-  "/bracket",
-  "/standings",
-  "/grudges",
-  "/honors",
-]);
+/** 首页阶段化「下一步」主行动：只突出当前最该做的一件事。 */
+export function homeNextAction(payload, my) {
+  const season = payload && payload.season ? payload.season : null;
+  const status = season ? season.status : null;
+  if (!season) {
+    return {
+      eyebrow: "赛季尚未开始",
+      title: "等待运营初始化赛季",
+      text: "运营初始化并开放报名后，这里会直接告诉你下一步。",
+      href: "",
+      label: "",
+    };
+  }
+  const period = payload.period || null;
+  const pno = period && period.period_no ? `第 ${period.period_no} 期` : "本期";
+  if (status === "signup") {
+    if (!my) {
+      return {
+        eyebrow: "现在 · 报名进行中",
+        title: "先完成报名，才能参加投票、发车和选人",
+        text: `已有 ${Number(payload.signup_count || 0)} 人报名；报名截止前可随时修改资料。`,
+        href: "/signup",
+        label: "立即报名",
+      };
+    }
+    return {
+      eyebrow: "现在 · 报名进行中",
+      title: `已报名成功：${my.nickname || "选手"}`,
+      text: "报名截止前可以修改资料；也可以拉群友一起报名凑满开赛门槛。",
+      href: "/me",
+      label: "查看 / 修改我的报名",
+    };
+  }
+  if (status === "score_public") {
+    return {
+      eyebrow: "现在 · 分数公示期（24 小时）",
+      title: "核对公示分数；有异议要趁公示期提",
+      text: "公示截止前可查看名单、提交分数异议或举报；到期后分数自动锁定。",
+      href: "/scoreboard",
+      label: "查看分数公示",
+    };
+  }
+  if (status === "score_locked") {
+    return {
+      eyebrow: "现在 · 分数已锁定",
+      title: "等待运营开启话事人投票",
+      text: "分数和候选名单已锁定；投票开启后就能在这里投票。",
+      href: "/vote",
+      label: "查看投票页",
+    };
+  }
+  if (status === "captain_vote") {
+    return my
+      ? {
+          eyebrow: "现在 · 投票进行中",
+          title: "投出你的一票，选出 4 位话事人",
+          text: "每人最多投 4 位不同候选；截止前可随时改票。",
+          href: "/vote",
+          label: "去投票",
+        }
+      : {
+          eyebrow: "现在 · 投票进行中",
+          title: "话事人投票进行中，登录后参与投票",
+          text: "登录报名账号后可投给最多 4 位候选；游客可查看实时排名。",
+          href: "/vote",
+          label: "查看投票进度",
+        };
+  }
+  const pStatus = period ? period.status : null;
+  if (pStatus === "drafting") {
+    const isCaptain = my && my.role === "captain";
+    return {
+      eyebrow: `现在 · ${pno}选人中`,
+      title: isCaptain ? "轮到你时点卡选人，60 秒别超时" : "选人进行中，围观四队抢人",
+      text: "只有当前轮次话事人能点卡；超时会自动顺位让位。",
+      href: "/draft",
+      label: isCaptain ? "进入选人页" : "围观选人",
+    };
+  }
+  if (pStatus === "closed") {
+    return {
+      eyebrow: `现在 · ${pno}已关车门`,
+      title: "名单已冻结，等待 4/4 话事人开始选人",
+      text: "选人开始前可在本期出勤页查看已冻结的 20 人名单。",
+      href: "/period",
+      label: "查看本期出勤",
+    };
+  }
+  if (pStatus === "idle" || pStatus === "boarding") {
+    if (my && my.role === "captain") {
+      return {
+        eyebrow: `现在 · ${pno}${pStatus === "boarding" ? "已发车" : "未发车"}`,
+        title: "点「来」发车，凑齐 4 位在任话事人",
+        text: "发车后让宝可梦们上车，凑满 16 人关车门再开始选人。",
+        href: "/period",
+        label: "去本期出勤",
+      };
+    }
+    return {
+      eyebrow: `现在 · ${pno}${pStatus === "boarding" ? "已发车" : "未发车"}`,
+      title: my ? "上车上车，排队等发车/关车门" : "查看本期出勤与发车进度",
+      text: "发车后先上车的前 16 位进入本期名单；满 16 人后由话事人关车门。",
+      href: "/period",
+      label: "进入本期出勤",
+    };
+  }
+  if (pStatus === "drafted") {
+    return {
+      eyebrow: `现在 · ${pno}选人完成`,
+      title: "查看对阵与赛果；未结算前可看暂定榜",
+      text: "三套配对方案已生成，赛果录入后自动出单局战报。",
+      href: "/bracket",
+      label: "查看分组与对阵",
+    };
+  }
+  if (pStatus === "settled") {
+    return {
+      eyebrow: `现在 · ${pno}已结算`,
+      title: "查看正式排行榜、荣誉与分享海报",
+      text: "本期称号与积分已入账；下一期由运营开启。",
+      href: "/standings",
+      label: "查看排行榜",
+    };
+  }
+  if (status === "finished" || status === "ended_early") {
+    return {
+      eyebrow: status === "finished" ? "赛季已结束" : "赛季提前结束",
+      title: "查看最终荣誉、榜单与各期战报",
+      text: "各期正式记录与名人堂状态已保留。",
+      href: "/honors",
+      label: "查看荣誉与名人堂",
+    };
+  }
+  return {
+    eyebrow: "现在",
+    title: "查看当前赛季状态",
+    text: "选择下方入口继续。",
+    href: "/scoreboard",
+    label: "查看分数公示",
+  };
+}
 
 export async function renderHome(view, ctx) {
   view.replaceChildren(loadingView("加载赛事大厅…"));
@@ -83,7 +210,28 @@ export async function renderHome(view, ctx) {
       return;
     }
 
-    // ---- 状态卡 ----
+    // ---- 阶段化主行动（首屏只突出当前最该做的一件事）----
+    const next = homeNextAction(data, my);
+    const heroCard = el(
+      "section",
+      { class: "hero-cta" },
+      el("span", { class: "hero-eyebrow" }, next.eyebrow),
+      el("h2", { class: "hero-title" }, next.title),
+      el("p", { class: "hero-text" }, next.text),
+      next.href
+        ? el(
+            "div",
+            { class: "hero-actions" },
+            link(next.href, next.label, { class: "btn btn-primary hero-cta-btn" }),
+            my
+              ? link("/me", "我的报名", { class: "btn btn-ghost btn-small" })
+              : link("/login", "已有账号？登录", { class: "btn btn-ghost btn-small" }),
+          )
+        : null,
+    );
+    nodes.push(heroCard);
+
+    // ---- 状态卡（次要信息与时间线）----
     const statusCard = card("赛季状态");
     const statusLine = el(
       "div",
@@ -104,17 +252,21 @@ export async function renderHome(view, ctx) {
     if (status === "finished") {
       statusCard.append(notice("赛季已正常结束，感谢参与。", "ok"));
     }
-    if (signupOpen) {
-      statusCard.append(
+    if (!signupOpen && status === "signup") {
+      statusCard.append(notice("报名已截止，后续阶段请查看页面状态。", "info"));
+    }
+    statusCard.append(
+      el(
+        "details",
+        { class: "rule-fold" },
+        el("summary", null, "查看赛制与报名门槛"),
         el(
           "p",
           { class: "meta" },
-          "开赛门槛：有效报名者 ≥ 20 人，且愿意当话事人 ≥ 4 位；达标后由运营关闭报名并进入 24 小时分数公示。",
+          "赛制：4 位话事人 + 16 位宝可梦，4 期单败淘汰；SP = (MMR + 50) // 100。开赛门槛：有效报名者 ≥ 20 人，且愿意当话事人 ≥ 4 位；达标后由运营关闭报名并进入 24 小时分数公示。",
         ),
-      );
-    } else if (status === "signup") {
-      statusCard.append(notice("报名已截止，后续阶段请查看页面状态。", "info"));
-    }
+      ),
+    );
 
     const timeline = [];
     if (season.registration_closed_at) {
@@ -143,9 +295,7 @@ export async function renderHome(view, ctx) {
         ),
       );
     }
-    nodes.push(statusCard);
-
-    // ---- 快速入口：报名 / 公示 / 投票 ----
+    // ---- 快速入口（收进折叠区，避免与主 CTA 同等权重）----
     const quickGrid = el("div", { class: "quick-links" });
 
     // 报名入口（报名截止后不再可点，明确显示「报名已截止」）
@@ -333,10 +483,18 @@ export async function renderHome(view, ctx) {
       ),
     );
 
-    nodes.push(el("div", { class: "section-gap" }), quickGrid);
+    nodes.push(
+      el(
+        "details",
+        { class: "home-all-links" },
+        el("summary", null, "全部页面入口（报名 / 公示 / 投票 / 赛程 / 榜单 / 荣誉 / 恩怨）"),
+        el("div", { class: "home-all-links-body" }, quickGrid),
+      ),
+    );
+    nodes.push(statusCard);
 
     // ---- 我的身份 ----
-    const meCard = card("我的身份");
+    let meCard = card("我的身份");
     if (my) {
       meCard.append(
         el(
@@ -366,42 +524,10 @@ export async function renderHome(view, ctx) {
         el("p", null, link("/me", "进入我的报名")),
       );
     } else {
-      meCard.append(
-        notice(
-          signupOpen
-            ? "你当前是游客（未报名）。报名后可投票、上车参赛并进入总榜。"
-            : "你当前是游客（未报名）。报名已截止；已有账号请登录查看资料。",
-          "info",
-        ),
-        el(
-          "p",
-          { class: "actions-row" },
-          signupOpen ? link("/signup", "去报名") : null,
-          link("/login", "已有账号？登录"),
-        ),
-      );
+      // 游客不再重复放登录/报名卡片：顶部账号区 + 主 CTA 已覆盖。
+      meCard = null;
     }
-    nodes.push(meCard);
-
-    // ---- 待办（仅展示已上线入口）----
-    const todos = Array.isArray(data.todos)
-      ? data.todos.filter(
-          (t) =>
-            t &&
-            LIVE_TODO_HREFS.has(t.href) &&
-            // 顶部账号区和「我的身份」已给出登录/报名入口，避免重复提示
-            !(!my && (t.href === "/login" || (signupOpen && t.href === "/signup"))),
-        )
-      : [];
-    if (todos.length) {
-      const todoCard = card("建议操作");
-      const list = el("ul", { class: "todo-list" });
-      for (const item of todos) {
-        list.append(el("li", null, link(item.href, item.label || item.href)));
-      }
-      todoCard.append(list);
-      nodes.push(todoCard);
-    }
+    if (meCard) nodes.push(meCard);
 
     nodes.push(el("p", { class: "footnote" }, "不收费、不发奖，图个乐；任何页面不会索要 Steam 密码或验证码。"));
 

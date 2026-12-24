@@ -1,21 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { NAV_ITEMS, ROUTES, matchRoute } from "./router.js";
+import { NAV_ITEMS, NAV_MORE_ITEMS, ROUTES, matchRoute } from "./router.js";
 import { PAGES } from "./pages/index.js";
 
-test("顶部导航包含主要玩家入口，登录/我的由顶部右侧账号区承担", () => {
+test("顶部主导航收敛为大盘入口，阶段流程入口收进更多", () => {
   assert.deepEqual(NAV_ITEMS, [
     ["/", "首页"],
-    ["/signup", "报名"],
-    ["/scoreboard", "公示"],
-    ["/vote", "投票"],
-    ["/period", "本期"],
-    ["/draft", "选人"],
-    ["/bracket", "对阵"],
     ["/standings", "排行榜"],
     ["/honors", "荣誉与名人堂"],
     ["/grudges", "恩怨板"],
+  ]);
+  assert.deepEqual(NAV_MORE_ITEMS, [
+    ["/signup", "报名"],
+    ["/scoreboard", "分数公示"],
+    ["/vote", "投票选话事人"],
+    ["/period", "本期出勤"],
+    ["/draft", "选人页"],
+    ["/bracket", "分组与对阵"],
   ]);
 });
 

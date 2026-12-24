@@ -6,6 +6,7 @@ import {
   APP_TITLE,
   FOOTER_NOTICE,
   NAV_ITEMS,
+  NAV_MORE_ITEMS,
   ROUTES,
   matchRoute,
   normalizePath,
@@ -147,6 +148,39 @@ function buildHeader(path) {
       ),
     );
   }
+  const moreActive =
+    NAV_MORE_ITEMS.some(
+      ([href]) => path === href || path.startsWith(`${href}/`),
+    ) || path.startsWith("/report/");
+  const more = el("details", { class: "nav-more" });
+  more.append(
+    el(
+      "summary",
+      {
+        class: `nav-more-btn${moreActive ? " active" : ""}`,
+        "aria-label": "更多页面入口",
+      },
+      "更多",
+    ),
+  );
+  const panel = el("div", { class: "nav-more-panel" });
+  for (const [href, label] of NAV_MORE_ITEMS) {
+    const active =
+      path === href || (href !== "/" && path.startsWith(`${href}/`));
+    panel.append(
+      el(
+        "a",
+        {
+          href,
+          class: active ? "active" : undefined,
+          "aria-current": active ? "page" : undefined,
+        },
+        label,
+      ),
+    );
+  }
+  more.append(panel);
+  nav.append(more);
   header.append(nav);
   return header;
 }

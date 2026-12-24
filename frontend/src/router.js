@@ -25,15 +25,19 @@ export const ROUTES = {
 // 顶部导航：玩家侧入口（登录/退出由 main.js 按会话状态追加）。
 export const NAV_ITEMS = [
   ["/", "首页"],
-  ["/signup", "报名"],
-  ["/scoreboard", "公示"],
-  ["/vote", "投票"],
-  ["/period", "本期"],
-  ["/draft", "选人"],
-  ["/bracket", "对阵"],
   ["/standings", "排行榜"],
   ["/honors", "荣誉与名人堂"],
   ["/grudges", "恩怨板"],
+];
+
+// 次级流程入口收进「更多」，避免顶部导航把每个阶段页面平铺成同等权重。
+export const NAV_MORE_ITEMS = [
+  ["/signup", "报名"],
+  ["/scoreboard", "分数公示"],
+  ["/vote", "投票选话事人"],
+  ["/period", "本期出勤"],
+  ["/draft", "选人页"],
+  ["/bracket", "分组与对阵"],
 ];
 
 export function normalizePath(pathname) {

@@ -275,6 +275,7 @@ export async function renderPeriod(view, ctx) {
     }
 
     const wrap = card(null);
+    wrap.classList.add("season-accent-card");
     const line = el(
       "div",
       { class: "status-line" },
@@ -289,7 +290,11 @@ export async function renderPeriod(view, ctx) {
     const banner = seasonBanner(season);
     if (banner) wrap.append(notice(banner.text, banner.kind));
 
-    // 我的身份 / 游客提示
+    // 我的身份 / 游客提示（已结算或赛季结束只读，不引导登录参与）
+    const seasonEnded = Boolean(
+      season && ["finished", "ended_early"].includes(season.status),
+    );
+    const locked = period.status === "settled" || seasonEnded;
     if (data.my) {
       const my = data.my;
       wrap.append(
@@ -301,21 +306,42 @@ export async function renderPeriod(view, ctx) {
           el("span", { class: "badge badge-strong" }, myRoleSummary(data)),
         ),
       );
-      const bits = [];
-      if (my.role === "captain" || my.role === "substitute") {
-        bits.push(my.present ? "已点「发车」（来）" : "尚未点「发车」");
+      if (!locked) {
+        const bits = [];
+        if (my.role === "captain" || my.role === "substitute") {
+          bits.push(my.present ? "已点「发车」（来）" : "尚未点「发车」");
+        }
+        if (my.on_board) bits.push(`在车上（seq ${my.board_seq ?? "—"}）`);
+        else if (my.queued) bits.push(`排队中（seq ${my.board_seq ?? "—"}）`);
+        if (my.frozen) bits.push("车位冻结中（顶班话事人）");
+        if (bits.length) wrap.append(el("p", { class: "meta" }, `我的状态：${bits.join(" · ")}`));
       }
-      if (my.on_board) bits.push(`在车上（seq ${my.board_seq ?? "—"}）`);
-      else if (my.queued) bits.push(`排队中（seq ${my.board_seq ?? "—"}）`);
-      if (my.frozen) bits.push("车位冻结中（顶班话事人）");
-      if (bits.length) wrap.append(el("p", { class: "meta" }, `我的状态：${bits.join(" · ")}`));
+    } else if (period.status === "settled") {
+      wrap.append(
+        notice(
+          season && !seasonEnded
+            ? `赛季仍在进行，当前第 ${period.period_no} 期已结算；名单与积分已锁定，下一期开放后再参与。`
+            : `第 ${period.period_no} 期已结算，名单与积分已锁定；下一期开放后再参与。`,
+          "info",
+        ),
+      );
+    } else if (seasonEnded) {
+      wrap.append(notice("赛季已结束，本期不可再参与。", "info"));
     } else if (ctx.session.player) {
       wrap.append(notice("当前账号不在本期有效参与名单中，仅可只读围观。", "info"));
-    } else {
+    } else if (["idle", "boarding"].includes(period.status)) {
       wrap.append(
         notice("你当前是游客（只读）。登录后可参与发车 / 上车。", "info"),
         el("p", { class: "actions-row" }, link("/login?next=/period", "登录后参与")),
       );
+    } else if (period.status === "closed") {
+      wrap.append(notice("本期已关车门，名单已冻结，仅可只读围观。", "info"));
+    } else if (period.status === "drafting") {
+      wrap.append(notice("选人进行中，仅可只读围观；可前往选人页查看实时轮次。", "info"));
+    } else if (period.status === "drafted") {
+      wrap.append(notice("选人已完成，等待赛果录入与结算，仅可只读围观。", "info"));
+    } else {
+      wrap.append(notice("当前期次不可参与，仅可只读围观。", "info"));
     }
 
     // 时间线
@@ -364,8 +390,16 @@ export async function renderPeriod(view, ctx) {
         el("p", { class: "actions-row" }, link("/draft", "查看选人结果 →", { class: "btn btn-ghost" })),
       );
     } else if (period.status === "settled") {
+      const seasonEndedForNotice = Boolean(
+        season && ["finished", "ended_early"].includes(season.status),
+      );
       wrap.append(
-        notice("本期已结算，名单与积分已锁定。", "info"),
+        notice(
+          season && !seasonEndedForNotice
+            ? `赛季仍在进行，当前第 ${period.period_no} 期已结算；名单与积分已锁定，下一期开放后再参与。`
+            : `第 ${period.period_no} 期已结算，名单与积分已锁定。`,
+          "info",
+        ),
         el("p", { class: "actions-row" }, link("/draft", "查看选人结果 →", { class: "btn btn-ghost" })),
       );
     }
@@ -545,14 +579,37 @@ export async function renderPeriod(view, ctx) {
       );
     }
 
-    // 未登录 / 无参与资格
+    // 已结算/赛季结束：动作记录仅展示，不出现参与按钮或登录引导
+    const seasonState = data && data.season ? data.season : null;
+    const seasonEndedAction = Boolean(
+      seasonState && ["finished", "ended_early"].includes(seasonState.status),
+    );
+    if (period.status === "settled" || seasonEndedAction) {
+      wrap.append(
+        el(
+          "p",
+          { class: "meta" },
+          period.status === "settled"
+            ? "本期已结算，动作记录仅作展示；下一期开放后再参与。"
+            : "赛季已结束，本期不可再参与。",
+        ),
+      );
+      actionsHost.append(wrap);
+      return;
+    }
+
+    // 未登录 / 无参与资格（只有仍开放发车/上车的阶段才引导登录参与）
     if (!data.my) {
       if (ctx.session.player) {
         wrap.append(notice("当前账号不在本期有效参与名单中，仅可只读围观。", "info"));
-      } else {
+      } else if (["idle", "boarding"].includes(period.status)) {
         wrap.append(
           notice("登录后可参与发车 / 上车；话事人可操作关车门、重新开门、清车与开始选人。", "info"),
           el("p", { class: "actions-row" }, link("/login?next=/period", "登录后参与", { class: "btn btn-primary" })),
+        );
+      } else {
+        wrap.append(
+          notice("当前阶段出勤操作已关闭，仅可只读围观；登录入口在页面右上角。", "info"),
         );
       }
       actionsHost.append(wrap);

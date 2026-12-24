@@ -93,7 +93,6 @@ export async function renderStandings(view, ctx) {
   const heading = hubPageHeader({
     title: "排行榜",
     subtitle: "话事人 track + 宝可梦 track · 同分并列 · 可按期查看",
-    rule: "总榜 = 话事人 track + 宝可梦 track（含替补与候补话事人）；默认赛季累计，可按期筛选。称号明细含 0 分称号，负分照实显示，同分并列同名次。",
     nav: hub,
   });
 
@@ -118,6 +117,16 @@ export async function renderStandings(view, ctx) {
         { class: "filter-group" },
         el("span", { class: "field-label" }, "视角（track）"),
         trackSelect,
+      ),
+    ),
+    el(
+      "details",
+      { class: "rule-fold standings-rule-fold" },
+      el("summary", null, "查看规则与说明"),
+      el(
+        "p",
+        { class: "meta" },
+        "总榜 = 话事人 track + 宝可梦 track（含替补与候补话事人）；默认赛季累计，可按期筛选。称号明细含 0 分称号，负分照实显示，同分并列同名次。",
       ),
     ),
   );
@@ -194,6 +203,9 @@ export async function renderStandings(view, ctx) {
     if (!data || !data.season) return;
     const status = standingsStatusInfo(data);
     const wrap = card("榜单状态");
+    const periodName = periodFilterLabel(
+      data.period_filter !== undefined ? data.period_filter : data.scope,
+    );
     wrap.append(
       el(
         "div",
@@ -202,11 +214,8 @@ export async function renderStandings(view, ctx) {
         el(
           "span",
           { class: "badge" },
-          `期次：${periodFilterLabel(
-            data.period_filter !== undefined ? data.period_filter : data.scope,
-          )}`,
+          `${periodName} · ${trackLabel(data.track)}`,
         ),
-        el("span", { class: "badge" }, `视角：${trackLabel(data.track)}`),
       ),
     );
     wrap.append(notice(status.notice, status.kind === "provisional" ? "warning" : "info"));
@@ -256,18 +265,14 @@ export async function renderStandings(view, ctx) {
     scores.append(
       el(
         "span",
-        {
-          class: `badge standings-track${capActive ? " track-active" : " badge-muted"}`,
-        },
+        { class: `standings-track-text${capActive ? " track-active" : ""}` },
         `话事人 ${formatPoints(row.track_captain)}`,
       ),
     );
     scores.append(
       el(
         "span",
-        {
-          class: `badge standings-track${pokeActive ? " track-active" : " badge-muted"}`,
-        },
+        { class: `standings-track-text${pokeActive ? " track-active" : ""}` },
         `宝可梦 ${formatPoints(row.track_pokemon)}`,
       ),
     );

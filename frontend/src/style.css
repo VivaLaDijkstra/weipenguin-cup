@@ -3378,3 +3378,67 @@ header nav .nav-more-panel a:hover {
     font-size: 0.68rem;
   }
 }
+
+/* ---------- P6: restrained season accent + rankings badge cleanup + supplements ---------- */
+.hero-cta::before {
+  content: "";
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  top: 0;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: linear-gradient(90deg, #5b9cff, #9b7bff 55%, #ffcf70);
+  opacity: 0.9;
+}
+
+.season-accent-card {
+  position: relative;
+  border-top-color: #4f7ec8;
+  box-shadow: inset 0 2px 0 rgba(91, 156, 255, 0.35);
+}
+
+.standings-rule-fold {
+  margin-top: 12px;
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+}
+
+.standings-track-text {
+  color: var(--muted);
+  font-size: 0.8rem;
+  padding: 2px 4px;
+  white-space: nowrap;
+}
+
+.standings-track-text.track-active {
+  color: #cfe2ff;
+  font-weight: 700;
+}
+
+.supplement-links {
+  display: grid;
+  gap: 8px;
+}
+
+.supplement-link {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-input);
+  text-decoration: none;
+  color: var(--text);
+}
+
+.supplement-link strong {
+  color: var(--accent);
+  font-size: 0.92rem;
+}
+
+.supplement-link span {
+  color: var(--muted);
+  font-size: 0.8rem;
+}

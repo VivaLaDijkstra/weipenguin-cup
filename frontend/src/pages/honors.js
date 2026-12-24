@@ -325,6 +325,7 @@ export async function renderHonors(view, ctx) {
     if (!data || !data.season) return;
     const season = data.season;
     const wrap = card("荣誉状态");
+    wrap.classList.add("season-accent-card");
     const line = el("div", { class: "status-line" });
     line.append(
       el(

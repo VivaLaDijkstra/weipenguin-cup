@@ -77,7 +77,7 @@ export function homeNextAction(payload, my) {
           title: "话事人投票进行中，登录后参与投票",
           text: "登录报名账号后可投给最多 4 位候选；游客可查看实时排名。",
           href: "/vote",
-          label: "查看投票进度",
+          label: "去投票",
         };
   }
   const pStatus = period ? period.status : null;
@@ -228,7 +228,7 @@ export async function renderHome(view, ctx) {
               : null,
             my
               ? link("/me", "我的报名", { class: "btn btn-ghost btn-small" })
-              : link("/login", "已有账号？登录", { class: "btn btn-ghost btn-small" }),
+              : null,
           )
         : null,
     );
@@ -487,14 +487,49 @@ export async function renderHome(view, ctx) {
     );
 
     nodes.push(statusCard);
-    nodes.push(
-      el(
-        "details",
-        { class: "home-all-links" },
-        el("summary", null, "全部页面入口（报名 / 公示 / 投票 / 赛程 / 榜单 / 荣誉 / 恩怨）"),
-        el("div", { class: "home-all-links-body" }, quickGrid),
-      ),
-    );
+
+    // 阶段补充入口（顶部导航和主 CTA 已覆盖的核心页面不重复铺开）
+    const supplementary = [];
+    if (signupOpen && next.href !== "/signup") {
+      supplementary.push({
+        href: "/signup",
+        label: "报名参赛",
+        sub: signupOpen ? "报名开放中 · 填写资料与关系" : "报名已截止",
+      });
+    }
+    if (next.href !== "/scoreboard" && (status === "score_public" || status === "score_locked" || status === "signup")) {
+      const subNode = el("span", null, scoreSubText(data));
+      if (next.href !== "/scoreboard") scoreSubEl = subNode;
+      supplementary.push({ href: "/scoreboard", label: "分数公示与异议", subNode });
+    }
+    if (next.href !== "/vote" && status === "captain_vote") {
+      supplementary.push({
+        href: "/vote",
+        label: "投票选话事人",
+        sub: "投票进行中 · 查看进度 / 去投票",
+      });
+    }
+    if (supplementary.length) {
+      const list = el("div", { class: "supplement-links" });
+      for (const item of supplementary) {
+        list.append(
+          el(
+            "a",
+            { class: "supplement-link", href: item.href },
+            el("strong", null, item.label),
+            typeof item.sub === "string" ? el("span", null, item.sub) : item.sub,
+          ),
+        );
+      }
+      nodes.push(
+        el(
+          "details",
+          { class: "home-all-links" },
+          el("summary", null, "更多阶段入口"),
+          el("div", { class: "home-all-links-body" }, list),
+        ),
+      );
+    }
 
     // ---- 我的身份 ----
     let meCard = card("我的身份");

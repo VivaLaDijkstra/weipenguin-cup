@@ -37,10 +37,18 @@ jobs:
           else
             base="$PUSH_BEFORE"
             head="$PUSH_HEAD"
-            # New branch pushes have an all-zero (or empty) before SHA.
+            # New branch pushes have an all-zero (or empty) before SHA. Compare
+            # against the merge-base with the default branch instead of the
+            # whole history (pre-existing default-branch history can contain
+            # old prototype blobs that are no longer in the current tree).
             case "$base" in
               ""|*[!0]*) ;;
-              *) base="" ;;
+              *)
+                base=""
+                if git rev-parse --verify origin/main >/dev/null 2>&1; then
+                  base="$(git merge-base origin/main "$head" 2>/dev/null || true)"
+                fi
+                ;;
             esac
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"

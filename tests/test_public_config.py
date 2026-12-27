@@ -53,9 +53,9 @@ SAFE_TEST_URL = "https://api.example.invalid/v1"
 
 # Names assembled dynamically so the test source itself does not look like a
 # leaked assignment.
-ENV_FISH_BASE_URL = "FISH" + "_BASE_URL"
-FISH_MODEL_VAR = "FISH" + "_MODEL"
-ENV_FISH_API_KEY = "FISH" + "_API_KEY"
+ENV_VISION_BASE_URL = "VISION" + "_BASE_URL"
+VISION_MODEL_VAR = "VISION" + "_MODEL"
+ENV_VISION_API_KEY = "VISION" + "_API_KEY"
 BASE_URL_KEY = "base" + "_url"
 
 
@@ -158,29 +158,29 @@ def test_base_url_literal_requires_env_or_test_host():
     assert scanner.scan_text(dataclass_field, "app/config.py") == set()
 
 
-def test_fish_and_vision_env_assignments():
+def test_vision_env_assignments():
     assert scanner.scan_text(
-        f"{ENV_FISH_BASE_URL} = {FAKE_PUBLIC_URL!r}\n", "app/services/fish.py"
+        f"{ENV_VISION_BASE_URL} = {FAKE_PUBLIC_URL!r}\n", "app/services/vision.py"
     ) == {"model-url"}
     config_cats = scanner.scan_text(
-        f"{ENV_FISH_BASE_URL} = {FAKE_PUBLIC_URL!r}\n", "app/config.py"
+        f"{ENV_VISION_BASE_URL} = {FAKE_PUBLIC_URL!r}\n", "app/config.py"
     )
     assert "model-url" in config_cats
     assert scanner.scan_text(
-        f"{ENV_FISH_BASE_URL} = os.getenv({ENV_FISH_BASE_URL!r})\n", "app/config.py"
+        f"{ENV_VISION_BASE_URL} = os.getenv({ENV_VISION_BASE_URL!r})\n", "app/config.py"
     ) == set()
     assert scanner.scan_text(
-        f"{ENV_FISH_BASE_URL} = {SAFE_TEST_URL!r}\n", "app/config.py"
+        f"{ENV_VISION_BASE_URL} = {SAFE_TEST_URL!r}\n", "app/config.py"
     ) == set()
 
-    literal_model = scanner.scan_text(f"{FISH_MODEL_VAR} = {FAKE_MODEL_LABEL!r}\n", "app/config.py")
+    literal_model = scanner.scan_text(f"{VISION_MODEL_VAR} = {FAKE_MODEL_LABEL!r}\n", "app/config.py")
     assert "model-name-literal" in literal_model
     assert scanner.scan_text(
-        f"{FISH_MODEL_VAR} = os.getenv({FISH_MODEL_VAR!r})\n", "app/config.py"
+        f"{VISION_MODEL_VAR} = os.getenv({VISION_MODEL_VAR!r})\n", "app/config.py"
     ) == set()
-    assert scanner.scan_text(f"{FISH_MODEL_VAR} = 'test-model'\n", "app/config.py") == set()
+    assert scanner.scan_text(f"{VISION_MODEL_VAR} = 'test-model'\n", "app/config.py") == set()
 
-    literal_key = scanner.scan_text(f"{ENV_FISH_API_KEY} = 'abcdef1234567890'\n", "app/config.py")
+    literal_key = scanner.scan_text(f"{ENV_VISION_API_KEY} = 'abcdef1234567890'\n", "app/config.py")
     assert "model-secret-literal" in literal_key
 
 
@@ -188,7 +188,7 @@ def test_model_name_and_versioned_identifiers():
     yaml_text = f"model: {FAKE_MODEL_LABEL}\n"
     assert "model-name-literal" in scanner.scan_text(yaml_text, "config/tournament.yaml")
     assert scanner.scan_text(
-        f"model: ${{{FISH_MODEL_VAR}}}\n", "config/tournament.yaml"
+        f"model: ${{{VISION_MODEL_VAR}}}\n", "config/tournament.yaml"
     ) == set()
     assert scanner.scan_text(f"use {FAKE_VERSIONED_LABEL}\n", "app/services/vision.py") == {
         "model-version-id"
@@ -229,7 +229,7 @@ def test_docs_public_urls_pass():
             "https://" + "vercel.com/docs",
             "https://" + "example.com/page",
             SAFE_TEST_URL,
-            f"model config uses {ENV_FISH_BASE_URL} and {FISH_MODEL_VAR}",
+            f"model config uses {ENV_VISION_BASE_URL} and {VISION_MODEL_VAR}",
             "https://" + "www.opendota.com/players/1",
         ]
     )

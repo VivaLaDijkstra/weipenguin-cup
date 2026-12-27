@@ -29,7 +29,7 @@
 ### 1.2 公开仓库约束
 
 - 模型供应商、服务地址、模型名和密钥只从服务端环境变量读取。代码、配置、文档、测试、提交说明和检查规则都不能写入真实值。
-- 大肥鱼配置只允许通过 `FISH_*` 环境变量读取。视觉审核配置使用独立环境变量。测试使用虚构域名和模拟响应。
+- 视觉审核配置只允许通过 `VISION_*` 环境变量读取。测试使用虚构域名和模拟响应。
 - 不把截图、好友代码、微信昵称、邀请码、session token、运营口令写入公开接口、日志或审计 payload。
 - 首次使用仓库时执行 `git config --local core.hooksPath .githooks`。每次提交前运行 `python scripts/check_public_config.py`，只报告可疑位置，不在消息里复述敏感原文。
 
@@ -377,7 +377,6 @@ CC 每合入一个 agent 都要：
 - `GET /api/grudges`
 - `GET /api/honors`
 - `GET /api/reports/{match_id}`
-- `POST /api/fish/chat`
 - `POST /api/ops/login`、`logout`、`logout-all`
 - `POST /api/ops/season/init`、阶段控制、投票控制、候补递补
 - `POST /api/ops/periods/{id}/roster-change`

@@ -146,13 +146,13 @@ INTERNAL_TLDS = (
 )
 
 MODEL_FILE_TOKEN_RE = re.compile(
-    r"(?i)(?:FISH_|VISION_|base[-_]?url|api[-_]?base|api[-_]?url"
+    r"(?i)(?:VISION_|base[-_]?url|api[-_]?base|api[-_]?url"
     r"|model[-_]?(?:url|endpoint|name)|chat/completions)"
 )
 MODEL_LINE_TOKEN_RE = MODEL_FILE_TOKEN_RE
 
 ENV_ASSIGN_RE = re.compile(
-    r"""(?m)(?:^|[\s{,\[(])["']?(?P<name>(?:FISH|VISION)_[A-Z0-9_]+)["']?\s*[:=]\s*(?P<value>[^,}\n]+)"""
+    r"""(?m)(?:^|[\s{,\[(])["']?(?P<name>VISION_[A-Z0-9_]+)["']?\s*[:=]\s*(?P<value>[^,}\n]+)"""
 )
 BASE_URL_ASSIGN_RE = re.compile(
     r"""(?i)\bbase[-_]?url\b["']?\s*(?:=|:)\s*(?P<value>[^\n]+)"""
@@ -298,7 +298,7 @@ def _is_model_context_path(path: str) -> bool:
     if not dot:
         return False
     if ext in {"py", "js", "mjs", "ts"} and any(
-        token in stem for token in ("fish", "vision", "model", "llm")
+        token in stem for token in ("vision", "model", "llm")
     ):
         return True
     return False
@@ -453,7 +453,7 @@ def scan_text(text: str, path: str = "") -> set[str]:
                 if host_category:
                     categories.add(host_category)
 
-    # 6. Model configuration env assignments (FISH_* / VISION_*).
+    # 6. Model configuration env assignments (VISION_*).
     for match in ENV_ASSIGN_RE.finditer(text):
         categories |= _check_env_assignment(match.group("name"), match.group("value"))
 

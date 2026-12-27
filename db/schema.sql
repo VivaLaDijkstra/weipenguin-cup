@@ -56,29 +56,6 @@ CREATE TABLE IF NOT EXISTS player_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_player_sessions_player ON player_sessions(player_id);
 
-CREATE TABLE IF NOT EXISTS fish_usage (
-  player_id INTEGER NOT NULL REFERENCES players(id),
-  usage_day TEXT    NOT NULL,                         -- 日期（YYYY-MM-DD，按应用约定时区）
-  calls     INTEGER NOT NULL DEFAULT 0 CHECK (calls >= 0),
-  PRIMARY KEY (player_id, usage_day)
-);
-
-CREATE TABLE IF NOT EXISTS agent_logs (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  player_id  INTEGER REFERENCES players(id),          -- 关联玩家（大肥鱼/视觉调用）
-  trigger_pt TEXT    NOT NULL DEFAULT 'unknown',      -- fish / vision / ...
-  model      TEXT    NOT NULL DEFAULT '',             -- 运行时模型标识；不记录 URL/密钥等敏感配置原文
-  prompt     TEXT,
-  output     TEXT,
-  tokens_in  INTEGER,
-  tokens_out INTEGER,
-  ok         INTEGER NOT NULL DEFAULT 1 CHECK (ok IN (0,1)),
-  related_id INTEGER,                                 -- 关联业务行（如 dispute/report id）
-  created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
-);
-CREATE INDEX IF NOT EXISTS idx_agent_logs_trigger ON agent_logs(trigger_pt, created_at);
-CREATE INDEX IF NOT EXISTS idx_agent_logs_player ON agent_logs(player_id);
-
 -- ============================================================================
 -- 2. 赛季 / 称号字典
 -- ============================================================================

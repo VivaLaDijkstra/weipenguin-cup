@@ -2,7 +2,7 @@
 """微企鹅杯 S1 防御式迁移脚本（SQLite / PostgreSQL）。
 
 - SQLite（DB_PATH / 默认 db/weipenguin.db / --sqlite PATH）：
-    1. 若已存在旧 v0.2 `players` / `agent_logs` 表，按列自检并补齐 S1 新列
+    1. 若已存在旧 v0.2 `players` 表，按列自检并补齐 S1 新列
        （SQLite 的 ALTER TABLE 不支持 ADD COLUMN IF NOT EXISTS）；
     2. 执行 db/schema.sql（全部新表 IF NOT EXISTS + 索引 + 22 条 title_defs seed，
        可用 app.db.init_db() 时优先走同一条代码路径）；
@@ -64,19 +64,6 @@ PLAYER_UPGRADE_COLUMNS: list[tuple[str, str]] = [
     ("updated_at", "TEXT"),
 ]
 
-AGENT_LOG_UPGRADE_COLUMNS: list[tuple[str, str]] = [
-    ("player_id", "INTEGER REFERENCES players(id)"),
-    ("trigger_pt", "TEXT NOT NULL DEFAULT 'unknown'"),
-    ("model", "TEXT NOT NULL DEFAULT ''"),
-    ("prompt", "TEXT"),
-    ("output", "TEXT"),
-    ("tokens_in", "INTEGER"),
-    ("tokens_out", "INTEGER"),
-    ("ok", "INTEGER NOT NULL DEFAULT 1"),
-    ("related_id", "INTEGER"),
-    ("created_at", "TEXT"),
-]
-
 NOW_SQL = "(strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))"
 
 
@@ -106,20 +93,6 @@ def upgrade_sqlite_columns(path: Path) -> list[str]:
             if "players.created_at" in changes:
                 conn.execute(
                     f"UPDATE players SET created_at = {NOW_SQL} WHERE created_at IS NULL"
-                )
-        if "agent_logs" in tables:
-            existing = {
-                row[1] for row in conn.execute("PRAGMA table_info(agent_logs)")
-            }
-            for col, ddl in AGENT_LOG_UPGRADE_COLUMNS:
-                if col not in existing:
-                    conn.execute(
-                        f"ALTER TABLE agent_logs ADD COLUMN {_sql_ident(col)} {ddl}"
-                    )
-                    changes.append(f"agent_logs.{col}")
-            if "agent_logs.created_at" in changes:
-                conn.execute(
-                    f"UPDATE agent_logs SET created_at = {NOW_SQL} WHERE created_at IS NULL"
                 )
         conn.commit()
     finally:

@@ -29,7 +29,7 @@ DB_PATH=./local.db OPS_PASSWORD='请设置至少16位的运营口令' .venv/bin/
 
 - 站点：`http://127.0.0.1:8000/`；运营台：`http://127.0.0.1:8000/ops`
 - 前端开发模式：`npm run dev --prefix frontend`（`/api/*` 代理到本机 8000）
-- 环境变量（只从服务端环境读取，仓库不提交任何真实值）：`DATABASE_URL`（PostgreSQL；未设则用 SQLite）、`DB_PATH`、`INVITE_CODE`、`OPS_PASSWORD`（≥16 位，未配置则运营台不可登录）、`FISH_*`（大肥鱼对话配置，可选）、`VISION_*`（公示期视觉复核配置，未配置则转人工）。模型调用配置均由部署方在服务端环境变量中提供。
+- 环境变量（只从服务端环境读取，仓库不提交任何真实值）：`DATABASE_URL`（PostgreSQL；未设则用 SQLite）、`DB_PATH`、`INVITE_CODE`、`OPS_PASSWORD`（≥16 位，未配置则运营台不可登录）、`VISION_*`（公示期分数异议截图视觉初审配置，未配置则转人工）。模型调用配置均由部署方在服务端环境变量中提供。
 
 ## 测试与检查
 

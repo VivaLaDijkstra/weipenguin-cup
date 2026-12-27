@@ -27,13 +27,6 @@ FIXED_RNG_SEED = 20260101
 # not leak real values into tests.
 _APP_ENV_VARS = (
     "DATABASE_URL",
-    "FISH_API_KEY",
-    "FISH_BASE_URL",
-    "FISH_MODEL",
-    "FISH_DAILY_LIMIT",
-    "FISH_PROVIDER",
-    "FISH_RESPONSES_BASE_URL",
-    "FISH_RESPONSES_MODEL",
     "VISION_API_KEY",
     "VISION_BASE_URL",
     "VISION_MODEL",

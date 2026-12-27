@@ -7,7 +7,7 @@
 ## 1. 技术栈与架构
 | 层 | 选型 |
 |---|---|
-| 后端 | FastAPI（Python 3.12）、SQLAlchemy 2 `Connection` + 原生 SQL（`text()`）、`python-multipart`、PyYAML、httpx（大肥鱼） |
+| 后端 | FastAPI（Python 3.12）、SQLAlchemy 2 `Connection` + 原生 SQL（`text()`）、`python-multipart`、PyYAML、httpx（视觉模型） |
 | 数据库 | 本地 SQLite（`db/weipenguin.db`）/ 线上 Neon PostgreSQL（Pooled，`NullPool`）；两份 schema 并行维护：`db/schema.sql`、`db/schema.postgres.sql` |
 | 前端 | Vite 7 + 原生 JS 单页；`main.js` 内 `pages` 路由表 + `*.html?raw` 模板 + 原生 DOM 渲染；无框架 |
 | 部署 | Vercel：静态 CDN + FastAPI Function（`/api/*`，`maxDuration: 60`）；`vercel.json` rewrites 把 SPA 路由指向 `/index.html` |
@@ -27,14 +27,12 @@ app/
   rng.py                  抽签/随机数统一入口（secrets；测试可注入固定种子）
   routers/
     pages.py              /api/home、/api/signup、/api/login、/api/logout、/api/me
-    fish.py               /api/fish/chat（大肥鱼）
     season.py             /api/season、/api/scoreboard、/api/vote、/api/score-disputes、/api/player-reports
     period.py             /api/period、/api/period/{board,leave,depart,undepart,close,reopen,clear,start-draft}
     draft.py              /api/draft、/api/draft/pick
     bracket.py            /api/bracket、/api/standings、/api/grudges、/api/reports/{match_id}、/api/honors
     ops.py                /api/ops/*（登录、阶段、投票、结算、替补、审计、异议/举报）
   services/
-    fish.py               大肥鱼规则知识/兜底话术/上下文
     relations.py          报名关系校验、截止全表解析
     scoring.py            SP、蛇形、BT 配对、22 称号结算（纯函数 + 落库）
     settlement.py         期次结算（结算快照 + 幂等流水）
@@ -60,7 +58,7 @@ tests/                    test_scoring.py / test_draft.py / test_season.py / tes
 | 表 | 动作 | 说明 |
 |---|---|---|
 | `players` | 新 | `id`、`nickname UNIQUE`、`mmr INTEGER`、`steam_friend_code TEXT`、`updated_at`、`password_hash TEXT`、`anonymized_at TIMESTAMPTZ`、`signup_ip_hash TEXT`、`status`、**`willing_captain BOOLEAN NOT NULL DEFAULT 0`**（报名勾「愿意当话事人」）、`created_at` 等（从零建库） |
-| `player_sessions` / `fish_usage` / `agent_logs` | 新 | 从零建：玩家会话、每日调用计数、模型调用日志（不记敏感配置原文） |
+| `player_sessions` | 新 | 从零建：玩家会话（token_hash、player_id、expires_at） |
 | `player_relations` | 新 | 报名填写的原始关系（单向/双向都存，含被填者未报名时先按对方 Steam 好友代码（Steam ID）暂存见 §2.3） |
 | `season_relations` | 新 | 报名截止全表解析后的**成立**关系（bond / grudge，含混填），只此表对外公开 |
 | `seasons` | 新 | 赛季阶段单行（S1）：`signup/score_public/score_locked/captain_vote/captains_set/ongoing/finished/ended_early` |
@@ -347,7 +345,6 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `GET /api/grudges` | 公开 | — | `grudges[]`（成立恩怨 + 交手状态/次数/最近期次）、`bonds[]`；**无单向** |
 | `GET /api/share/poster` | 公开 | `?period=all\|N`（`all`=最近已结算期；未结算 409/无已结算 404） | 当期海报数据（FR-13.5）：冠军阵容与决赛比分、当期 MVP、总榜累计榜首（含并列）、本期名次变化（以本期开选前累计榜为基准，含 `rank_before/rank_after/rank_change/is_new_entry`）、赛季/期次/生成时间/正式状态；只含公开昵称 |
 | `GET /api/share/card/{player_id}` | 公开 | `?period=all\|N`（`all`=截至最近正式结算；可选已结算期次） | 个人战绩卡数据（FR-13.5）：名次、净分、正分合计、负分称号次数、出场期数、有胜负出场局数、胜场/负场/胜率、荣誉、已公开宿敌交手记录、`available_periods`、零局 `暂无战绩`；只输出公开数据并应用匿名化昵称 |
-| `POST /api/fish/chat` | 公开（模型限报名者） | `{message}`（沿用） | `{reply}`；上下文/规则更新 |
 | `GET /api/health` | 公开 | — | `{ok}`（沿用） |
 
 ### 3.2 运营侧（`/api/ops/*`，需 `ops_session`）
@@ -367,7 +364,7 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `POST /api/ops/season/extend-score-lock` | `{minutes, reason}` | 顺延 `score_lock_at`（仅 `score_public`，写审计；延长期内只处理已提交的异议/举报） |
 | `POST /api/ops/season/lock-score` | — | 提前锁定公示分数（`score_public → score_locked`） |
 | `POST /api/ops/season/candidates/{player_id}/exclude` | `{reason}` | 把候选人移出选票（退选/拒绝当选）；仅投票开始前（`signup`/`score_public`/`score_locked`），且**排除后有效候选（`willing_captain=1` 且未被移出）须 ≥4**，否则 409（不足 4 位候选时运营 `season/end` 提前结束）；写审计 |
-| `POST /api/ops/players/{player_id}/delete` | `{reason, mode: delete\|anonymize}` | 「删除候选」仅投票开始前且删后有效候选 ≥4；删除普通报名者须保证删后有效报名者 ≥20（不能跌破开赛门槛）；**硬删仅限 `signup` 阶段**（尚未解析关系、无任何依赖行；`signup` 关闭后 `season_relations` 等已写入）→ `delete`：删除该玩家的 `player_relations`/`captain_votes`/`player_sessions`/`fish_usage`/`agent_logs`/`season_exclusions`，并把他人 `player_relations.to_player = this.id` 置 NULL（保留 `to_steam_id`）；若仍有旧表/其它表外键引用则退回 `anonymize`；**被硬删/匿名化的昵称不得再被报名复用**（`/api/signup` 校验昵称不在历史已删昵称集合，集合来自 `audit_logs` 的 `old_nickname`）；被硬删/匿名化后其原 Steam 好友代码释放（`players.steam_friend_code` 置空或行删除，不再计入有效报名者唯一性）；`score_public` 及之后或任何有依赖行（`season_relations`/`encounters`/`roster_changes`/`season_exclusions`/`season_captains`/`period_roster`/`draft_picks`/`points_ledger`）一律 `anonymize`：**`status='withdrawn'` + 新列 `players.anonymized_at=NOW()`**（不改旧 CHECK 枚举）、昵称改 `已删除-{id}`、清空 `steam_friend_code`/`wechat_nick`/intro/`player_relations`/**`password_hash`/`signup_ip_hash`**（`season_relations`/`encounters` 保留，历史积分与恩怨板记录不悬空），同事务删除其 `player_sessions`、`fish_usage` 与 `boardings`（原 cookie 立即失效、密码不可登录）；`close` 写 `period_roster` 时只取非 withdrawn 的报名者（`/api/period` 的车上/排队同理过滤）；**若该玩家是 `season_captains.status='active'` 的话事人 → 409（须先走 `withdraw`，由候补递补）；例外：赛季已 `finished`/`ended_early` 收尾清理时允许原位匿名化在任话事人（保留历史身份与赛果、不扣分不递补）**；保留 id 与积分流水；写脱敏审计 |
+| `POST /api/ops/players/{player_id}/delete` | `{reason, mode: delete\|anonymize}` | 「删除候选」仅投票开始前且删后有效候选 ≥4；删除普通报名者须保证删后有效报名者 ≥20（不能跌破开赛门槛）；**硬删仅限 `signup` 阶段**（尚未解析关系、无任何依赖行；`signup` 关闭后 `season_relations` 等已写入）→ `delete`：删除该玩家的 `player_relations`/`captain_votes`/`player_sessions`/`season_exclusions`，并把他人 `player_relations.to_player = this.id` 置 NULL（保留 `to_steam_id`）；若仍有旧表/其它表外键引用则退回 `anonymize`；**被硬删/匿名化的昵称不得再被报名复用**（`/api/signup` 校验昵称不在历史已删昵称集合，集合来自 `audit_logs` 的 `old_nickname`）；被硬删/匿名化后其原 Steam 好友代码释放（`players.steam_friend_code` 置空或行删除，不再计入有效报名者唯一性）；`score_public` 及之后或任何有依赖行（`season_relations`/`encounters`/`roster_changes`/`season_exclusions`/`season_captains`/`period_roster`/`draft_picks`/`points_ledger`）一律 `anonymize`：**`status='withdrawn'` + 新列 `players.anonymized_at=NOW()`**（不改旧 CHECK 枚举）、昵称改 `已删除-{id}`、清空 `steam_friend_code`/`wechat_nick`/intro/`player_relations`/**`password_hash`/`signup_ip_hash`**（`season_relations`/`encounters` 保留，历史积分与恩怨板记录不悬空），同事务删除其 `player_sessions` 与 `boardings`（原 cookie 立即失效、密码不可登录）；`close` 写 `period_roster` 时只取非 withdrawn 的报名者（`/api/period` 的车上/排队同理过滤）；**若该玩家是 `season_captains.status='active'` 的话事人 → 409（须先走 `withdraw`，由候补递补）；例外：赛季已 `finished`/`ended_early` 收尾清理时允许原位匿名化在任话事人（保留历史身份与赛果、不扣分不递补）**；保留 id 与积分流水；写脱敏审计 |
 | `POST /api/ops/season/vote/open` / `vote/close` | — | 开投票（**先执行 24h 惰性锁定判定**，前置 `status='score_locked'` 且有效候选 ≥4、有效报名者 ≥20，否则 409）/ 关投票：统计；无边界并列 → 写 `season_captains`（`elected_via='main'`）；有边界并列 → **同一事务**在并列者间按「成立的恩怨对数 ↓ → 成立的羁绊对数 ↓ → `app/rng.py` 抽签」决出剩余席位（`elected_via` 记 `grudge` / `bond` / `lot`），写 `season_captains` 与 `captain_vote_rounds.result`（含并列者、各自计数、抽签值，可复核）；种子 `seed_no` 同事务按 MMR 升序+同分抽签写入；赛季置 `captains_set` |
 | `POST /api/ops/season/captains/{player_id}/withdraw` | `{reason}` | 登记在任话事人弃权/退出：同一事务置 `season_captains.status='withdrawn'`、`withdrawn_at=NOW()`；写「临阵脱逃」−7 流水（`s{season}:linzhentaotao:{player}`）；取 `ranking` 中下一个未拒绝的候补 → 新增 `season_captains` 行（`elected_via='substitute'`, `status='active'`）；4 位 active 按 MMR 升序+同分抽签重排 `seed_no`（当前期 `idle` → 当期生效；当期已开始 → 保持本期发车时的正式/候补身份、展示/上下车/重算/开选均按本期发车身份，缺人走 FR-7.5，递补与重排种子下一期生效；清车后重发以最后一次成功发车/清车为身份边界）；**候补用尽 → 赛季 `ended_early`**（冻结当前期与 `draft_state`；公开 `ended_reason` 用固定文案，不拼接运营填写的个人原因，原因只留审计） |
 | `POST /api/ops/season/captains/{player_id}/decline` | `{reason}` | 登记「候补被叫到递补时拒绝接任」：写 `captain_declines` + 「临阵脱逃」−7 流水（同 event_key）；自动顺延下一位候补递补；同时清除该候补本期 presence（`idle`/`boarding` 重算在任席位；`closed` 只清 presence 不改冻快照）；无候补 → 赛季 `ended_early`（固定公开原因，原因只留审计） |
@@ -615,11 +612,11 @@ else:                                                       # 无边界并列 �
 | 重放/并发 | `draft_picks(period_id, pick_no)` 唯一 + 行锁 + `version` 乐观校验；`period_actions` 唯一约束防重复点击；`points_ledger.event_key` 唯一防重复结算；`encounters` 唯一；写操作全部幂等 |
 | 抽签公平 | 用 `secrets`；结果（种子/并列/配对）写入对应表与审计，可复核 |
 | 隐私 | 序列化白名单：`steam_friend_code` 仅 `/api/me`（本人）与 `/api/ops/*`；`/api/me` 返回本人填写的 `allies`/`rivals` 好友代码列表（属于本人私密数据）；公开接口只输出昵称/MMR/SP/位置/介绍/当选/分队/成绩/成立关系；单向关系与关系目标好友代码永不出现 |
-| 限速 | 落库 `rate_limit_events(id, bucket TEXT, key_hash TEXT, at TIMESTAMPTZ)` + `INDEX(bucket, key_hash, at)`（Vercel 无共享内存；每次写入顺带清理 `at < now - 1 day`）；**仅对写接口限速（GET 轮询一律豁免）**；按可信来源 IP（平台 `x-forwarded-for` 最后一个由边缘追加的值，或 `x-real-ip`；**不取首项**）计数，阈值按 30–50 人共享出口留余量：`/api/invite` 30 次/分、`/api/signup` 30 次/时且**只计失败**、**已登录的写接口按 `player_id` 计数**（不按 IP，避免共享出口误伤）：`/api/draft/pick` 5 次/2 秒、`/api/period/*` 写动作 5 次/2 秒、`PUT /api/vote` 5 次/2 秒、`PUT /api/me` 10 次/分；未登录接口按 IP：`/api/login` 60 次/分、`/api/fish/chat` 30 次/分；IP 仅留高上限兜底 300 次/10 秒；超限 429（各 bucket 独立计数，测试覆盖 429）；运营登录失败另计 `ops_login_attempts` |
+| 限速 | 落库 `rate_limit_events(id, bucket TEXT, key_hash TEXT, at TIMESTAMPTZ)` + `INDEX(bucket, key_hash, at)`（Vercel 无共享内存；每次写入顺带清理 `at < now - 1 day`）；**仅对写接口限速（GET 轮询一律豁免）**；按可信来源 IP（平台 `x-forwarded-for` 最后一个由边缘追加的值，或 `x-real-ip`；**不取首项**）计数，阈值按 30–50 人共享出口留余量：`/api/invite` 30 次/分、`/api/signup` 30 次/时且**只计失败**、**已登录的写接口按 `player_id` 计数**（不按 IP，避免共享出口误伤）：`/api/draft/pick` 5 次/2 秒、`/api/period/*` 写动作 5 次/2 秒、`PUT /api/vote` 5 次/2 秒、`PUT /api/me` 10 次/分；未登录接口按 IP：`/api/login` 60 次/分；IP 仅留高上限兜底 300 次/10 秒；超限 429（各 bucket 独立计数，测试覆盖 429）；运营登录失败另计 `ops_login_attempts` |
 | 分数异议截图 | 仅 `score_public` 期内、仅报名者；每人每日 ≤3 条、同一目标同日只受理第一条、不能异议自己；multipart 限 2MB，按魔数校验 jpg/png（非图片 400）；截图存 DB BLOB、不公开 URL，仅提交者与 `/api/ops/*` 可见，公示期结束后 7 天删除；模型输出按 JSON schema 校验（只取 nickname/mmr/confidence）；置信度阈值 `vision.confidence_threshold`（默认 0.8），低于阈值或昵称不匹配 → `pending_manual`；模型不可用 → 转人工（不阻断异议） |
 | 公示期举报 | 同分数异议的限速与校验（`score_public` 期内、仅报名者、每日 ≤3 条、同一目标同日只受理第一条、不能举报自己）；**不走视觉模型**，全部人工；举报人/内容不公开（仅举报人、被举报者本人、运营可见）；截图 7 天后删除；`extend-score-lock` 仅运营、写审计 |
 | 输入校验 | 昵称 1–32 字唯一；MMR 整数范围；Steam 好友代码 5–20 位纯数字且在有效报名者中唯一（报名 / `/api/me` 修改，修改时排除本人）；位置 ⊆ {1..5}；关系列表 ≤2/类、每项为 5–20 位 Steam 好友代码、不重复、不自指（与本人当前/新代码比较）、不跨类（按代码判断）；介绍 ≤120 字；所有文本按现有 `clean()` 压缩空白 |
-| XSS/CSRF | 沿用 `textContent` 渲染（大肥鱼回复也用 `textContent`）；无 CORS 放开；SameSite=Lax + 同源 JSON/form POST；所有写接口校验 `Origin`（存在时必须同源）或 `Sec-Fetch-Site: same-origin`；响应加 `X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`；`vercel.json` 的 `headers` 覆盖 `/(.*)`：`Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'`（把 `index.html` 的内联脚本抽成同源 `.js` 文件；`icons.js` 的内联 `style=` 保留 `style-src 'unsafe-inline'`，脚本不放行 `unsafe-inline`） |
+| XSS/CSRF | 沿用 `textContent` 渲染；无 CORS 放开；SameSite=Lax + 同源 JSON/form POST；所有写接口校验 `Origin`（存在时必须同源）或 `Sec-Fetch-Site: same-origin`；响应加 `X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`；`vercel.json` 的 `headers` 覆盖 `/(.*)`：`Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'`（把 `index.html` 的内联脚本抽成同源 `.js` 文件；`icons.js` 的内联 `style=` 保留 `style-src 'unsafe-inline'`，脚本不放行 `unsafe-inline`） |
 | 审计 | `audit_logs` 记录运营写操作、关系修改、替补、抽签；`period_actions`/`draft_picks`/`captain_votes`/`points_ledger` 本身即流水；`payload` 脱敏——不写 `steam_friend_code`、不写明文口令/token；关系修改审计只记数量（`allies_count`/`rivals_count`），不写关系 Steam 好友代码明文 |
 
 ## 7. 分期实施计划
@@ -644,14 +641,14 @@ else:                                                       # 无边界并列 �
 - **前端**：`npm test --prefix frontend` 覆盖纯函数（倒计时展示计算等）；浏览器手工清单：微信内置浏览器（iOS/Android）走查 TC-25 全流程、后台切回、弱网重试、深色模式。
 - **用户测试（必做，每 phase 结束前）**：派 subagent 模拟**不同类型用户**（新报名者、正式话事人、候补话事人、宝可梦、运营、被异议者/举报者、放鸽子/迟到/掉线者、手机微信用户等），给每个 subagent 一个明确目标（如「我想报名并改一次分数」「我今晚来不了想取消来」「我是话事人想挤掉候补」），让它在页面上**实际交互**（读页面/点按钮/看提示/处理报错），输出：目标、操作步骤、结果、卡点/误解、恢复路径、体验评价、改进建议。发现的体验/可用性问题回填并作为该 phase DoD 的一部分；报告格式与流程见 `docs/implementation-plan.md` §12.3。
 - **旧代码**：v0.2 原型已删除；新站按本方案从零新建。
-- **需求 TC 覆盖**：TC-01..07 报名/公示/投票 → `test_season.py`；TC-08..11 出勤动作 → `test_ops.py`；TC-12..18 选人 → `test_draft.py` + `test_scoring.py`；TC-19..25 配对/结算/榜单/移动端 → `test_scoring.py` + `test_season.py` + 手工清单；TC-26..36 并发/替补/结算封口/公示锁/运营不代点/旧字段/大肥鱼隐私 → `test_ops.py` + `test_season.py` + `test_flows.py`。
+- **需求 TC 覆盖**：TC-01..07 报名/公示/投票 → `test_season.py`；TC-08..11 出勤动作 → `test_ops.py`；TC-12..18 选人 → `test_draft.py` + `test_scoring.py`；TC-19..25 配对/结算/榜单/移动端 → `test_scoring.py` + `test_season.py` + 手工清单；TC-26..36 并发/替补/结算封口/公示锁/运营不代点/旧字段 → `test_ops.py` + `test_season.py` + `test_flows.py`。
 - **命令**：`python -m pytest -q`（后端统一用 pytest）；`TEST_POSTGRES_URL=... python -m pytest -q`（PG 行锁路径）；`npm test --prefix frontend`；`python scripts/check_public_config.py`。
 
 ## 9. 部署与数据迁移
 - **schema（从零建库）**：`db/schema.sql`（SQLite）与 `db/schema.postgres.sql`（Neon PG）从零建全部新表 + seed（`title_defs` 22 条），`init_db()` 一次建好；不创建、不保留旧原型表，不做旧数据迁移。测试：SQLite 新库与 PG 新库各跑一遍 `init_db()` + 冒烟查询（SQLite 需 `PRAGMA foreign_keys=ON`；外键建表顺序见 §2.2）。`db/migrations/2026-12-s1.sql` 仅作后续升档留档。
 - **数据**：S1 使用新库重新开放报名（不做旧数据迁移；旧原型数据不导入）。
 - **Vercel**：`vercel.json` 增加新路由 rewrites（`/login`、`/vote`、`/me`、`/period`、`/period/:path*`、`/draft`、`/draft/:path*`、`/bracket`、`/standings`、`/grudges`、`/ops`）；`/candidates → /vote` 用 `redirects` 段；`functions.includeFiles` 不变（`config/tournament.yaml` + `frontend/dist/**`）。
-- **环境变量**：保留 `DATABASE_URL`、`INVITE_CODE`（可留空）、`FISH_API_KEY`、`FISH_BASE_URL`、`FISH_MODEL`、`FISH_DAILY_LIMIT`；`FISH_PROVIDER`（默认 `chat`，也可设为 `responses`，可用成对设置的 `FISH_RESPONSES_BASE_URL` 和 `FISH_RESPONSES_MODEL` 覆盖通用配置）。聊天配置不完整时使用本地赛规。新增 `OPS_PASSWORD`（≥16 位）和独立的 `VISION_MODEL`、`VISION_BASE_URL`、`VISION_API_KEY`，视觉配置不完整时转人工。废弃 `STAGE`、`SHOW_VOTES`（赛季阶段改由数据库驱动）。
+- **环境变量**：保留 `DATABASE_URL`、`INVITE_CODE`（可留空）、`OPS_PASSWORD`（≥16 位）和独立的 `VISION_MODEL`、`VISION_BASE_URL`、`VISION_API_KEY`，视觉配置不完整时转人工（分数异议转人工复核）。废弃 `STAGE`、`SHOW_VOTES`（赛季阶段改由数据库驱动）。
 - **上线步骤**：Preview 分支 + Neon Preview 分支建表 → 跑全量测试（含 PG）→ 手机微信走查 → Production 建表/迁移 → 运营台初始化 S1（`seasons` 单行 `signup`；`title_defs` 已由迁移写入，可再用 `POST /api/ops/seed-titles` 复核）→ 开报名。
 - **数据清除（对齐策划书 §8 隐私与数据）**：活动结束 30 天内运营在运营台对 `players` 逐批 `anonymize`（昵称 `已删除-{id}`、清空 Steam 好友代码/微信昵称/介绍/关系，保留 id 与积分流水；写审计）；玩家要求删除时同接口即时处理；运营手册补该步骤与截止日期。
 - **运营手册（简）**：关报名（门槛：报名 ≥20 且 愿意当话事人 ≥4，不够就先别关、群里喊人）→ 公示 24h（可更正）→ 开投票 → 关投票（边界并列按 恩怨数→羁绊数→抽签 自动裁决）→ 开第 1 期 → 在任 4 席 4/4 发车（正式优先 + 候补顺位补）→ 宝可梦上下车 → 4/4 关车门 → 4/4 开始选人 → 16 手（超时让位）→ 自动配对公示 → 录半决赛×2/决赛 → 结算确认 → 开下一期（×4）→ `finished`。

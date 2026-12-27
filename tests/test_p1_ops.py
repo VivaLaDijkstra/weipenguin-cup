@@ -1168,14 +1168,6 @@ def test_delete_and_anonymize_thresholds_and_effects(
         )
         session.issue_player_session(conn, extra)
         conn.execute(
-            text("INSERT INTO fish_usage (player_id, usage_day, calls) VALUES (:p, '2026-01-01', 2)"),
-            {"p": extra},
-        )
-        conn.execute(
-            text("INSERT INTO agent_logs (player_id, trigger_pt) VALUES (:p, 'fish')"),
-            {"p": extra},
-        )
-        conn.execute(
             text(
                 "INSERT INTO season_exclusions (season_id, player_id, reason) "
                 "VALUES (:sid, :pid, '临时')"
@@ -1202,8 +1194,6 @@ def test_delete_and_anonymize_thresholds_and_effects(
     assert len(other_rel) == 1
     assert other_rel[0]["to_player"] is None
     assert _scalar("SELECT COUNT(*) FROM player_sessions WHERE player_id = :id", {"id": extra}) == 0
-    assert _scalar("SELECT COUNT(*) FROM fish_usage WHERE player_id = :id", {"id": extra}) == 0
-    assert _scalar("SELECT COUNT(*) FROM agent_logs WHERE player_id = :id", {"id": extra}) == 0
     assert _scalar("SELECT COUNT(*) FROM season_exclusions WHERE player_id = :id", {"id": extra}) == 0
     audits = _audit_rows("ops.player_delete")
     assert len(audits) == 1
@@ -1254,10 +1244,6 @@ def test_delete_and_anonymize_thresholds_and_effects(
             {"f": other, "t": victim, "steam": "22222333334"},
         )
         session.issue_player_session(conn, victim)
-        conn.execute(
-            text("INSERT INTO fish_usage (player_id, usage_day, calls) VALUES (:p, '2026-01-01', 1)"),
-            {"p": victim},
-        )
     resp = app_client.post(
         f"/api/ops/players/{victim}/delete",
         json={"mode": "anonymize", "reason": "玩家要求删除"},
@@ -1285,7 +1271,6 @@ def test_delete_and_anonymize_thresholds_and_effects(
     )
     assert len(to_victim) == 1 and to_victim[0]["to_player"] is None
     assert _scalar("SELECT COUNT(*) FROM player_sessions WHERE player_id = :id", {"id": victim}) == 0
-    assert _scalar("SELECT COUNT(*) FROM fish_usage WHERE player_id = :id", {"id": victim}) == 0
     anon_audits = _audit_rows("ops.player_anonymize")
     assert len(anon_audits) == 1
     anon_payload_raw = anon_audits[0]["payload"] or ""

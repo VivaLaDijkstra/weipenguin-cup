@@ -877,12 +877,6 @@ def delete_player(
             text("DELETE FROM player_sessions WHERE player_id = :pid"), {"pid": pid}
         )
         conn.execute(
-            text("DELETE FROM fish_usage WHERE player_id = :pid"), {"pid": pid}
-        )
-        conn.execute(
-            text("DELETE FROM agent_logs WHERE player_id = :pid"), {"pid": pid}
-        )
-        conn.execute(
             text("DELETE FROM season_exclusions WHERE player_id = :pid"), {"pid": pid}
         )
         conn.execute(text("DELETE FROM players WHERE id = :pid"), {"pid": pid})
@@ -945,7 +939,6 @@ def delete_player(
     conn.execute(
         text("DELETE FROM player_sessions WHERE player_id = :pid"), {"pid": pid}
     )
-    conn.execute(text("DELETE FROM fish_usage WHERE player_id = :pid"), {"pid": pid})
     conn.execute(text("DELETE FROM boardings WHERE player_id = :pid"), {"pid": pid})
     audit.write_audit(
         conn,

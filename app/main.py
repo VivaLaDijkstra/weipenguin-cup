@@ -1,6 +1,6 @@
 """FastAPI 应用入口：健康检查、可选路由自动注册、前端静态资源与 SPA 回退。
 
-其他 agent 新增的 `app/routers/<name>.py`（pages/fish/season/period/draft/bracket/ops）
+其他 agent 新增的 `app/routers/<name>.py`（pages/season/period/draft/bracket/ops）
 若存在并导出 `router`（FastAPI APIRouter），会在导入本模块时自动注册；路由路径本身
 不带 `/api` 前缀时自动补上 `/api`。模块不存在时静默跳过，不影响本入口导入。
 """
@@ -23,7 +23,6 @@ FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
 
 ROUTER_MODULES = (
     "pages",
-    "fish",
     "season",
     "reviews",
     "period",

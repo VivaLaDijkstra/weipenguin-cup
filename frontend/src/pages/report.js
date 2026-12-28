@@ -14,7 +14,7 @@ import {
   card,
   link,
   loadErrorNode,
-  loadingView,
+  skeletonView,
   notice,
   pageHeading,
 } from "../components.js";
@@ -91,7 +91,7 @@ export async function renderReport(view, ctx) {
     return;
   }
 
-  view.replaceChildren(loadingView("加载单局战报…"));
+  view.replaceChildren(skeletonView("cards"));
   const endpoint = `/api/reports/${matchId}`;
   const myId = normalizePlayerId(ctx && ctx.session ? ctx.session.player : null);
 

@@ -14,7 +14,7 @@ import {
   card,
   link,
   loadErrorNode,
-  loadingView,
+  skeletonView,
   notice,
 } from "../components.js";
 import { formatDateTimeOr } from "../format.js";
@@ -103,7 +103,7 @@ export async function renderHonors(view, ctx) {
   let period = parseHonorsQuery(initialSearch).period;
   const myId = normalizePlayerId(ctx && ctx.session ? ctx.session.player : null);
 
-  view.replaceChildren(loadingView("加载荣誉与名人堂…"));
+  view.replaceChildren(skeletonView("honors"));
   let initial = null;
   let fallbackNotice = "";
   try {

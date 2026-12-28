@@ -9,7 +9,7 @@ import {
   card,
   link,
   loadErrorNode,
-  loadingView,
+  skeletonView,
   messageArea,
   notice,
   pageHeading,
@@ -70,7 +70,7 @@ function seatedBadge(seated, source) {
 }
 
 export async function renderPeriod(view, ctx) {
-  view.replaceChildren(loadingView("加载本期出勤…"));
+  view.replaceChildren(skeletonView("period"));
   let initial;
   try {
     initial = await api.get("/api/period");

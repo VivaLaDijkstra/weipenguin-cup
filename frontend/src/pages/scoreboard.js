@@ -13,7 +13,7 @@ import {
   field,
   link,
   loadErrorNode,
-  loadingView,
+  skeletonView,
   messageArea,
   notice,
   pageHeading,
@@ -44,7 +44,7 @@ import {
 } from "../scoreboard-utils.js";
 
 export async function renderScoreboard(view, ctx) {
-  view.replaceChildren(loadingView("加载分数公示…"));
+  view.replaceChildren(skeletonView("list"));
 
   let payload;
   try {

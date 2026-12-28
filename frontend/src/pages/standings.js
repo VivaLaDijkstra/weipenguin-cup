@@ -7,15 +7,17 @@
 import { el } from "../dom.js";
 import { hubNav } from "../hub-nav.js";
 import { api, ApiError, errorMessage } from "../api.js";
+import { createPollDeferral } from "../poll-defer.js";
 import {
   button,
   card,
   link,
   loadErrorNode,
-  loadingView,
+  skeletonView,
   notice,
 } from "../components.js";
 import {
+  STANDINGS_IDLE_MS,
   STANDINGS_POLL_MS,
   TRACK_OPTIONS,
   deltaClass,
@@ -64,7 +66,7 @@ export async function renderStandings(view, ctx) {
   let track = initialQuery.track;
   const myId = normalizePlayerId(ctx && ctx.session ? ctx.session.player : null);
 
-  view.replaceChildren(loadingView("加载排行榜…"));
+  view.replaceChildren(skeletonView("list"));
   let initial = null;
   let fallbackNotice = "";
   try {
@@ -96,6 +98,10 @@ export async function renderStandings(view, ctx) {
   let timer = null;
   let inFlight = false;
   let requestSeq = 0;
+  let isScrolling = false;
+  let scrollEndTimer = null;
+  let suppressScrollUntil = 0;
+  let refreshGate = null;
   const expandedRows = new Set();
 
   const hub = hubNav("standings", "standings", {});
@@ -108,6 +114,7 @@ export async function renderStandings(view, ctx) {
     statusInline,
   );
   const inlineNoticeHost = el("div", { class: "std-inline-notice-host" });
+  const pendingHost = el("div", { class: "std-pending-host" });
 
   const periodSelect = el("select", { "aria-label": "期次筛选" });
   const trackSelect = el("select", { "aria-label": "排序筛选" });
@@ -146,6 +153,7 @@ export async function renderStandings(view, ctx) {
     hub,
     headerRow,
     inlineNoticeHost,
+    pendingHost,
     feedbackHost,
     filterRow,
     rowsHost,
@@ -154,6 +162,165 @@ export async function renderStandings(view, ctx) {
     footnote,
     pollHost,
   );
+
+  function hasProtectedState() {
+    if (isScrolling) return true;
+    if (
+      rowsHost &&
+      typeof rowsHost.querySelector === "function" &&
+      rowsHost.querySelector("details[open]")
+    ) {
+      return true;
+    }
+    try {
+      if (typeof window !== "undefined" && typeof window.getSelection === "function") {
+        const sel = window.getSelection();
+        if (
+          sel &&
+          !sel.isCollapsed &&
+          sel.anchorNode &&
+          typeof view.contains === "function" &&
+          view.contains(sel.anchorNode)
+        ) {
+          return true;
+        }
+      }
+    } catch (_err) {
+      /* ignore selection errors */
+    }
+    if (typeof document !== "undefined") {
+      const active = document.activeElement;
+      if (
+        active &&
+        active !== document.body &&
+        typeof view.contains === "function" &&
+        view.contains(active) &&
+        !(pendingHost && typeof pendingHost.contains === "function" && pendingHost.contains(active))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function captureFocusKey() {
+    if (typeof document === "undefined") return null;
+    const active = document.activeElement;
+    if (!active || typeof rowsHost.contains !== "function" || !rowsHost.contains(active)) {
+      return null;
+    }
+    const row = typeof active.closest === "function" ? active.closest("li[data-player-id]") : null;
+    if (!row) return null;
+    return {
+      playerId: row.getAttribute("data-player-id"),
+      tag: active.tagName,
+    };
+  }
+
+  function restoreFocusKey(key) {
+    if (!key || !key.playerId || typeof document === "undefined") return;
+    const rows = rowsHost.querySelectorAll("li[data-player-id]");
+    for (const row of rows) {
+      if (row.getAttribute("data-player-id") !== key.playerId) continue;
+      const target =
+        key.tag === "SUMMARY"
+          ? row.querySelector("summary")
+          : row.querySelector("summary, button, a");
+      if (target && typeof target.focus === "function") {
+        target.focus({ preventScroll: true });
+      }
+      return;
+    }
+  }
+
+  function restoreScroll(savedY) {
+    if (savedY === null || typeof window === "undefined" || typeof window.scrollTo !== "function") {
+      return;
+    }
+    suppressScrollUntil = Date.now() + 150;
+    window.scrollTo(0, savedY);
+  }
+
+  function applyFreshData(fresh) {
+    const savedY =
+      typeof window !== "undefined" && typeof window.scrollY === "number" ? window.scrollY : null;
+    const focusKey = captureFocusKey();
+    data = fresh;
+    lastKey = standingsFingerprint(fresh);
+    renderHeader();
+    syncControls();
+    if (filterErrorShown) {
+      filterErrorShown = false;
+      feedbackHost.replaceChildren();
+    }
+    renderRows();
+    updatePollNote();
+    updatePollError();
+    restoreFocusKey(focusKey);
+    restoreScroll(savedY);
+  }
+
+  function renderPendingHint() {
+    pendingHost.replaceChildren();
+    if (!refreshGate || !refreshGate.hasPending()) return;
+    pendingHost.append(
+      el(
+        "div",
+        { class: "std-pending-notice" },
+        el(
+          "span",
+          null,
+          `榜单有更新；已保留当前筛选、展开与滚动位置，操作结束约 ${Math.round(STANDINGS_IDLE_MS / 1000)} 秒后自动刷新。`,
+        ),
+        button("立即刷新", {
+          class: "btn btn-small btn-primary",
+          onclick: () => refreshGate.applyNow(),
+        }),
+      ),
+    );
+  }
+
+  function clearPendingRefresh() {
+    const hadPending = Boolean(refreshGate && refreshGate.hasPending());
+    if (refreshGate) refreshGate.clearPending();
+    pendingHost.replaceChildren();
+    if (hadPending && data) lastKey = standingsFingerprint(data);
+  }
+
+  function handleInteraction() {
+    if (refreshGate) refreshGate.touch();
+  }
+
+  function handleScroll() {
+    if (Date.now() < suppressScrollUntil) return;
+    isScrolling = true;
+    if (refreshGate) refreshGate.touch();
+    if (scrollEndTimer !== null) clearTimeout(scrollEndTimer);
+    scrollEndTimer = setTimeout(() => {
+      isScrolling = false;
+      scrollEndTimer = null;
+    }, 350);
+  }
+
+  refreshGate = createPollDeferral({
+    idleMs: STANDINGS_IDLE_MS,
+    isBusy: () => loading,
+    hasProtectedState,
+    onPending: () => {
+      renderPendingHint();
+      updatePollNote();
+      updatePollError();
+    },
+    onApply: (fresh) => applyFreshData(fresh),
+  });
+
+  const interactionEvents = ["pointerdown", "keydown", "input", "change", "focusin"];
+  for (const eventName of interactionEvents) {
+    view.addEventListener(eventName, handleInteraction, true);
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("scroll", handleScroll, { passive: true });
+  }
 
   function syncControls() {
     const options = periodOptions(data, period);
@@ -187,6 +354,10 @@ export async function renderStandings(view, ctx) {
   }
 
   function updatePollNote() {
+    if (refreshGate && refreshGate.hasPending()) {
+      footnote.textContent = `本页只读 · 榜单有更新；已保留当前操作，操作结束约 ${Math.round(STANDINGS_IDLE_MS / 1000)} 秒后自动刷新，或点「立即刷新」。`;
+      return;
+    }
     footnote.textContent = isStandingsTerminal(data)
       ? "本页只读；赛季已结束，不再自动刷新。"
       : `本页只读 · 每 ${Math.round(STANDINGS_POLL_MS / 1000)} 秒自动刷新（后台暂停）。`;
@@ -416,6 +587,7 @@ export async function renderStandings(view, ctx) {
       clearTimeout(timer);
       timer = null;
     }
+    clearPendingRefresh();
     const seq = ++requestSeq;
     loading = true;
     pollError = "";
@@ -486,8 +658,7 @@ export async function renderStandings(view, ctx) {
       const key = standingsFingerprint(fresh);
       if (wasMissing || key !== lastKey) {
         lastKey = key;
-        data = fresh;
-        paint();
+        refreshGate.offer(fresh);
       } else {
         updatePollError();
         updatePollNote();
@@ -497,6 +668,7 @@ export async function renderStandings(view, ctx) {
       if (err instanceof ApiError && err.status === 404 && normalizePeriod(period) !== "all") {
         pollError = "";
         if (filterMissing === null) {
+          clearPendingRefresh();
           filterMissing = normalizePeriod(period);
           paint();
         } else {
@@ -549,6 +721,20 @@ export async function renderStandings(view, ctx) {
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
+    }
+    if (scrollEndTimer !== null) {
+      clearTimeout(scrollEndTimer);
+      scrollEndTimer = null;
+    }
+    if (refreshGate) {
+      refreshGate.dispose();
+      refreshGate = null;
+    }
+    for (const eventName of interactionEvents) {
+      view.removeEventListener(eventName, handleInteraction, true);
+    }
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("scroll", handleScroll, { passive: true });
     }
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);

@@ -9,7 +9,7 @@ import {
   clearFieldError,
   link,
   loadErrorNode,
-  loadingView,
+  skeletonView,
   messageArea,
   notice,
   pageHeading,
@@ -58,7 +58,7 @@ function relationText(list, detail) {
 }
 
 export async function renderMe(view, ctx) {
-  view.replaceChildren(loadingView("加载我的报名…"));
+  view.replaceChildren(skeletonView("profile"));
   let me;
   try {
     me = await api.get("/api/me");

@@ -10,7 +10,7 @@ import {
   field,
   link,
   loadErrorNode,
-  loadingView,
+  skeletonView,
   messageArea,
   notice,
   pageHeading,
@@ -29,7 +29,7 @@ export async function renderSignup(view, ctx) {
     return;
   }
 
-  view.replaceChildren(loadingView("加载报名信息…"));
+  view.replaceChildren(skeletonView("form"));
   let home;
   try {
     home = await api.get("/api/home");

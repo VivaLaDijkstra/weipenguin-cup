@@ -57,6 +57,106 @@ export function loadingView(text = "加载中…") {
   return el("p", { class: "loading", role: "status" }, text);
 }
 
+/** 页面首次加载骨架屏（避免“黑屏 / 一行加载中”），按页面类型给出近似布局。 */
+export function skeletonView(kind = "generic") {
+  const wrap = el("div", {
+    class: `skeleton-view skeleton-${kind}`,
+    role: "status",
+    "aria-busy": "true",
+    "aria-label": "加载中…",
+  });
+  wrap.append(el("span", { class: "sr-only" }, "加载中…"));
+  const line = (cls = "") => el("span", { class: `skeleton-line ${cls}`.trim() });
+  const block = (cls = "") => el("span", { class: `skeleton-block ${cls}`.trim() });
+  const card = (...children) => el("div", { class: "skeleton-card" }, ...children);
+  const heading = () =>
+    el("div", { class: "skeleton-heading" }, line("w-35 title"), line("w-65"));
+  if (kind === "home") {
+    wrap.append(
+      el(
+        "div",
+        { class: "skeleton-hero" },
+        line("w-40"),
+        line("w-70 title"),
+        line("w-50"),
+        el("div", { class: "skeleton-row" }, block("btn-shape"), line("w-30")),
+      ),
+      card(line("w-35"), line("w-65 title"), line("w-45")),
+      card(line("w-30"), block("row"), block("row"), block("row"), block("row")),
+    );
+  } else if (kind === "list") {
+    wrap.append(
+      heading(),
+      el("div", { class: "skeleton-toolbar" }, block("filter"), block("filter")),
+      card(block("row"), block("row"), block("row"), block("row"), block("row"), block("row")),
+    );
+  } else if (kind === "honors") {
+    wrap.append(
+      el(
+        "div",
+        { class: "skeleton-hero" },
+        line("w-30"),
+        line("w-55 title"),
+        line("w-35"),
+      ),
+      el(
+        "div",
+        { class: "skeleton-grid" },
+        card(line("w-50"), line("w-70 title"), line("w-40")),
+        card(line("w-50"), line("w-70 title"), line("w-40")),
+        card(line("w-50"), line("w-70 title"), line("w-40")),
+        card(line("w-50"), line("w-70 title"), line("w-40")),
+      ),
+      block("button-wide"),
+    );
+  } else if (kind === "draft") {
+    wrap.append(
+      el("div", { class: "skeleton-hero" }, line("w-45"), line("w-60 title")),
+      card(
+        line("w-35"),
+        el(
+          "div",
+          { class: "skeleton-grid two" },
+          block("tile"),
+          block("tile"),
+          block("tile"),
+          block("tile"),
+          block("tile"),
+          block("tile"),
+        ),
+      ),
+    );
+  } else if (kind === "form" || kind === "profile") {
+    wrap.append(
+      heading(),
+      card(
+        line("w-40"),
+        block("input"),
+        line("w-35"),
+        block("input"),
+        line("w-40"),
+        block("input"),
+        line("w-30"),
+        block("input"),
+        block("button-wide"),
+      ),
+    );
+  } else if (kind === "period" || kind === "cards") {
+    wrap.append(
+      heading(),
+      card(line("w-40"), line("w-75"), block("row"), block("row")),
+      card(line("w-35"), block("row"), block("row"), block("row"), block("button-wide")),
+    );
+  } else {
+    wrap.append(
+      heading(),
+      card(line("w-40"), line("w-75"), line("w-55")),
+      card(line("w-35"), block("row"), block("row"), block("row"), block("button-wide")),
+    );
+  }
+  return wrap;
+}
+
 export function loadErrorNode(err, onRetry) {
   const children = [notice(errorMessage(err), "error")];
   if (onRetry) children.push(button("重试", { class: "btn-primary", onclick: onRetry }));

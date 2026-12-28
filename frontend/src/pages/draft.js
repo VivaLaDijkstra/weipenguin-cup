@@ -9,7 +9,7 @@ import {
   card,
   link,
   loadErrorNode,
-  loadingView,
+  skeletonView,
   messageArea,
   notice,
   showToast,
@@ -66,7 +66,7 @@ function stickyTimeText(cd) {
 }
 
 export async function renderDraft(view, ctx) {
-  view.replaceChildren(loadingView("加载选人页…"));
+  view.replaceChildren(skeletonView("draft"));
   let initial;
   try {
     initial = await api.get("/api/draft");

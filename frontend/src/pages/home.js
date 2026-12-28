@@ -5,7 +5,7 @@
 
 import { el } from "../dom.js";
 import { api } from "../api.js";
-import { card, notice, link, loadingView, loadErrorNode } from "../components.js";
+import { card, notice, link, loadErrorNode, skeletonView } from "../components.js";
 import { formatDateTimeOr } from "../format.js";
 import { formatPoints } from "../standings-utils.js";
 import { buildHomeShowcase, homeNextAction, homeScoreSubText } from "../home-utils.js";
@@ -357,7 +357,7 @@ function genericHero(next, my) {
 
 export async function renderHome(view, ctx) {
   clearLegacyShowcaseStorage();
-  view.replaceChildren(loadingView("加载赛事大厅…"));
+  view.replaceChildren(skeletonView("home"));
   let data;
   try {
     data = await api.get("/api/home");

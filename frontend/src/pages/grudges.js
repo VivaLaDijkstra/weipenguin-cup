@@ -12,7 +12,7 @@ import {
   card,
   link,
   loadErrorNode,
-  loadingView,
+  skeletonView,
   notice,
   pageHeading,
 } from "../components.js";
@@ -33,7 +33,7 @@ import {
 } from "../grudges-utils.js";
 
 export async function renderGrudges(view, ctx) {
-  view.replaceChildren(loadingView("加载恩怨板…"));
+  view.replaceChildren(skeletonView("list"));
   let initial;
   try {
     initial = await api.get("/api/grudges");

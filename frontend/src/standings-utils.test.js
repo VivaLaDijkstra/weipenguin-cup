@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  STANDINGS_IDLE_MS,
   STANDINGS_POLL_MS,
   TRACK_OPTIONS,
   deltaClass,
@@ -67,6 +68,7 @@ test("track 规范化与中文标签", () => {
     ["", "captain", "pokemon"],
   );
   assert.equal(STANDINGS_POLL_MS, 5000);
+  assert.equal(STANDINGS_IDLE_MS, 8000);
 });
 
 test("期次规范化与中文标签", () => {

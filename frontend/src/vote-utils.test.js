@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { MAX_BALLOT, sameBallot, tiedCandidateNames, toggleBallot, votePhase } from "./vote-utils.js";
+import { MAX_BALLOT, resolveBallotSelection, sameBallot, tiedCandidateNames, toggleBallot, votePhase } from "./vote-utils.js";
 
 test("toggleBallot 勾选 / 取消 / 排序 / 上限 4", () => {
   assert.deepEqual(toggleBallot([], 3), { selected: [3], error: "" });
@@ -68,4 +68,22 @@ test("tiedCandidateNames 映射并列候选昵称", () => {
   assert.deepEqual(tiedCandidateNames(data), ["甲", "乙"]);
   assert.deepEqual(tiedCandidateNames({ tied_candidate_ids: [9], candidates: [] }), ["玩家 #9"]);
   assert.deepEqual(tiedCandidateNames(null), []);
+});
+
+test("resolveBallotSelection：轮询刷新保留未保存草稿", () => {
+  const fresh = {
+    my_votes: [1],
+    candidates: [
+      { player_id: 1, votes: 2 },
+      { player_id: 3, votes: 0 },
+    ],
+  };
+  // dirty=true 保留草稿 {3}，不被服务端 my_votes {1} 覆盖
+  assert.deepEqual([...resolveBallotSelection(fresh, [3], true)], [3]);
+  // 草稿里已不在候选人的 id 被剔除
+  assert.deepEqual([...resolveBallotSelection(fresh, [3, 99], true)], [3]);
+  // dirty=false 跟随最新 my_votes
+  assert.deepEqual([...resolveBallotSelection(fresh, [3], false)], [1]);
+  assert.deepEqual([...resolveBallotSelection(null, [3], false)], []);
+  assert.deepEqual([...resolveBallotSelection(null, [3], true)], []);
 });

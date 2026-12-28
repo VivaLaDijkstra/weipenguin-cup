@@ -61,6 +61,16 @@ export function votePhase(data) {
   return "pending";
 }
 
+/**
+ * 保存选票轮询刷新后的选区：未修改（dirty=false）时跟随服务端 my_votes；
+ * 有未保存草稿（dirty=true）时保留草稿勾选，仅剔除已不在候选人里的 id。
+ */
+export function resolveBallotSelection(fresh, selected, dirty) {
+  if (!dirty) return new Set(((fresh && fresh.my_votes) || []).map(Number));
+  const candIds = new Set(((fresh && fresh.candidates) || []).map((c) => Number(c.player_id)));
+  return new Set([...selected].map(Number).filter((id) => candIds.has(id)));
+}
+
 export function tiedCandidateNames(data) {
   if (!data) return [];
   const byId = new Map((data.candidates || []).map((c) => [Number(c.player_id), c.nickname]));

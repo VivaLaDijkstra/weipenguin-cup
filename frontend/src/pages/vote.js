@@ -7,12 +7,13 @@
 
 import { el } from "../dom.js";
 import { api, ApiError, errorMessage } from "../api.js";
+import { POLL_IDLE_MS, createPollDeferral } from "../poll-defer.js";
 import {
   button,
   card,
   link,
   loadErrorNode,
-  loadingView,
+  skeletonView,
   messageArea,
   notice,
   pageHeading,
@@ -25,6 +26,7 @@ import {
 } from "../format.js";
 import {
   MAX_BALLOT,
+  resolveBallotSelection,
   sameBallot,
   tiedCandidateNames,
   toggleBallot,
@@ -34,7 +36,7 @@ import {
 const POLL_MS = 2000;
 
 export async function renderVote(view, ctx) {
-  view.replaceChildren(loadingView("加载投票信息…"));
+  view.replaceChildren(skeletonView("cards"));
   let initial;
   try {
     initial = await api.get("/api/vote");
@@ -56,6 +58,10 @@ export async function renderVote(view, ctx) {
   let lastKey = "";
   let pollError = "";
   let ballotEls = null;
+  let isScrolling = false;
+  let scrollEndTimer = null;
+  let suppressScrollUntil = 0;
+  let refreshGate = null;
 
   const heading = pageHeading(
     "投票选话事人",
@@ -482,28 +488,156 @@ export async function renderVote(view, ctx) {
     });
   }
 
-  function applyData(fresh) {
-    data = fresh;
-    const freshPhase = votePhase(fresh);
-    if (freshPhase === "closed" || freshPhase === "terminated") dirty = false;
-    const candIds = new Set((fresh.candidates || []).map((c) => Number(c.player_id)));
-    if (!dirty) {
-      selected = new Set((fresh.my_votes || []).map(Number));
-    } else {
-      selected = new Set([...selected].filter((id) => candIds.has(id)));
+  function captureFocusKey() {
+    if (typeof document === "undefined") return null;
+    const active = document.activeElement;
+    if (!active || active === document.body) return null;
+    const card = typeof active.closest === "function" ? active.closest(".candidate-card") : null;
+    if (card) {
+      return {
+        playerId: card.getAttribute("data-player-id"),
+        candidateId:
+          active.dataset && active.dataset.candidateId !== undefined
+            ? String(active.dataset.candidateId)
+            : null,
+        tag: active.tagName,
+      };
     }
-    const key = fingerprint(fresh);
-    if (key !== lastKey) {
-      lastKey = key;
-      renderStatus();
-      renderBody();
-    } else {
-      syncSelectionUI();
+    const bar = typeof active.closest === "function" ? active.closest(".ballot-bar") : null;
+    if (bar && active.tagName === "BUTTON") {
+      return { kind: "ballot-button", text: (active.textContent || "").trim() };
+    }
+    return null;
+  }
+
+  function restoreFocusKey(key) {
+    if (!key || typeof document === "undefined") return;
+    if (key.candidateId !== null && key.candidateId !== undefined) {
+      const cards = bodyHost.querySelectorAll(".candidate-card");
+      for (const card of cards) {
+        if (card.getAttribute("data-player-id") !== key.playerId) continue;
+        const cb = card.querySelector('input[type="checkbox"][data-candidate-id]');
+        if (cb && typeof cb.focus === "function") cb.focus({ preventScroll: true });
+        return;
+      }
+      return;
+    }
+    if (key.kind === "ballot-button") {
+      const buttons = bodyHost.querySelectorAll(".ballot-bar button");
+      for (const btn of buttons) {
+        if ((btn.textContent || "").trim() === key.text && typeof btn.focus === "function") {
+          btn.focus({ preventScroll: true });
+          return;
+        }
+      }
     }
   }
 
+  function restoreScroll(savedY) {
+    if (savedY === null || typeof window === "undefined" || typeof window.scrollTo !== "function") {
+      return;
+    }
+    suppressScrollUntil = Date.now() + 150;
+    window.scrollTo(0, savedY);
+  }
+
+  function applyFresh(fresh) {
+    const key = fingerprint(fresh);
+    const changed = key !== lastKey;
+    const savedY =
+      changed && typeof window !== "undefined" && typeof window.scrollY === "number"
+        ? window.scrollY
+        : null;
+    const focusKey = changed ? captureFocusKey() : null;
+    data = fresh;
+    const freshPhase = votePhase(fresh);
+    if (freshPhase === "closed" || freshPhase === "terminated") dirty = false;
+    selected = resolveBallotSelection(fresh, selected, dirty);
+    lastKey = key;
+    if (changed) {
+      renderStatus();
+      renderBody();
+      restoreFocusKey(focusKey);
+      restoreScroll(savedY);
+    } else {
+      syncSelectionUI();
+    }
+    updatePollError();
+  }
+
+  function handleFresh(fresh, { manual = false } = {}) {
+    pollError = "";
+    const key = fingerprint(fresh);
+    if (manual) {
+      if (refreshGate) refreshGate.clearPending();
+      applyFresh(fresh);
+      return;
+    }
+    if (key !== lastKey) {
+      refreshGate.offer(fresh);
+    } else if (refreshGate && refreshGate.hasPending()) {
+      refreshGate.clearPending();
+      applyFresh(fresh);
+    } else {
+      applyFresh(fresh);
+    }
+  }
+
+  function hasProtectedState() {
+    if (dirty || submitting || isScrolling) return true;
+    try {
+      if (typeof window !== "undefined" && typeof window.getSelection === "function") {
+        const sel = window.getSelection();
+        if (
+          sel &&
+          !sel.isCollapsed &&
+          sel.anchorNode &&
+          typeof view.contains === "function" &&
+          view.contains(sel.anchorNode)
+        ) {
+          return true;
+        }
+      }
+    } catch (_err) {
+      /* ignore selection errors */
+    }
+    if (typeof document !== "undefined") {
+      const active = document.activeElement;
+      if (
+        active &&
+        active !== document.body &&
+        typeof view.contains === "function" &&
+        view.contains(active) &&
+        !(pollHost && typeof pollHost.contains === "function" && pollHost.contains(active))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function updatePollError() {
-    pollHost.textContent = pollError ? `状态刷新失败：${pollError}（正在自动重试）` : "";
+    pollHost.replaceChildren();
+    if (refreshGate && refreshGate.hasPending()) {
+      pollHost.append(
+        el(
+          "div",
+          { class: "vote-pending-notice" },
+          el(
+            "span",
+            null,
+            `票数/状态有更新；已保留当前勾选与草稿，操作结束约 ${Math.round(POLL_IDLE_MS / 1000)} 秒后自动刷新，或点「立即刷新」。`,
+          ),
+          button("立即刷新", {
+            class: "btn btn-small btn-ghost",
+            onclick: () => refreshGate.applyNow(),
+          }),
+        ),
+      );
+    }
+    if (pollError) {
+      pollHost.append(el("span", null, `状态刷新失败：${pollError}（正在自动重试）`));
+    }
   }
 
   async function fetchVote(manual = false) {
@@ -519,8 +653,7 @@ export async function renderVote(view, ctx) {
       const fresh = await api.get("/api/vote");
       if (stopped || seq !== pollSeq) return;
       if (!manual && submitting) return;
-      pollError = "";
-      applyData(fresh);
+      handleFresh(fresh, { manual });
     } catch (err) {
       if (stopped || seq !== pollSeq) return;
       if (err instanceof ApiError && err.status === 401) {
@@ -576,6 +709,36 @@ export async function renderVote(view, ctx) {
     return "";
   }
 
+  function handleInteraction() {
+    if (refreshGate) refreshGate.touch();
+  }
+
+  function handleScroll() {
+    if (Date.now() < suppressScrollUntil) return;
+    isScrolling = true;
+    if (refreshGate) refreshGate.touch();
+    if (scrollEndTimer !== null) clearTimeout(scrollEndTimer);
+    scrollEndTimer = setTimeout(() => {
+      isScrolling = false;
+      scrollEndTimer = null;
+    }, 350);
+  }
+
+  refreshGate = createPollDeferral({
+    idleMs: POLL_IDLE_MS,
+    isBusy: () => submitting,
+    hasProtectedState,
+    onPending: () => updatePollError(),
+    onApply: (fresh) => applyFresh(fresh),
+  });
+  const interactionEvents = ["pointerdown", "keydown", "input", "change", "focusin"];
+  for (const eventName of interactionEvents) {
+    view.addEventListener(eventName, handleInteraction, true);
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("scroll", handleScroll, { passive: true });
+  }
+
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onVisibilityChange);
   }
@@ -583,7 +746,7 @@ export async function renderVote(view, ctx) {
     window.addEventListener("beforeunload", onBeforeUnload);
   }
 
-  applyData(initial);
+  applyFresh(initial);
   schedule();
 
   return () => {
@@ -591,6 +754,20 @@ export async function renderVote(view, ctx) {
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
+    }
+    if (scrollEndTimer !== null) {
+      clearTimeout(scrollEndTimer);
+      scrollEndTimer = null;
+    }
+    if (refreshGate) {
+      refreshGate.dispose();
+      refreshGate = null;
+    }
+    for (const eventName of interactionEvents) {
+      view.removeEventListener(eventName, handleInteraction, true);
+    }
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("scroll", handleScroll, { passive: true });
     }
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);

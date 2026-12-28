@@ -6,6 +6,7 @@ import { formatDateTime } from "./format.js";
 import { periodStatusLabel } from "./period-utils.js";
 
 export const STANDINGS_POLL_MS = 5000;
+export const STANDINGS_IDLE_MS = 8000;
 
 export const TRACK_OPTIONS = Object.freeze([
   { value: "", label: "总分" },

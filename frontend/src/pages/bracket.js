@@ -13,7 +13,7 @@ import {
   card,
   link,
   loadErrorNode,
-  loadingView,
+  skeletonView,
   notice,
   pageHeading,
 } from "../components.js";
@@ -108,7 +108,7 @@ export async function renderBracket(view, ctx) {
     nav: hub,
   });
 
-  view.replaceChildren(loadingView("加载分组与对阵…"));
+  view.replaceChildren(skeletonView("cards"));
   let initial;
   try {
     initial = await api.get(bracketApiPath(period));

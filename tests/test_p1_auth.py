@@ -82,6 +82,7 @@ def _payload(**overrides: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "nickname": "测试玩家",
         "password": PASSWORD,
+        "password_confirm": PASSWORD,
         "mmr": 5000,
         "steam_friend_code": "123456789",
         "positions": [1, 3],
@@ -202,8 +203,11 @@ def test_signup_happy_path_cookie_session_and_relations(app_client, fixed_clock)
     serialized = json.dumps(me, ensure_ascii=False)
     assert "password_hash" not in me
     assert "signup_ip_hash" not in me
+    assert "password_confirm" not in me
     assert "scrypt" not in serialized
     assert PASSWORD not in serialized
+    assert "password_confirm" not in player
+    assert "nickname_confirmed" not in player
 
     # Public home must never leak private fields.
     home_resp = app_client.get("/api/home")
@@ -274,6 +278,9 @@ def test_relation_to_registered_player_resolved_unknown_stays_pending(
         ({"password": "12345"}, "6"),
         ({"password": "p" * 33}, "32"),
         ({"password": "      "}, "空白"),
+        ({"password_confirm": _MISSING}, "确认本站登录密码"),
+        ({"password_confirm": "different-pw"}, "不一致"),
+        ({"password_confirm": 123456}, "格式"),
         ({"mmr": _MISSING}, "MMR"),
         ({"mmr": 0}, "1–20000"),
         ({"mmr": 20001}, "1–20000"),
@@ -338,6 +345,23 @@ def test_signup_validation_missing_and_non_object_body(app_client, fixed_clock):
     )
     assert bad.status_code == 400
     assert _scalar("SELECT COUNT(*) FROM players") == 0
+
+
+def test_signup_frontend_only_confirm_fields_are_not_stored(app_client, fixed_clock):
+    _create_season()
+    resp = _signup(
+        app_client,
+        nickname="确认字段不落库",
+        nickname_confirmed=True,
+        password_confirm=PASSWORD,
+    )
+    assert resp.status_code == 200, resp.text
+    row = _rows("SELECT * FROM players WHERE nickname = '确认字段不落库'")[0]
+    assert "nickname_confirmed" not in row
+    assert "password_confirm" not in row
+    me = app_client.get("/api/me").json()
+    assert "nickname_confirmed" not in json.dumps(me, ensure_ascii=False)
+    assert "password_confirm" not in json.dumps(me, ensure_ascii=False)
 
 
 def test_signup_duplicate_nickname_409(app_client, fixed_clock):
@@ -947,9 +971,23 @@ def test_put_me_updates_relations_password_and_locks_after_close(
     assert me["rivals"] == ["33333444445"]
     assert me["steam_friend_code"] == "987654321"
 
-    # Password change.
+    # Password change requires a matching password_confirm.
     old_hash = _scalar("SELECT password_hash FROM players WHERE id = :id", {"id": my_id})
-    changed = app_client.put("/api/me", json={"password": "new-pass2"})
+    missing_confirm = app_client.put("/api/me", json={"password": "new-pass2"})
+    assert missing_confirm.status_code == 400
+    assert "确认本站登录密码" in missing_confirm.json()["detail"]
+    mismatch_confirm = app_client.put(
+        "/api/me", json={"password": "new-pass2", "password_confirm": "other-pass"}
+    )
+    assert mismatch_confirm.status_code == 400
+    assert "不一致" in mismatch_confirm.json()["detail"]
+    confirm_only = app_client.put("/api/me", json={"password_confirm": "new-pass2"})
+    assert confirm_only.status_code == 400
+    assert "新的登录密码" in confirm_only.json()["detail"]
+    assert _scalar("SELECT password_hash FROM players WHERE id = :id", {"id": my_id}) == old_hash
+    changed = app_client.put(
+        "/api/me", json={"password": "new-pass2", "password_confirm": "new-pass2"}
+    )
     assert changed.status_code == 200
     new_hash = _scalar("SELECT password_hash FROM players WHERE id = :id", {"id": my_id})
     assert new_hash != old_hash and new_hash.startswith("scrypt$")
@@ -965,13 +1003,17 @@ def test_put_me_updates_relations_password_and_locks_after_close(
     # Empty/omitted password leaves it unchanged.
     empty_pw = app_client.put("/api/me", json={"password": ""})
     assert empty_pw.status_code == 200
+    empty_both = app_client.put("/api/me", json={"password": "", "password_confirm": ""})
+    assert empty_both.status_code == 200
     assert (
         app_client.post(
             "/api/login", json={"nickname": "资料用户", "password": "new-pass2"}
         ).status_code
         == 200
     )
-    short_pw = app_client.put("/api/me", json={"password": "123"})
+    short_pw = app_client.put(
+        "/api/me", json={"password": "123", "password_confirm": "123"}
+    )
     assert short_pw.status_code == 400
     assert "6" in short_pw.json()["detail"]
 

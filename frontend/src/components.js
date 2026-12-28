@@ -189,19 +189,74 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   const errorMap = {};
 
   let nicknameInput = null;
+  let nicknameConfirmInput = null;
   if (mode === "signup") {
     nicknameInput = el("input", {
       type: "text",
-      name: "nickname",
-      autocomplete: "username",
+      name: "player_nickname",
+      autocomplete: "off",
+      autocapitalize: "off",
+      autocorrect: "off",
+      spellcheck: "false",
+      "data-lpignore": "true",
+      "data-1p-ignore": "true",
+      "data-bwignore": "true",
+      "data-form-type": "other",
       placeholder: "游戏内常用昵称（1–32 字）",
       value: v.nickname || "",
     });
-    const nicknameField = field("参赛昵称", nicknameInput, {
-      hint: "1–32 字，同时作为登录名；请不要填真实姓名 / 公司 / 职位。",
+    const nicknameField = field("参赛昵称（提交后不可修改，同时作为登录名）", nicknameInput, {
+      hint: "1–32 字；提交后不可修改，无法通过修改资料改名。请核对浏览器 / 密码管理器是否自动填充了别人的账号名；不要填真实姓名 / 公司 / 职位。",
     });
+    nicknameField.insertBefore(
+      el(
+        "span",
+        { class: "nickname-warning" },
+        "⚠ 昵称同时作为登录名，提交后不可修改，请逐字核对。",
+      ),
+      nicknameField.querySelector(".field-error"),
+    );
     errorMap.nickname = nicknameField;
     container.append(nicknameField);
+
+    nicknameConfirmInput = el("input", {
+      type: "checkbox",
+      name: "nickname_confirmed",
+      autocomplete: "off",
+    });
+    const nicknamePreview = el("div", {
+      class: "nickname-submit-preview",
+      "aria-live": "polite",
+    });
+    const nicknameConfirmField = el(
+      "div",
+      { class: "field checkbox-field nickname-confirm-field" },
+      el("span", { class: "field-label" }, "提交前确认昵称"),
+      el(
+        "label",
+        { class: "check-option nickname-confirm-option" },
+        nicknameConfirmInput,
+        el("span", null, "我确认昵称无误，提交后不可修改"),
+      ),
+      nicknamePreview,
+      el(
+        "span",
+        { class: "field-hint" },
+        "以提交时上面填写的昵称为准；此确认只用于前端防误操作，不会写入报名资料。",
+      ),
+      el("div", { class: "field-error", hidden: true }),
+    );
+    const updateNicknamePreview = () => {
+      const shown = clean(nicknameInput.value);
+      nicknamePreview.textContent = shown
+        ? `即将提交的参赛昵称：「${shown}」`
+        : "即将提交的参赛昵称：（尚未填写）";
+    };
+    nicknameInput.addEventListener("input", updateNicknamePreview);
+    nicknameInput.addEventListener("change", updateNicknamePreview);
+    updateNicknamePreview();
+    errorMap.nickname_confirmed = nicknameConfirmField;
+    container.append(nicknameConfirmField);
   }
 
   const pw = passwordControl({
@@ -218,12 +273,38 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
       { class: "field-hint" },
       mode === "signup"
         ? `${PASSWORD_MIN_LEN}–${PASSWORD_MAX_LEN} 位；这是本站登录密码（不是 Steam 密码），用于换设备或会话过期时登录本站。请自行记住，忘记可找运营重置。`
-        : "留空不修改；修改后请使用新密码登录（当前会话保持）。",
+        : "留空不修改；修改后请使用新密码登录（当前会话保持）。忘记密码可找运营重置。",
     ),
     el("div", { class: "field-error", hidden: true }),
   );
   errorMap.password = pwField;
   container.append(pwField);
+
+  const pwConfirm = passwordControl({
+    name: "password_confirm",
+    placeholder: mode === "signup" ? "再次输入本站登录密码" : "修改密码时再次输入新密码",
+    label: mode === "signup" ? "确认本站登录密码" : "确认新登录密码",
+  });
+  const pwConfirmField = el(
+    "div",
+    { class: "field" },
+    el(
+      "span",
+      { class: "field-label" },
+      mode === "signup" ? "确认本站登录密码" : "确认新登录密码（修改密码时必填）",
+    ),
+    pwConfirm.node,
+    el(
+      "span",
+      { class: "field-hint" },
+      mode === "signup"
+        ? "再次输入上面的本站登录密码，避免输错后无法登录。忘记密码可找运营重置。"
+        : "修改密码时必填且需与上面一致；不修改密码则留空。忘记密码可找运营重置。",
+    ),
+    el("div", { class: "field-error", hidden: true }),
+  );
+  errorMap.password_confirm = pwConfirmField;
+  container.append(pwConfirmField);
 
   const mmrInput = el("input", {
     type: "text",
@@ -323,7 +404,9 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
     read() {
       return {
         nickname: mode === "signup" ? nicknameInput.value : v.nickname || "",
+        nicknameConfirmed: mode === "signup" ? Boolean(nicknameConfirmInput && nicknameConfirmInput.checked) : false,
         password: pw.input.value,
+        password_confirm: pwConfirm.input.value,
         mmr: mmrInput.value,
         steam_friend_code: steamInput.value,
         positions: positions.getValue(),

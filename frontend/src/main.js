@@ -71,6 +71,13 @@ export function reload() {
 }
 
 async function handleLogout() {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.confirm === "function" &&
+    !window.confirm("确定退出登录吗？")
+  ) {
+    return;
+  }
   try {
     await api.post("/api/logout");
   } catch (err) {
@@ -229,7 +236,10 @@ export async function render(root, pathname) {
     }
   }
 
-  const path = normalizePath(pathname);
+  const target = String(pathname === undefined || pathname === null ? "/" : pathname);
+  const queryIndex = target.indexOf("?");
+  const search = queryIndex >= 0 ? target.slice(queryIndex).split("#")[0] : "";
+  const path = normalizePath(target);
   const [, seasonState] = await Promise.all([
     refreshSession().catch(() => {}),
     api.get("/api/season").catch(() => null),
@@ -280,6 +290,7 @@ export async function render(root, pathname) {
 
   const ctx = {
     pathname: path,
+    search,
     params: matched.params,
     session,
     navigate,

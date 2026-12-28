@@ -13,6 +13,7 @@ import {
   messageArea,
   notice,
   pageHeading,
+  showToast,
 } from "../components.js";
 import {
   formatDateTimeOr,
@@ -21,6 +22,7 @@ import {
   seasonStatusLabel,
 } from "../format.js";
 import { firstErrorMessage, validateMeForm } from "../validation.js";
+import { accountSuccessMessage } from "../me-utils.js";
 import {
   buildCardViewModel,
   createShareModal,
@@ -78,6 +80,21 @@ export async function renderMe(view, ctx) {
 
   const heading = pageHeading("我的报名", "这里显示你的报名资料与关系；Steam 好友代码仅本人与运营可见。");
   const msg = messageArea();
+  const search =
+    typeof ctx.search === "string"
+      ? ctx.search
+      : typeof window !== "undefined" && window.location
+        ? window.location.search
+        : "";
+  const successText = accountSuccessMessage(search, me.nickname);
+  if (
+    successText &&
+    typeof window !== "undefined" &&
+    window.history &&
+    typeof window.history.replaceState === "function"
+  ) {
+    window.history.replaceState({}, "", "/me");
+  }
 
   // ---- 资料总览 ----
   const profileCard = card("报名资料");
@@ -111,7 +128,17 @@ export async function renderMe(view, ctx) {
     ),
   );
 
-  const nodes = [heading, msg.node, profileCard];
+  const nodes = [heading];
+  if (successText) {
+    nodes.push(
+      el(
+        "div",
+        { class: "notice notice-ok me-success-banner", role: "status" },
+        successText,
+      ),
+    );
+  }
+  nodes.push(profileCard);
 
   // ---- 个人战绩卡（FR-13.5）----
   let stopped = false;
@@ -288,6 +315,7 @@ export async function renderMe(view, ctx) {
       { class: "form", novalidate: true },
       el("p", { class: "meta" }, `参赛昵称（${me.nickname}）不可修改；其余资料在报名截止前均可修改。`),
       fields.node,
+      msg.node,
       el("div", { class: "form-actions" }, submitBtn),
     );
     const editCard = card("修改报名资料", form);
@@ -309,10 +337,13 @@ export async function renderMe(view, ctx) {
       ev.preventDefault();
       if (submitting) return;
       msg.clear();
-      const check = validateMeForm(fields.read(), { ownSteamCode: me.steam_friend_code || "" });
+      const raw = fields.read();
+      const check = validateMeForm(raw, { ownSteamCode: me.steam_friend_code || "" });
       fields.setErrors(check.errors);
       if (!check.ok) {
-        msg.show(firstErrorMessage(check.errors), "error");
+        const errText = firstErrorMessage(check.errors);
+        msg.show(errText, "error");
+        showToast(errText, "error");
         return;
       }
       const payload = {
@@ -324,18 +355,26 @@ export async function renderMe(view, ctx) {
         allies: check.payload.allies,
         rivals: check.payload.rivals,
       };
-      if (check.payload.password !== undefined) payload.password = check.payload.password;
+      if (check.payload.password !== undefined) {
+        payload.password = check.payload.password;
+        payload.password_confirm = raw.password_confirm;
+      }
 
       submitting = true;
       submitBtn.disabled = true;
       submitBtn.textContent = "保存中…";
       try {
         await api.put("/api/me", payload);
-        ctx.flash("资料已保存。", "ok");
-        await ctx.reload();
+        showToast("资料已保存。", "ok");
+        await ctx.navigate("/me?saved=1", { replace: true });
         return;
       } catch (err) {
-        msg.show(errorMessage(err), "error");
+        const message = errorMessage(err);
+        msg.show(message, "error");
+        showToast(message, "error");
+        if (msg.node && typeof msg.node.scrollIntoView === "function") {
+          msg.node.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
         submitting = false;
         submitBtn.disabled = false;
         submitBtn.textContent = "保存修改";
@@ -358,6 +397,13 @@ export async function renderMe(view, ctx) {
   const logoutMsg = messageArea();
   logoutBtn.addEventListener("click", async () => {
     if (logoutBtn.disabled) return;
+    if (
+      typeof window !== "undefined" &&
+      typeof window.confirm === "function" &&
+      !window.confirm("确定退出登录吗？")
+    ) {
+      return;
+    }
     logoutBtn.disabled = true;
     logoutBtn.textContent = "退出中…";
     logoutMsg.clear();
@@ -373,7 +419,8 @@ export async function renderMe(view, ctx) {
     }
     await ctx.refreshSession().catch(() => {});
     ctx.flash("已退出登录。", "ok");
-    ctx.navigate("/", { replace: true });
+    showToast("已退出登录。", "ok");
+    await ctx.navigate("/", { replace: true });
   });
   nodes.push(card("账号", logoutMsg.node, el("div", { class: "form-actions" }, logoutBtn)));
 

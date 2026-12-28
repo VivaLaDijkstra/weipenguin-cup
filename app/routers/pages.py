@@ -661,9 +661,13 @@ def _validate_me_update(
             data.get("willing_captain")
         )
     password_value = data.get("password")
+    password_confirm_value = data.get("password_confirm")
     if password_value not in (None, ""):
         validated_password = players.validate_password(password_value)
+        players.validate_password_confirm(validated_password, password_confirm_value)
         updates["password_hash"] = players.hash_password(validated_password)
+    elif password_confirm_value not in (None, ""):
+        raise players.PlayerValidationError("请填写新的登录密码")
 
     own_steam_code = updates.get(
         "steam_friend_code", player.get("steam_friend_code")

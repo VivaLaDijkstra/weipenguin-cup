@@ -5293,3 +5293,40 @@ main {
 .home-result-actions {
   flex-wrap: wrap;
 }
+
+/* P0-A: signup / account safety */
+.nickname-warning {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(255, 202, 106, 0.12);
+  border: 1px solid rgba(255, 202, 106, 0.35);
+  color: #ffca6a;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.nickname-confirm-field {
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: rgba(112, 233, 243, 0.05);
+}
+
+.nickname-confirm-field .nickname-confirm-option {
+  width: 100%;
+  align-items: flex-start;
+}
+
+.nickname-submit-preview {
+  margin-top: 6px;
+  color: #ffffff;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.me-success-banner {
+  font-weight: 600;
+  padding: 10px 12px;
+}

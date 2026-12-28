@@ -62,6 +62,15 @@ export function validatePassword(value) {
   return { value, error: "" };
 }
 
+export function validatePasswordConfirm(password, confirm) {
+  if (confirm === null || confirm === undefined || confirm === "") {
+    return "请填写确认本站登录密码";
+  }
+  if (typeof confirm !== "string") return "确认本站登录密码格式不正确";
+  if (confirm !== password) return "两次输入的本站登录密码不一致";
+  return "";
+}
+
 export function validateMmr(value) {
   if (value === null || value === undefined || (typeof value === "string" && !value.trim())) {
     return { value: null, error: "请填写天梯分（MMR）" };
@@ -160,7 +169,9 @@ export function validateRelationSteamIds(
 
 const SIGNUP_FIELD_ORDER = [
   "nickname",
+  "nickname_confirmed",
   "password",
+  "password_confirm",
   "mmr",
   "steam_friend_code",
   "positions",
@@ -202,9 +213,16 @@ export function validateSignupForm(raw = {}) {
   const errors = {};
   const nicknameRes = validateNickname(raw.nickname);
   if (nicknameRes.error) errors.nickname = nicknameRes.error;
+  else if (raw.nicknameConfirmed !== true) {
+    errors.nickname_confirmed = "请勾选确认参赛昵称无误，提交后不可修改";
+  }
 
   const passwordRes = validatePassword(raw.password);
   if (passwordRes.error) errors.password = passwordRes.error;
+  else {
+    const confirmError = validatePasswordConfirm(passwordRes.value, raw.password_confirm);
+    if (confirmError) errors.password_confirm = confirmError;
+  }
 
   const mmrRes = validateMmr(raw.mmr);
   if (mmrRes.error) errors.mmr = mmrRes.error;
@@ -257,10 +275,17 @@ export function validateMeForm(raw = {}, { ownSteamCode = "" } = {}) {
   if (introRes.error) errors.intro = introRes.error;
 
   let passwordValue;
+  const rawConfirm = raw.password_confirm;
   if (raw.password !== null && raw.password !== undefined && raw.password !== "") {
     const passwordRes = validatePassword(raw.password);
     if (passwordRes.error) errors.password = passwordRes.error;
-    else passwordValue = passwordRes.value;
+    else {
+      const confirmError = validatePasswordConfirm(passwordRes.value, rawConfirm);
+      if (confirmError) errors.password_confirm = confirmError;
+      else passwordValue = passwordRes.value;
+    }
+  } else if (rawConfirm !== null && rawConfirm !== undefined && rawConfirm !== "") {
+    errors.password = "请填写新的登录密码";
   }
 
   const relations = validateRelationsPair(

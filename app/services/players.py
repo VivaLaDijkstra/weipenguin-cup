@@ -124,6 +124,17 @@ def validate_password(value: Any) -> str:
     return value
 
 
+def validate_password_confirm(password: str, confirm: Any) -> str:
+    """Require a matching ``password_confirm`` for every password write."""
+    if confirm is None or confirm == "":
+        raise PlayerValidationError("请填写确认本站登录密码")
+    if not isinstance(confirm, str):
+        raise PlayerValidationError("确认本站登录密码格式不正确")
+    if confirm != password:
+        raise PlayerValidationError("两次输入的本站登录密码不一致")
+    return confirm
+
+
 def validate_mmr(value: Any) -> int:
     if value is None or (isinstance(value, str) and not value.strip()):
         raise PlayerValidationError("请填写天梯分（MMR）")
@@ -260,6 +271,7 @@ def validate_signup_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     """
     nickname = clean_nickname(data.get("nickname"))
     password = validate_password(data.get("password"))
+    validate_password_confirm(password, data.get("password_confirm"))
     mmr = validate_mmr(data.get("mmr"))
     steam_friend_code = validate_steam_friend_code(data.get("steam_friend_code"))
     positions = validate_positions(data.get("positions"))

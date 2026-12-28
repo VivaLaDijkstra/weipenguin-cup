@@ -130,6 +130,8 @@ test("validateSignupForm 完整校验与 payload 归一化", () => {
   const ok = validateSignupForm({
     nickname: "  小 明 ",
     password: "secret1",
+    password_confirm: "secret1",
+    nicknameConfirmed: true,
     mmr: "4850",
     steam_friend_code: "123456789",
     positions: [1, 3],
@@ -155,6 +157,8 @@ test("validateSignupForm 完整校验与 payload 归一化", () => {
   const bad = validateSignupForm({
     nickname: "",
     password: "123",
+    password_confirm: "123",
+    nicknameConfirmed: true,
     mmr: "",
     steam_friend_code: "",
     positions: [],
@@ -177,6 +181,8 @@ test("validateSignupForm 完整校验与 payload 归一化", () => {
   const cross = validateSignupForm({
     nickname: "小明",
     password: "secret1",
+    password_confirm: "secret1",
+    nicknameConfirmed: true,
     mmr: 4000,
     steam_friend_code: "12345",
     positions: [2],
@@ -188,6 +194,8 @@ test("validateSignupForm 完整校验与 payload 归一化", () => {
   const self = validateSignupForm({
     nickname: "小明",
     password: "secret1",
+    password_confirm: "secret1",
+    nicknameConfirmed: true,
     mmr: 4000,
     steam_friend_code: "12345",
     positions: [2],
@@ -199,6 +207,8 @@ test("validateSignupForm 完整校验与 payload 归一化", () => {
   const invalid = validateSignupForm({
     nickname: "小明",
     password: "secret1",
+    password_confirm: "secret1",
+    nicknameConfirmed: true,
     mmr: 4000,
     steam_friend_code: "12345",
     positions: [2],
@@ -208,10 +218,40 @@ test("validateSignupForm 完整校验与 payload 归一化", () => {
   assert.equal(invalid.errors.allies, "战友 Steam 好友代码需为 5–20 位数字");
 });
 
+test("validateSignupForm：昵称确认与密码确认只在前端校验、不进 payload", () => {
+  const base = {
+    nickname: "小明",
+    password: "secret1",
+    password_confirm: "secret1",
+    nicknameConfirmed: true,
+    mmr: 4000,
+    steam_friend_code: "12345",
+    positions: [2],
+    allies: [],
+    rivals: [],
+    intro: "",
+    willing_captain: false,
+  };
+  const noNickConfirm = validateSignupForm({ ...base, nicknameConfirmed: false });
+  assert.equal(noNickConfirm.ok, false);
+  assert.equal(noNickConfirm.errors.nickname_confirmed, "请勾选确认参赛昵称无误，提交后不可修改");
+  assert.equal(firstErrorMessage(noNickConfirm.errors), "请勾选确认参赛昵称无误，提交后不可修改");
+
+  const noPwConfirm = validateSignupForm({ ...base, password_confirm: "" });
+  assert.equal(noPwConfirm.errors.password_confirm, "请填写确认本站登录密码");
+
+  const mismatch = validateSignupForm({ ...base, password_confirm: "secret2" });
+  assert.equal(mismatch.errors.password_confirm, "两次输入的本站登录密码不一致");
+  assert.equal("password_confirm" in mismatch.payload, false);
+  assert.equal("nicknameConfirmed" in mismatch.payload, false);
+  assert.equal("nickname_confirmed" in mismatch.payload, false);
+});
+
 test("validateMeForm：昵称不改、密码留空不改、其余字段必填", () => {
   const ok = validateMeForm(
     {
       password: "",
+      password_confirm: "",
       mmr: 5000,
       steam_friend_code: "123456",
       positions: [4, 5],
@@ -231,6 +271,7 @@ test("validateMeForm：昵称不改、密码留空不改、其余字段必填", 
   const withPw = validateMeForm(
     {
       password: "newpass1",
+      password_confirm: "newpass1",
       mmr: 5000,
       steam_friend_code: "123456",
       positions: [1],
@@ -248,6 +289,7 @@ test("validateMeForm：昵称不改、密码留空不改、其余字段必填", 
   const bad = validateMeForm(
     {
       password: "123",
+      password_confirm: "123",
       mmr: 0,
       steam_friend_code: "12",
       positions: [],
@@ -268,6 +310,7 @@ test("validateMeForm：昵称不改、密码留空不改、其余字段必填", 
   const selfSteam = validateMeForm(
     {
       password: "",
+      password_confirm: "",
       mmr: 5000,
       steam_friend_code: "22222333334",
       positions: [1],
@@ -279,6 +322,46 @@ test("validateMeForm：昵称不改、密码留空不改、其余字段必填", 
     { ownSteamCode: "123456" },
   );
   assert.equal(selfSteam.errors.allies, "不能把自己填为战友或宿敌");
+});
+
+test("validateMeForm：修改密码必须二次确认，留空不改", () => {
+  const base = {
+    mmr: 5000,
+    steam_friend_code: "123456",
+    positions: [1],
+    allies: [],
+    rivals: [],
+    intro: "",
+    willing_captain: false,
+  };
+  const missing = validateMeForm(
+    { ...base, password: "newpass1", password_confirm: "" },
+    { ownSteamCode: "123456" },
+  );
+  assert.equal(missing.ok, false);
+  assert.equal(missing.errors.password_confirm, "请填写确认本站登录密码");
+
+  const mismatch = validateMeForm(
+    { ...base, password: "newpass1", password_confirm: "other-pass" },
+    { ownSteamCode: "123456" },
+  );
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.errors.password_confirm, "两次输入的本站登录密码不一致");
+  assert.equal("password" in mismatch.payload, false);
+
+  const confirmOnly = validateMeForm(
+    { ...base, password: "", password_confirm: "newpass1" },
+    { ownSteamCode: "123456" },
+  );
+  assert.equal(confirmOnly.ok, false);
+  assert.equal(confirmOnly.errors.password, "请填写新的登录密码");
+
+  const unchanged = validateMeForm(
+    { ...base, password: "", password_confirm: "" },
+    { ownSteamCode: "123456" },
+  );
+  assert.equal(unchanged.ok, true);
+  assert.equal("password" in unchanged.payload, false);
 });
 
 test("validateLoginForm", () => {

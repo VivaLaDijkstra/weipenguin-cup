@@ -97,6 +97,7 @@ def test_standings_empty_and_query_validation(app_client, db_path):
     assert body["status"] == "official"
     assert body["has_provisional"] is False
     assert body["track"] is None
+    assert body["signup_count"] == 0
 
     for bad in ("period=foo", "period=0", "period=-1", "track=foo"):
         resp = app_client.get(f"/api/standings?{bad}")
@@ -104,6 +105,32 @@ def test_standings_empty_and_query_validation(app_client, db_path):
         assert resp.json()["code"] == "validation_error"
     resp = app_client.get("/api/standings?period=2")
     assert resp.status_code == 404
+
+
+def test_standings_reports_signup_count_when_signup_board_empty(app_client, db_path):
+    with db.write_connect() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO seasons (name, status, periods_total) "
+                "VALUES ('S1 报名期', 'signup', 4)"
+            )
+        )
+        for nick in ("报名甲", "报名乙"):
+            conn.execute(
+                text(
+                    "INSERT INTO players (nickname, status) VALUES (:nick, 'registered')"
+                ),
+                {"nick": nick},
+            )
+        conn.execute(
+            text(
+                "INSERT INTO players (nickname, status) VALUES ('已退出', 'withdrawn')"
+            )
+        )
+    body = _get_standings(app_client)
+    assert body["rows"] == []
+    assert body["settled_periods"] == 0
+    assert body["signup_count"] == 2
 
 
 # ---------------------------------------------------------------------------

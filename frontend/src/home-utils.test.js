@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildHomeShowcase, homeNextAction, homeScoreSubText } from "./home-utils.js";
+import { buildHomeShowcase, homeNextAction, homeScoreSubText, homeSignupFacts, signupInviteUrl } from "./home-utils.js";
 
 function season(status, extra = {}) {
   return {
@@ -355,4 +355,34 @@ test("赛后首屏：正常 finished 标记赛季已结束，保留决赛与比�
   assert.equal(showcase.hasScore, true);
   assert.equal(showcase.scoreWinner, 2);
   assert.equal(showcase.scoreLoser, 1);
+});
+
+test("homeSignupFacts：未确定时间不填假日期，已有真实时间才显示", () => {
+  assert.deepEqual(homeSignupFacts({}), {
+    deadlineText: "待群内商定",
+    startText: "待定，群内通知",
+  });
+  assert.deepEqual(homeSignupFacts(null), {
+    deadlineText: "待群内商定",
+    startText: "待定，群内通知",
+  });
+  const known = homeSignupFacts({
+    registration_closed_at: "2026-12-18T12:00:00+00:00",
+    start_at: "2026-12-20T12:00:00+00:00",
+  });
+  assert.equal(known.deadlineText, "2026年12月18日 20:00");
+  assert.equal(known.startText, "2026年12月20日 20:00");
+  const invalid = homeSignupFacts({
+    registration_closed_at: "not-a-date",
+    started_at: "bad",
+  });
+  assert.equal(invalid.deadlineText, "待群内商定");
+  assert.equal(invalid.startText, "待定，群内通知");
+});
+
+test("signupInviteUrl：使用当前站内 origin", () => {
+  assert.equal(signupInviteUrl("https://example.test"), "https://example.test/signup");
+  assert.equal(signupInviteUrl("http://127.0.0.1:8000/"), "http://127.0.0.1:8000/signup");
+  assert.equal(signupInviteUrl(""), "/signup");
+  assert.equal(signupInviteUrl(null), "/signup");
 });

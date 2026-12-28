@@ -3795,7 +3795,7 @@ function mountConsole(view, ctx, runtime, initialState) {
       el(
         "p",
         { class: "meta" },
-        "正式结算后可生成当期海报；已录入赛果（done/forfeit）的场次可生成单局战报图片。图片为 1080×1920 竖图，支持长按保存。",
+        "正式结算后可生成当期海报；已录入赛果（done/forfeit）的场次可生成单局战报图片。图片为 1080×1920 竖图，手机长按保存，桌面可在弹窗内点「下载图片」。",
       ),
       el("div", { class: "actions-row" }, sharePosterBtn),
       shareReportHost,

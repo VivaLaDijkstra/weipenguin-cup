@@ -366,8 +366,8 @@ test("validateMeForm：修改密码必须二次确认，留空不改", () => {
 
 test("validateLoginForm", () => {
   assert.equal(validateLoginForm({ nickname: "", password: "" }).ok, false);
-  assert.equal(validateLoginForm({ nickname: "  ", password: "x" }).errors.form, "请填写参赛昵称和登录密码");
-  assert.equal(validateLoginForm({ nickname: "小明", password: "" }).errors.form, "请填写参赛昵称和登录密码");
+  assert.equal(validateLoginForm({ nickname: "  ", password: "x" }).errors.form, "请填写参赛昵称和本站登录密码");
+  assert.equal(validateLoginForm({ nickname: "小明", password: "" }).errors.form, "请填写参赛昵称和本站登录密码");
   const ok = validateLoginForm({ nickname: "  小明 ", password: "secret1" });
   assert.equal(ok.ok, true);
   assert.deepEqual(ok.payload, { nickname: "小明", password: "secret1" });

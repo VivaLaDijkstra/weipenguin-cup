@@ -15,6 +15,7 @@ import {
   showToast,
 } from "../components.js";
 import { formatPositions } from "../format.js";
+import { stageNextStep } from "../next-step.js";
 import { periodStatusLabel } from "../period-utils.js";
 import {
   buildHonorMap,
@@ -416,9 +417,16 @@ export async function renderDraft(view, ctx) {
       } else {
         text = "选人尚未开始。需先在本期出勤完成：4/4 发车 → 4/4 关车门 → 4/4 开始选人。";
       }
+      const step = data.period_status
+        ? { href: "/period", label: "前往本期出勤" }
+        : stageNextStep(null);
       wrap.append(
         notice(text, "info"),
-        el("p", { class: "actions-row" }, link("/period", "前往本期出勤 →", { class: "btn btn-primary" })),
+        el(
+          "p",
+          { class: "actions-row" },
+          link(step.href, step.label, { class: "btn btn-primary" }),
+        ),
       );
       statusHost.append(wrap);
       return;

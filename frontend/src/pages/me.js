@@ -7,6 +7,7 @@ import {
   button,
   card,
   clearFieldError,
+  copyText,
   link,
   loadErrorNode,
   skeletonView,
@@ -113,6 +114,19 @@ export async function renderMe(view, ctx) {
         { class: "kv-inline" },
         el("span", { class: "mono" }, me.steam_friend_code || "未填写"),
         el("span", { class: "badge badge-muted" }, "仅本人可见"),
+        me.steam_friend_code
+          ? button("复制", {
+              class: "btn btn-ghost btn-small",
+              type: "button",
+              onclick: async () => {
+                const ok = await copyText(me.steam_friend_code);
+                showToast(
+                  ok ? "Steam 好友代码已复制，可以发给对方了" : "复制失败，请手动选择复制",
+                  ok ? "ok" : "error",
+                );
+              },
+            })
+          : null,
       ),
     ),
     kv("愿意当话事人", me.willing_captain ? "是（已勾选愿意当话事人）" : "否（只当宝可梦）"),
@@ -124,7 +138,7 @@ export async function renderMe(view, ctx) {
     el(
       "p",
       { class: "meta" },
-      "已报名的好友显示「昵称（Steam 好友代码）」；未报名的仅显示好友代码。截止时统一匹配，未匹配仅存档、不成立、不公开。",
+      "双方把自己的好友代码发给对方并互填；对方未报名时先只保存代码，不会报错。已报名的好友显示「昵称（Steam 好友代码）」；未报名的仅显示好友代码。截止时统一匹配，未匹配仅存档、不成立、不公开。",
     ),
   );
 
@@ -166,7 +180,7 @@ export async function renderMe(view, ctx) {
     { class: "meta" },
     playerId === null
       ? "无法确定玩家编号，暂不能生成个人战绩卡。"
-      : "生成竖版个人战绩卡（1080×1920）；支持长按保存。",
+      : "生成竖版个人战绩卡（1080×1920）；手机长按保存，桌面可在弹窗内点「下载图片」。",
   );
   const cardMsg = el("div");
   const shareCard = card(
@@ -215,9 +229,9 @@ export async function renderMe(view, ctx) {
       payload && payload.latest_settled_period ? payload.latest_settled_period.period_no : null;
     const latestNo = Number(latestRaw);
     if (Number.isInteger(latestNo) && latestNo > 0) {
-      cardHint.textContent = `已结算至第 ${latestNo} 期；选择范围后生成竖版战绩卡（1080×1920），支持长按保存。`;
+      cardHint.textContent = `已结算至第 ${latestNo} 期；选择范围后生成竖版战绩卡（1080×1920），手机长按保存，桌面可在弹窗内点「下载图片」。`;
     } else {
-      cardHint.textContent = "生成竖版战绩卡（1080×1920），支持长按保存。";
+      cardHint.textContent = "生成竖版战绩卡（1080×1920），手机长按保存，桌面可在弹窗内点「下载图片」。";
     }
   }
 

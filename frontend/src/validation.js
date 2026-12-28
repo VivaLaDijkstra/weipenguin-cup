@@ -313,7 +313,7 @@ export function validateLoginForm(raw = {}) {
   const nickname = clean(typeof raw.nickname === "string" ? raw.nickname : "");
   const password = typeof raw.password === "string" ? raw.password : "";
   if (!nickname || password === "") {
-    return { ok: false, errors: { form: "请填写参赛昵称和登录密码" }, payload: { nickname, password } };
+    return { ok: false, errors: { form: "请填写参赛昵称和本站登录密码" }, payload: { nickname, password } };
   }
   return { ok: true, errors: {}, payload: { nickname, password } };
 }

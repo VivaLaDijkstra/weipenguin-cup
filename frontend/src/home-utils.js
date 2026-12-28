@@ -3,6 +3,23 @@
 import { formatDateTimeOr, formatRemaining } from "./format.js";
 import { rowHighlights } from "./standings-utils.js";
 
+/** 首页报名进度卡的真实时间文案：未确定时明确写待定，不填假日期。 */
+export function homeSignupFacts(season) {
+  const s = season && typeof season === "object" ? season : {};
+  const closedAt = s.registration_closed_at
+    ? formatDateTimeOr(s.registration_closed_at, "待群内商定")
+    : "待群内商定";
+  const startRaw = s.start_at || s.start_time || s.started_at || null;
+  const startAt = startRaw ? formatDateTimeOr(startRaw, "待定，群内通知") : "待定，群内通知";
+  return { deadlineText: closedAt, startText: startAt };
+}
+
+/** 首页报名链接：使用当前站内 origin，不写死任何内部地址。 */
+export function signupInviteUrl(origin) {
+  const base = typeof origin === "string" && origin.trim() ? origin.trim().replace(/\/+$/, "") : "";
+  return base ? `${base}/signup` : "/signup";
+}
+
 /** 首页阶段化「下一步」主行动：只突出当前最该做的一件事。 */
 export function homeNextAction(payload, my) {
   const season = payload && payload.season ? payload.season : null;

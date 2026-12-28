@@ -45,6 +45,7 @@ function makeData(overrides = {}) {
     status: "official",
     has_provisional: false,
     settled_periods: 1,
+    signup_count: 0,
     provisional_period_no: null,
     provisional_match_ids: [],
     provisional_events_count: 0,
@@ -257,6 +258,21 @@ test("空态：无赛季/无已结算/按期筛选/track 筛选/非空", () => {
   );
   assert.equal(noSettled.empty, true);
   assert.equal(noSettled.title, "暂无已结算数据");
+  assert.match(noSettled.text, /本赛季尚无已结算期次/);
+
+  const signupNoSettled = standingsEmptyInfo(
+    makeData({
+      season: { id: 1, name: "S1", status: "signup", periods_total: 4 },
+      settled_periods: 0,
+      status: "official",
+      has_provisional: false,
+      signup_count: 19,
+    }),
+  );
+  assert.equal(signupNoSettled.empty, true);
+  assert.match(signupNoSettled.text, /已报名 19 人/);
+  assert.match(signupNoSettled.text, /报名人数与榜单人数不同，榜单将在分数公示后开放/);
+  assert.match(signupNoSettled.text, /不是数据丢了/);
 
   const provisionalEmpty = standingsEmptyInfo(
     makeData({ settled_periods: 0, status: "provisional", has_provisional: true }),

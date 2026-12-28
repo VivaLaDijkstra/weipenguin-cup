@@ -157,6 +157,36 @@ export function skeletonView(kind = "generic") {
   return wrap;
 }
 
+/** 复制文本到剪贴板（优先 Clipboard API，退化到临时 textarea）。 */
+export async function copyText(text) {
+  const value = String(text === undefined || text === null ? "" : text);
+  if (!value) return false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch (_err) {
+    /* fallback below */
+  }
+  try {
+    if (typeof document === "undefined" || !document.body) return false;
+    const area = el("textarea", { value, "aria-hidden": "true" });
+    area.value = value;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    area.style.pointerEvents = "none";
+    document.body.append(area);
+    area.focus();
+    area.select();
+    const ok = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+    area.remove();
+    return Boolean(ok);
+  } catch (_err) {
+    return false;
+  }
+}
+
 export function loadErrorNode(err, onRetry) {
   const children = [notice(errorMessage(err), "error")];
   if (onRetry) children.push(button("重试", { class: "btn-primary", onclick: onRetry }));
@@ -236,9 +266,16 @@ export function positionsPicker(selected = []) {
     boxes.push(input);
     grid.append(el("label", { class: "check-option" }, input, el("span", null, `${pos} 号位`)));
   }
-  const node = groupField("常打位置（多选，至少 1 项）", grid, {
-    hint: "只作参考，不设任何位置约束。",
+  const node = groupField("常打位置（可多选，至少 1 个）", grid, {
+    hint: "可多选，至少 1 个；只作参考，不设任何位置约束。",
   });
+  const count = el("span", { class: "field-hint positions-count" });
+  const updateCount = () => {
+    count.textContent = `已选 ${boxes.filter((box) => box.checked).length} 个（可多选）`;
+  };
+  for (const box of boxes) box.addEventListener("change", updateCount);
+  updateCount();
+  node.append(count);
   return {
     node,
     getValue() {
@@ -255,7 +292,7 @@ export function relationKindInputs(label, values = [], hint = "") {
   const inputs = [0, 1].map((idx) =>
     el("input", {
       type: "text",
-      placeholder: "对方 Steam 好友代码（可留空）",
+      placeholder: "对方 Steam 好友代码（5–20 位数字，可留空）",
       inputmode: "numeric",
       maxlength: "20",
       autocomplete: "off",
@@ -360,20 +397,20 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   }
 
   const pw = passwordControl({
-    placeholder: mode === "signup" ? `${PASSWORD_MIN_LEN}–${PASSWORD_MAX_LEN} 位本站登录密码` : "留空则不修改密码",
-    label: mode === "signup" ? "本站登录密码" : "修改密码",
+    placeholder: mode === "signup" ? `${PASSWORD_MIN_LEN}–${PASSWORD_MAX_LEN} 位本站登录密码` : "留空则不修改本站登录密码",
+    label: mode === "signup" ? "本站登录密码" : "修改本站登录密码",
   });
   const pwField = el(
     "div",
     { class: "field" },
-    el("span", { class: "field-label" }, mode === "signup" ? "本站登录密码" : "修改密码（可选）"),
+    el("span", { class: "field-label" }, mode === "signup" ? "本站登录密码" : "修改本站登录密码（可选）"),
     pw.node,
     el(
       "span",
       { class: "field-hint" },
       mode === "signup"
         ? `${PASSWORD_MIN_LEN}–${PASSWORD_MAX_LEN} 位；这是本站登录密码（不是 Steam 密码），用于换设备或会话过期时登录本站。请自行记住，忘记可找运营重置。`
-        : "留空不修改；修改后请使用新密码登录（当前会话保持）。忘记密码可找运营重置。",
+        : "留空不修改；修改后请使用新的本站登录密码登录（当前会话保持）。忘记密码可找运营重置。",
     ),
     el("div", { class: "field-error", hidden: true }),
   );
@@ -382,8 +419,8 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
 
   const pwConfirm = passwordControl({
     name: "password_confirm",
-    placeholder: mode === "signup" ? "再次输入本站登录密码" : "修改密码时再次输入新密码",
-    label: mode === "signup" ? "确认本站登录密码" : "确认新登录密码",
+    placeholder: mode === "signup" ? "再次输入本站登录密码" : "修改时再次输入新的本站登录密码",
+    label: mode === "signup" ? "确认本站登录密码" : "确认新的本站登录密码",
   });
   const pwConfirmField = el(
     "div",
@@ -391,7 +428,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
     el(
       "span",
       { class: "field-label" },
-      mode === "signup" ? "确认本站登录密码" : "确认新登录密码（修改密码时必填）",
+      mode === "signup" ? "确认本站登录密码" : "确认新的本站登录密码（修改时必填）",
     ),
     pwConfirm.node,
     el(
@@ -399,7 +436,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
       { class: "field-hint" },
       mode === "signup"
         ? "再次输入上面的本站登录密码，避免输错后无法登录。忘记密码可找运营重置。"
-        : "修改密码时必填且需与上面一致；不修改密码则留空。忘记密码可找运营重置。",
+        : "修改本站登录密码时必填且需与上面一致；不修改则留空。忘记密码可找运营重置。",
     ),
     el("div", { class: "field-error", hidden: true }),
   );
@@ -423,7 +460,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   mmrInput.addEventListener("input", updateSp);
   updateSp();
   const mmrField = field("当前天梯分（MMR）", mmrInput, {
-    hint: "必填整数；须为本人主账号（大号）当前天梯分，必须已出分（不接受小号 / 借号）。",
+    hint: "必填整数；须为本人主账号（大号）当前天梯分，必须已出分（不接受小号 / 借号）。SP＝由天梯分换算的实力点，供选人参考（SP = (MMR + 50) // 100）。",
   });
   mmrField.append(spPreview);
   errorMap.mmr = mmrField;
@@ -437,8 +474,8 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
     placeholder: "5–20 位数字",
     value: v.steam_friend_code || "",
   });
-  const steamField = field("Steam 好友代码（必填）", steamInput, {
-    hint: "5–20 位纯数字；仅本人与运营可见，任何公开页面都不会展示。这里只填 Steam 好友代码，不要填写 Steam 密码或验证码。",
+  const steamField = field("Steam 好友代码（必填，5–20 位数字）", steamInput, {
+    hint: "Steam 好友代码，5–20 位数字；仅本人与运营可见，任何公开页面都不会展示。只填好友代码，不要填写 Steam 密码或验证码。",
   });
   errorMap.steam_friend_code = steamField;
   container.append(steamField);
@@ -450,7 +487,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   const allies = relationKindInputs(
     "战友（最多 2 位，可选）",
     v.allies || [],
-    "填对方报名时填写的 Steam 好友代码（5–20 位数字）；可填尚未报名者，截止时统一匹配；不能填自己。把自己的好友代码发给对方即可。",
+    "填对方的 Steam 好友代码，5–20 位数字；双方把自己的好友代码发给对方并互填；对方未报名时先只保存代码，不会报错。截止时统一匹配，不能填自己。",
   );
   errorMap.allies = allies.node;
   container.append(allies.node);
@@ -458,7 +495,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   const rivals = relationKindInputs(
     "宿敌（最多 2 位，可选）",
     v.rivals || [],
-    "填对方 Steam 好友代码；同一人不能同时填为战友和宿敌（按好友代码判断）。",
+    "填对方的 Steam 好友代码，5–20 位数字；双方把自己的好友代码发给对方并互填；对方未报名时先只保存代码，不会报错。同一人不能同时填为战友和宿敌。",
   );
   errorMap.rivals = rivals.node;
   container.append(rivals.node);
@@ -488,11 +525,11 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   const willingField = el(
     "div",
     { class: "field checkbox-field" },
-    el("label", { class: "check-option" }, willingInput, el("span", null, "我愿意当话事人")),
+    el("label", { class: "check-option" }, willingInput, el("span", null, "我愿意当话事人（队长）")),
     el(
       "span",
       { class: "field-hint" },
-      "默认不勾；勾选即愿意担任话事人（进入候选池，运营可按规则移出候选）。不勾 = 只当宝可梦，不会被选上。报名截止前可改。",
+      "话事人＝队长（负责选队员）；宝可梦＝普通队员。勾选后进入话事人候选池；不勾只当宝可梦，不会被选上。报名截止前可改。",
     ),
     el("div", { class: "field-error", hidden: true }),
   );

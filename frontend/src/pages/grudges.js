@@ -17,6 +17,7 @@ import {
   pageHeading,
 } from "../components.js";
 import { reportHref } from "../report-utils.js";
+import { stageNextStep } from "../next-step.js";
 import {
   GRUDGES_POLL_MS,
   encounterText,
@@ -101,17 +102,17 @@ export async function renderGrudges(view, ctx) {
 
   function renderEmpty(emptyInfo) {
     const wrap = card(emptyInfo.title);
-    wrap.append(notice(emptyInfo.text, "info"));
-    if (data && data.status !== null && data.status !== undefined) {
-      wrap.append(
-        el(
-          "p",
-          { class: "actions-row" },
-          link("/bracket", "查看分组与对阵 →", { class: "btn btn-ghost" }),
-          link("/standings", "查看排行榜 →", { class: "btn btn-ghost" }),
-        ),
-      );
-    }
+    const step = stageNextStep(
+      data && data.status !== null && data.status !== undefined ? { status: data.status } : null,
+    );
+    wrap.append(
+      notice(emptyInfo.text, "info"),
+      el(
+        "p",
+        { class: "actions-row" },
+        link(step.href, step.label, { class: "btn btn-primary" }),
+      ),
+    );
     grudgesHost.append(wrap);
   }
 

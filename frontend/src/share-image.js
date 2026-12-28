@@ -31,7 +31,7 @@ import { formatPoints, formatSignedDelta, normalizePeriod, titleChipText } from 
 
 export const SHARE_WIDTH = 1080;
 export const SHARE_HEIGHT = 1920;
-export const SHARE_INSTRUCTIONS = "长按图片保存（微信/手机）或右键另存；生成失败可重试";
+export const SHARE_INSTRUCTIONS = "手机长按图片保存；桌面点「下载图片」或右键另存；生成失败可重试";
 export const SHARE_LINE_HEIGHT = 44;
 export const SHARE_CAPACITY_UNITS = 34;
 export const SHARE_HEADING_UNITS = 2;
@@ -100,6 +100,13 @@ function memberLabel(member) {
   if (!member || typeof member !== "object") return "未知玩家";
   const name = playerName(member);
   return member.isCaptain || member.role === "captain" ? `${name}（话事人）` : name;
+}
+
+/** 分享图片下载文件名：清理非法字符，避免路径/空标题。 */
+export function shareDownloadFilename(title, pageNo = 1, total = 1) {
+  const safeTitle =
+    cleanText(title).replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40) || "微企鹅杯";
+  return `${safeTitle}-${pageNo}of${total}.png`;
 }
 
 export function normalizeShareStatus(status) {
@@ -1580,6 +1587,22 @@ export function createShareModal(options = {}) {
         const pageNo = Number.isFinite(Number(image.page)) ? Number(image.page) : index + 1;
         const total = Number.isFinite(Number(image.pages)) ? Number(image.pages) : state.images.length;
         const figure = el("figure", { class: "share-page" });
+        const downloadName = shareDownloadFilename(state.title, pageNo, total);
+        const caption = el(
+          "figcaption",
+          { class: "share-page-caption" },
+          el("span", null, `第 ${pageNo} / ${total} 页`),
+          el(
+            "a",
+            {
+              class: "share-download-link",
+              href: image.dataUrl,
+              download: downloadName,
+              "aria-label": `下载第 ${pageNo} 页图片`,
+            },
+            "下载图片",
+          ),
+        );
         figure.append(
           el("img", {
             class: "share-page-img",
@@ -1588,7 +1611,7 @@ export function createShareModal(options = {}) {
             width: String(image.width || SHARE_WIDTH),
             height: String(image.height || SHARE_HEIGHT),
           }),
-          el("figcaption", { class: "share-page-caption" }, `第 ${pageNo} / ${total} 页`),
+          caption,
         );
         pages.append(figure);
       });
@@ -1607,6 +1630,25 @@ export function createShareModal(options = {}) {
     }
 
     actionsNode.replaceChildren();
+    if (state.images.length) {
+      const total = state.images.length;
+      state.images.forEach((image, index) => {
+        const pageNo = Number.isFinite(Number(image.page)) ? Number(image.page) : index + 1;
+        const pages = Number.isFinite(Number(image.pages)) ? Number(image.pages) : total;
+        actionsNode.append(
+          el(
+            "a",
+            {
+              class: "btn btn-primary share-download-btn",
+              href: image.dataUrl,
+              download: shareDownloadFilename(state.title, pageNo, pages),
+              "aria-label": total > 1 ? `下载第 ${pageNo} 页图片` : "下载图片",
+            },
+            total > 1 ? `下载第 ${pageNo} 页` : "下载图片",
+          ),
+        );
+      });
+    }
     if (typeof opts.onRegenerate === "function") {
       const label = state.loading
         ? "生成中…"
@@ -1620,7 +1662,7 @@ export function createShareModal(options = {}) {
           "button",
           {
             type: "button",
-            class: "btn btn-primary",
+            class: `btn ${state.images.length ? "btn-ghost" : "btn-primary"}`,
             disabled: Boolean(state.loading),
             onclick: () => {
               if (!state.loading) opts.onRegenerate();

@@ -235,21 +235,36 @@ export function standingsEmptyInfo(data) {
   if (rows.length) return { empty: false, title: "", text: "" };
   const periodValue = normalizePeriod(data.period_filter !== undefined ? data.period_filter : data.scope);
   const track = normalizeTrack(data.track);
+  const signupCount = Math.max(0, Number(data.signup_count || 0));
+  const signupNote =
+    Number(data.settled_periods || 0) === 0 &&
+    !isProvisionalStandings(data) &&
+    signupCount > 0
+      ? `已报名 ${signupCount} 人${season.status === "signup" ? "（当前仍在报名阶段）" : ""}；报名人数与榜单人数不同，榜单将在分数公示后开放，不是数据丢了。`
+      : "";
   if (track) {
     return {
       empty: true,
       title: `暂无${trackLabel(track)}上榜选手`,
-      text: `${periodFilterLabel(periodValue)} · ${trackLabel(track)}暂无上榜选手；可切回总分查看。`,
+      text: `${periodFilterLabel(periodValue)} · ${trackLabel(track)}暂无上榜选手；可切回总分查看。${signupNote}`,
     };
   }
   if (periodValue !== "all") {
     return {
       empty: true,
       title: "该期暂无上榜数据",
-      text: `${periodFilterLabel(periodValue)} 尚无已入账积分或临时增量；可查看全部期次（赛季累计）。`,
+      text: `${periodFilterLabel(periodValue)} 尚无已入账积分或临时增量；可查看全部期次（赛季累计）。${signupNote}`,
     };
   }
   if (Number(data.settled_periods || 0) === 0 && !isProvisionalStandings(data)) {
+    if (signupCount > 0) {
+      const stageNote = season.status === "signup" ? "（当前仍在报名阶段）" : "";
+      return {
+        empty: true,
+        title: "暂无已结算数据",
+        text: `已报名 ${signupCount} 人${stageNote}。报名人数与榜单人数不同，榜单将在分数公示后开放；首期完成选人、录赛果并结算后，上榜选手才会出现在这里，不是数据丢了。`,
+      };
+    }
     return {
       empty: true,
       title: "暂无已结算数据",

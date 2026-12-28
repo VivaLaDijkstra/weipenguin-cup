@@ -20,6 +20,7 @@ import {
 import { formatDateTimeOr, formatPositions, seasonStatusLabel } from "../format.js";
 import { periodStatusLabel } from "../period-utils.js";
 import { reportHref } from "../report-utils.js";
+import { stageNextStep } from "../next-step.js";
 import {
   ARCHIVED_BRACKET_LABEL,
   BRACKET_POLL_MS,
@@ -298,17 +299,23 @@ export async function renderBracket(view, ctx) {
 
   // ---------- 空态 ----------
   function renderEmpty(info) {
+    const season = data && data.season ? data.season : null;
+    const period = data && data.period ? data.period : null;
+    let step = stageNextStep(season);
+    if (period && (period.status === "closed" || period.status === "drafting")) {
+      step = { href: "/draft", label: "前往选人页" };
+    } else if (period && (period.status === "idle" || period.status === "boarding")) {
+      step = { href: "/period", label: "前往本期出勤" };
+    }
     const wrap = card(info.title || "暂无对阵");
-    wrap.append(notice(info.text || "选人完成后自动生成对阵。", "info"));
-    const links = Array.isArray(info.links) ? info.links : [];
-    const row = el("p", { class: "actions-row" });
-    if (links.includes("/period")) {
-      row.append(link("/period", "前往本期出勤 →", { class: "btn btn-ghost" }));
-    }
-    if (links.includes("/draft")) {
-      row.append(link("/draft", "前往选人页 →", { class: "btn btn-ghost" }));
-    }
-    if (row.childNodes.length) wrap.append(row);
+    wrap.append(
+      notice(info.text || "选人完成后自动生成对阵。", "info"),
+      el(
+        "p",
+        { class: "actions-row" },
+        link(step.href, step.label, { class: "btn btn-primary" }),
+      ),
+    );
     emptyHost.append(wrap);
   }
 

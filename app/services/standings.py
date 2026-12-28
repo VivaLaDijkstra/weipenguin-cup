@@ -33,7 +33,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from app import clock
-from app.services import players, scoring, settlement
+from app.services import players, queries, scoring, settlement
 
 CATEGORY_TRACKS = ("captain", "pokemon")
 
@@ -588,6 +588,7 @@ def get_standings(
             "provisional_period_no": None,
             "provisional_match_ids": [],
             "provisional_events_count": 0,
+            "signup_count": 0,
             "rows": [],
             "generated_at": clock.db_now(),
         }
@@ -721,6 +722,7 @@ def get_standings(
         "provisional_events_count": (
             len(provisional_info["events"]) if provisional_applied else 0
         ),
+        "signup_count": len(queries.eligible_registered_players(conn, sid)),
         "rows": rows,
         "generated_at": clock.db_now(),
     }

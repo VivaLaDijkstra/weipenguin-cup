@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   SHARE_CAPACITY_UNITS,
   SHARE_INSTRUCTIONS,
+  shareDownloadFilename,
   SHARE_PAGE,
   SHARE_WIDTH,
   SHARE_HEIGHT,
@@ -338,7 +339,7 @@ test("分享图片基础常量：固定 1080×1920 与保存提示", () => {
   assert.equal(SHARE_PAGE.height, 1920);
   assert.equal(SHARE_PAGE.capacityUnits, SHARE_CAPACITY_UNITS);
   assert.ok(SHARE_PAGE.contentTop + SHARE_CAPACITY_UNITS * SHARE_PAGE.lineHeight <= SHARE_PAGE.contentBottom);
-  assert.equal(SHARE_INSTRUCTIONS, "长按图片保存（微信/手机）或右键另存；生成失败可重试");
+  assert.equal(SHARE_INSTRUCTIONS, "手机长按图片保存；桌面点「下载图片」或右键另存；生成失败可重试");
 });
 
 test("状态文案：正式 / 暂定", () => {
@@ -1088,4 +1089,11 @@ test("分享图片页眉/页脚保留赛季、期次、状态与生成时间", (
   assert.equal(meta.statusText, "状态：正式");
   assert.equal(meta.generatedText, "生成时间：2026年12月23日 20:30");
   assert.equal(meta.seasonText, "S1 · 第 2 期");
+});
+
+test("shareDownloadFilename：清理标题并生成页码文件名", () => {
+  assert.equal(shareDownloadFilename("个人战绩卡", 1, 2), "个人战绩卡-1of2.png");
+  assert.equal(shareDownloadFilename("a/b:c* d", 3, 4), "a_b_c_d-3of4.png");
+  assert.equal(shareDownloadFilename("", 1, 1), "微企鹅杯-1of1.png");
+  assert.equal(shareDownloadFilename("x".repeat(60), 2, 2).length, 40 + "-2of2.png".length);
 });

@@ -8,6 +8,7 @@ import { el } from "../dom.js";
 import { hubNav } from "../hub-nav.js";
 import { api, ApiError, errorMessage } from "../api.js";
 import { createPollDeferral } from "../poll-defer.js";
+import { stageNextStep } from "../next-step.js";
 import {
   button,
   card,
@@ -506,26 +507,29 @@ export async function renderStandings(view, ctx) {
     if (info.empty) {
       const wrap = card(info.title);
       wrap.append(notice(info.text, "info"));
-      if (data && data.season) {
-        const actions = el("p", { class: "actions-row" });
-        if (normalizePeriod(period) !== "all") {
-          actions.append(
-            button("查看全部期次", {
-              class: "btn-ghost",
-              onclick: () => applyFilters("all", track),
-            }),
-          );
-        }
-        if (normalizeTrack(track)) {
-          actions.append(
-            button("查看总分", {
-              class: "btn-ghost",
-              onclick: () => applyFilters(period, ""),
-            }),
-          );
-        }
-        if (actions.childNodes.length) wrap.append(actions);
+      const step = stageNextStep(data && data.season ? data.season : null);
+      const actions = el(
+        "p",
+        { class: "actions-row" },
+        link(step.href, step.label, { class: "btn btn-primary" }),
+      );
+      if (normalizePeriod(period) !== "all") {
+        actions.append(
+          button("查看全部期次", {
+            class: "btn-ghost",
+            onclick: () => applyFilters("all", track),
+          }),
+        );
       }
+      if (normalizeTrack(track)) {
+        actions.append(
+          button("查看总分", {
+            class: "btn-ghost",
+            onclick: () => applyFilters(period, ""),
+          }),
+        );
+      }
+      wrap.append(actions);
       rowsHost.append(wrap);
       return;
     }

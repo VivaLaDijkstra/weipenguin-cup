@@ -8,6 +8,7 @@
 import { el } from "../dom.js";
 import { api, ApiError, errorMessage } from "../api.js";
 import { POLL_IDLE_MS, createPollDeferral } from "../poll-defer.js";
+import { stageNextStep } from "../next-step.js";
 import {
   button,
   card,
@@ -318,7 +319,17 @@ export async function renderVote(view, ctx) {
       }
       return;
     }
-    if (phase === "signup") return;
+    if (phase === "signup") {
+      const step = stageNextStep({ status: data.status });
+      bodyHost.append(
+        el(
+          "p",
+          { class: "actions-row" },
+          link(step.href, step.label, { class: "btn btn-primary" }),
+        ),
+      );
+      return;
+    }
 
     if (phase === "pending") {
       if (candidates.length) {
@@ -329,6 +340,16 @@ export async function renderVote(view, ctx) {
             el("h3", { class: "card-title" }, "候选人（投票尚未开启）"),
             el("p", { class: "muted" }, "以下为愿意当话事人的候选人；投票开启后在此显示实时票数与排名。"),
             el("div", { class: "candidate-list" }, candidates.map((c) => candidateCard(c, { mode: "pending" }))),
+          ),
+        );
+      } else {
+        const step = stageNextStep({ status: data.status });
+        bodyHost.append(
+          notice("暂无候选人；等待报名与分数公示完成后开启投票。", "info"),
+          el(
+            "p",
+            { class: "actions-row" },
+            link(step.href, step.label, { class: "btn btn-primary" }),
           ),
         );
       }
@@ -352,7 +373,14 @@ export async function renderVote(view, ctx) {
     }
 
     if (!candidates.length) {
-      bodyHost.append(notice("暂无候选人。", "info"));
+      bodyHost.append(
+        notice("暂无候选人。", "info"),
+        el(
+          "p",
+          { class: "actions-row" },
+          link("/", "返回赛事大厅", { class: "btn btn-primary" }),
+        ),
+      );
       return;
     }
     const list = el("div", { class: "candidate-list" });

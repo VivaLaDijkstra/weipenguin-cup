@@ -373,7 +373,7 @@ export async function renderReport(view, ctx) {
     const hint = el(
       "p",
       { class: "meta" },
-      `将生成${statusLabel}战报竖图（1080×1920，长标题/名次列表自动分页）；可长按保存。`,
+      `将生成${statusLabel}战报竖图（1080×1920，长标题/名次列表自动分页）；手机长按保存，桌面可在弹窗内点「下载图片」。`,
     );
     shareMsgHost = el("div");
     shareHost.append(card("分享战报", el("div", { class: "actions-row" }, shareBtn), hint, shareMsgHost));

@@ -41,7 +41,7 @@ export function renderLogin(view, ctx) {
     return;
   }
 
-  const heading = pageHeading("登录", "用报名时填写的参赛昵称和登录密码登录；邀请码不作为登录凭证。");
+  const heading = pageHeading("登录", "用报名时填写的参赛昵称和本站登录密码登录；邀请码不作为登录凭证。");
   const msg = messageArea();
 
   const nicknameInput = el("input", {
@@ -50,13 +50,18 @@ export function renderLogin(view, ctx) {
     autocomplete: "username",
     placeholder: "参赛昵称",
   });
-  const pw = passwordControl({ name: "password", placeholder: "登录密码", autocomplete: "current-password", label: "登录密码" });
+  const pw = passwordControl({ name: "password", placeholder: "本站登录密码", autocomplete: "current-password", label: "本站登录密码" });
   const nicknameField = field("参赛昵称", nicknameInput);
   const passwordField = el(
     "div",
     { class: "field" },
-    el("span", { class: "field-label" }, "登录密码"),
+    el("span", { class: "field-label" }, "本站登录密码"),
     pw.node,
+    el(
+      "span",
+      { class: "field-hint" },
+      "报名时设置的本站登录密码（不是 Steam 密码）；忘记密码请联系运营重置。",
+    ),
     el("div", { class: "field-error", hidden: true }),
   );
 

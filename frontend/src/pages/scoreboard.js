@@ -6,6 +6,7 @@
 
 import { el } from "../dom.js";
 import { hubPageHeader, hubNav, standingsHubStatuses } from "../hub-nav.js";
+import { stageNextStep } from "../next-step.js";
 import { api, ApiError, errorMessage } from "../api.js";
 import {
   button,
@@ -472,8 +473,18 @@ export async function renderScoreboard(view, ctx) {
         ),
       );
     }
-    const actions = el("p", { class: "actions-row" }, link("/", "返回赛事大厅"));
-    if (!loggedIn && payload.status === "signup") actions.append(link("/signup", "去报名"));
+    let step = stageNextStep({ status: payload.status });
+    if (payload.status === "signup" && loggedIn) {
+      step = { href: "/me", label: "查看我的报名" };
+    }
+    const actions = el(
+      "p",
+      { class: "actions-row" },
+      link(step.href, step.label, { class: "btn btn-primary" }),
+    );
+    if (step.href !== "/") {
+      actions.append(link("/", "返回赛事大厅", { class: "btn btn-ghost" }));
+    }
     node.append(actions);
     contentHost.replaceChildren(node);
   }

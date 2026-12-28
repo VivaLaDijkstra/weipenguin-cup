@@ -18,6 +18,7 @@ import {
   notice,
 } from "../components.js";
 import { formatDateTimeOr } from "../format.js";
+import { stageNextStep } from "../next-step.js";
 import { formatPoints, normalizePlayerId } from "../standings-utils.js";
 import {
   buildPosterViewModel,
@@ -604,8 +605,16 @@ export async function renderHonors(view, ctx) {
     honorsHost.replaceChildren();
     const emptyInfo = honorsEmptyInfo(data);
     if (emptyInfo.empty) {
+      const step = stageNextStep(data && data.season ? data.season : null);
       const wrap = card(emptyInfo.title);
-      wrap.append(notice(emptyInfo.text, "info"));
+      wrap.append(
+        notice(emptyInfo.text, "info"),
+        el(
+          "p",
+          { class: "actions-row" },
+          link(step.href, step.label, { class: "btn btn-primary" }),
+        ),
+      );
       honorsHost.append(wrap);
       return;
     }
@@ -656,6 +665,16 @@ export async function renderHonors(view, ctx) {
     const grid = el("div", { class: "honors-mini-grid" });
     for (const entry of rest) grid.append(renderMiniHonor(entry));
     if (grid.childNodes.length) honorsHost.append(grid);
+    if (data && data.has_settled === false) {
+      const step = stageNextStep(data.season);
+      honorsHost.append(
+        el(
+          "p",
+          { class: "actions-row" },
+          link(step.href, step.label, { class: "btn btn-primary" }),
+        ),
+      );
+    }
   }
 
   // ---------- 各期荣誉记录 ----------

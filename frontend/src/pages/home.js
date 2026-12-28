@@ -5,10 +5,25 @@
 
 import { el } from "../dom.js";
 import { api } from "../api.js";
-import { card, notice, link, loadErrorNode, skeletonView } from "../components.js";
+import {
+  button,
+  card,
+  copyText,
+  link,
+  loadErrorNode,
+  notice,
+  showToast,
+  skeletonView,
+} from "../components.js";
 import { formatDateTimeOr } from "../format.js";
 import { formatPoints } from "../standings-utils.js";
-import { buildHomeShowcase, homeNextAction, homeScoreSubText } from "../home-utils.js";
+import {
+  buildHomeShowcase,
+  homeNextAction,
+  homeScoreSubText,
+  homeSignupFacts,
+  signupInviteUrl,
+} from "../home-utils.js";
 
 const SIGNUP_GOAL_PLAYERS = 20;
 const SIGNUP_GOAL_CAPTAINS = 4;
@@ -273,6 +288,21 @@ function signupHero(data, next, my) {
   const playersDone = playersLeft === 0;
   const captainsDone = captainsLeft === 0;
   const progressPct = Math.min(100, Math.round((signupCount / SIGNUP_GOAL_PLAYERS) * 100));
+  const facts = homeSignupFacts(data.season || {});
+  const origin = typeof window !== "undefined" && window.location ? window.location.origin : "";
+  const inviteUrl = signupInviteUrl(origin);
+  const copyInviteBtn = button("复制报名链接 / 邀请群友", {
+    class: "btn btn-ghost hero-cta-btn",
+    type: "button",
+    "aria-label": "复制报名链接，邀请群友报名",
+    onclick: async () => {
+      const ok = await copyText(inviteUrl);
+      showToast(
+        ok ? "报名链接已复制，可以发到群里了" : "复制失败，请手动复制地址栏链接",
+        ok ? "ok" : "error",
+      );
+    },
+  });
   return el(
     "section",
     { class: "hero-cta signup-hero" },
@@ -323,8 +353,25 @@ function signupHero(data, next, my) {
     ),
     el(
       "div",
+      { class: "signup-facts" },
+      el(
+        "p",
+        { class: "signup-fact" },
+        el("strong", null, "报名截止："),
+        facts.deadlineText,
+      ),
+      el(
+        "p",
+        { class: "signup-fact" },
+        el("strong", null, "开赛时间："),
+        facts.startText,
+      ),
+    ),
+    el(
+      "div",
       { class: "hero-actions" },
       link(next.href, next.label, { class: "btn btn-primary hero-cta-btn" }),
+      copyInviteBtn,
     ),
   );
 }

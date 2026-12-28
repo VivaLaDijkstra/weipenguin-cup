@@ -16,6 +16,7 @@ import {
   showToast,
 } from "../components.js";
 import { electedViaLabel, formatDateTimeOr, formatPositions, seasonStatusLabel } from "../format.js";
+import { stageNextStep } from "../next-step.js";
 import {
   actionLabel,
   actionResultMessage,
@@ -111,7 +112,8 @@ export async function renderPeriod(view, ctx) {
   );
   const heading = hubPageHeader({
     title: "本期出勤",
-    subtitle: "话事人发车 · 宝可梦上车 · 4/4 关车门 · 4/4 开始选人",
+    subtitle:
+      "发车＝话事人点「发车」入席（4/4 即发车）· 上车＝报名者加入名单（前 16 位在车上，其余排队）· 4/4 关车门 · 4/4 开始选人",
     rule: "每期同一天：话事人点「发车」入席（4/4 发车），报名者上车（前 16 位在车上、其余排队），在任 4 席 4/4「关车门」冻结 20 人名单，再 4/4「开始选人」。页面每 2 秒自动刷新。",
     nav: hub,
   });
@@ -261,6 +263,10 @@ export async function renderPeriod(view, ctx) {
         const banner = seasonBanner(season);
         if (banner) wrap.append(notice(banner.text, banner.kind));
       }
+      const step =
+        season && season.status === "ongoing"
+          ? { href: "/", label: "返回赛事大厅" }
+          : stageNextStep(season);
       wrap.append(
         notice(
           season
@@ -268,7 +274,11 @@ export async function renderPeriod(view, ctx) {
             : "赛季尚未初始化，请等待运营开放报名。",
           "info",
         ),
-        el("p", { class: "actions-row" }, link("/", "返回赛事大厅", { class: "btn btn-ghost" })),
+        el(
+          "p",
+          { class: "actions-row" },
+          link(step.href, step.label, { class: "btn btn-primary" }),
+        ),
       );
       statusHost.append(wrap);
       return;

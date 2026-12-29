@@ -2746,7 +2746,7 @@ main p a,
   max-width: 560px;
   max-height: 92vh;
   max-height: 92dvh;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 14px;
   background: var(--bg-elev);
   border: 1px solid var(--border-strong);
@@ -2761,12 +2761,14 @@ main p a,
 .share-modal-title {
   margin: 0;
   font-size: 1.08rem;
+  flex: none;
 }
 
 .share-modal-subtitle {
   margin: 0;
   color: var(--muted);
   font-size: 0.86rem;
+  flex: none;
 }
 
 .share-modal-hint {
@@ -2774,13 +2776,20 @@ main p a,
   color: var(--muted);
   font-size: 0.82rem;
   line-height: 1.5;
+  flex: none;
 }
 
+/* 弹窗中仅图片区滚动；计数、下载与关闭栏独立占位，不覆盖图片/页脚。 */
 .share-modal-body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1 1 auto;
   min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding-right: 2px;
 }
 
 .share-modal-loading {
@@ -2822,19 +2831,20 @@ main p a,
   margin: 0;
   color: var(--muted);
   font-size: 0.82rem;
+  flex: none;
 }
 
 .share-modal-actions {
-  position: sticky;
-  bottom: -14px;
+  position: static;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  padding: 10px 0 4px;
-  margin-top: 2px;
+  padding: 10px 0 0;
+  margin-top: 0;
   background: var(--bg-elev);
   border-top: 1px solid var(--border);
+  flex: none;
 }
 
 .share-modal-actions .btn {

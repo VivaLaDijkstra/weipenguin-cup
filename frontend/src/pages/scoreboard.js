@@ -473,10 +473,7 @@ export async function renderScoreboard(view, ctx) {
         ),
       );
     }
-    let step = stageNextStep({ status: payload.status });
-    if (payload.status === "signup" && loggedIn) {
-      step = { href: "/me", label: "查看我的报名" };
-    }
+    const step = stageNextStep({ status: payload.status }, { isPlayer: loggedIn });
     const actions = el(
       "p",
       { class: "actions-row" },

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { MAX_BALLOT, resolveBallotSelection, sameBallot, tiedCandidateNames, toggleBallot, votePhase } from "./vote-utils.js";
+import { MAX_BALLOT, isUrgentVoteUpdate, resolveBallotSelection, sameBallot, tiedCandidateNames, toggleBallot, votePhase } from "./vote-utils.js";
 
 test("toggleBallot 勾选 / 取消 / 排序 / 上限 4", () => {
   assert.deepEqual(toggleBallot([], 3), { selected: [3], error: "" });
@@ -86,4 +86,15 @@ test("resolveBallotSelection：轮询刷新保留未保存草稿", () => {
   assert.deepEqual([...resolveBallotSelection(fresh, [3], false)], [1]);
   assert.deepEqual([...resolveBallotSelection(null, [3], false)], []);
   assert.deepEqual([...resolveBallotSelection(null, [3], true)], []);
+});
+
+test("isUrgentVoteUpdate：关闭/终止/失格立即应用，普通票数变化可延迟", () => {
+  const open = { status: "captain_vote", round_status: "open", can_vote: true };
+  const openOther = { status: "captain_vote", round_status: "open", can_vote: true, votes: 9 };
+  assert.equal(isUrgentVoteUpdate(openOther, open), false);
+  assert.equal(isUrgentVoteUpdate({ ...open, round_status: "closed" }, open), true);
+  assert.equal(isUrgentVoteUpdate({ ...open, status: "ended_early" }, open), true);
+  assert.equal(isUrgentVoteUpdate({ ...open, can_vote: false }, open), true);
+  assert.equal(isUrgentVoteUpdate({ status: "captain_vote", round_status: "open", can_vote: false }, open), true);
+  assert.equal(isUrgentVoteUpdate({ status: "signup", round_status: null, can_vote: false }, open), true);
 });

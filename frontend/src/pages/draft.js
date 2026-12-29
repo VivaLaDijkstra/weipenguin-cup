@@ -419,7 +419,7 @@ export async function renderDraft(view, ctx) {
       }
       const step = data.period_status
         ? { href: "/period", label: "前往本期出勤" }
-        : stageNextStep(null);
+        : stageNextStep(null, { isPlayer: myId !== null });
       wrap.append(
         notice(text, "info"),
         el(

@@ -248,19 +248,20 @@ test("榜摘要行：赛季/范围/视角/期次状态/生成时间", () => {
   assert.deepEqual(standingsMetaLines(null), []);
 });
 
-test("空态：无赛季/无已结算/按期筛选/track 筛选/非空", () => {
+test("空态：无赛季/报名/筛选/终态/非空", () => {
   const noSeason = standingsEmptyInfo(makeData({ season: null, rows: [] }));
   assert.equal(noSeason.empty, true);
   assert.equal(noSeason.title, "排行榜尚未开放");
+  assert.match(noSeason.text, /话事人当选、队员被选中后会陆续上榜/);
 
-  const noSettled = standingsEmptyInfo(
-    makeData({ settled_periods: 0, status: "official", has_provisional: false }),
+  const noEntrants = standingsEmptyInfo(
+    makeData({ settled_periods: 0, status: "official", has_provisional: false, signup_count: 0 }),
   );
-  assert.equal(noSettled.empty, true);
-  assert.equal(noSettled.title, "暂无已结算数据");
-  assert.match(noSettled.text, /本赛季尚无已结算期次/);
+  assert.equal(noEntrants.empty, true);
+  assert.equal(noEntrants.title, "暂无上榜选手");
+  assert.match(noEntrants.text, /话事人当选、队员被选中后陆续上榜/);
 
-  const signupNoSettled = standingsEmptyInfo(
+  const signupEmpty = standingsEmptyInfo(
     makeData({
       season: { id: 1, name: "S1", status: "signup", periods_total: 4 },
       settled_periods: 0,
@@ -269,11 +270,11 @@ test("空态：无赛季/无已结算/按期筛选/track 筛选/非空", () => {
       signup_count: 19,
     }),
   );
-  assert.equal(signupNoSettled.empty, true);
-  assert.match(signupNoSettled.text, /已报名 19 人/);
-  assert.match(signupNoSettled.text, /报名人数与榜单人数不同，榜单将在分数公示后开放/);
-  assert.match(signupNoSettled.text, /不是数据丢了/);
+  assert.equal(signupEmpty.empty, true);
+  assert.equal(signupEmpty.title, "暂无上榜选手");
+  assert.equal(signupEmpty.text, "已报名 19 人。话事人当选、队员被选中后陆续上榜。");
 
+  // 筛选空态只说明当前筛选，不再提报名人数或分数公示。
   const signupFilteredEmpty = standingsEmptyInfo(
     makeData({
       season: { id: 1, name: "S1", status: "signup", periods_total: 4 },
@@ -284,7 +285,28 @@ test("空态：无赛季/无已结算/按期筛选/track 筛选/非空", () => {
       track: "captain",
     }),
   );
-  assert.match(signupFilteredEmpty.text, /报名人数与榜单人数不同，榜单将在分数公示后开放/);
+  assert.equal(signupFilteredEmpty.title, "暂无话事人上榜选手");
+  assert.match(signupFilteredEmpty.text, /话事人暂无上榜选手/);
+  assert.doesNotMatch(signupFilteredEmpty.text, /已报名|分数公示/);
+
+  const endedEarly = standingsEmptyInfo(
+    makeData({
+      season: { id: 1, name: "S1", status: "ended_early", periods_total: 4 },
+      settled_periods: 0,
+      signup_count: 19,
+    }),
+  );
+  assert.equal(endedEarly.title, "赛季已提前结束");
+  assert.equal(endedEarly.text, "赛季已提前结束，暂无上榜选手。");
+
+  const finished = standingsEmptyInfo(
+    makeData({
+      season: { id: 1, name: "S1", status: "finished", periods_total: 4 },
+      settled_periods: 1,
+      signup_count: 19,
+    }),
+  );
+  assert.equal(finished.title, "赛季已结束");
 
   const provisionalEmpty = standingsEmptyInfo(
     makeData({ settled_periods: 0, status: "provisional", has_provisional: true }),
@@ -296,6 +318,7 @@ test("空态：无赛季/无已结算/按期筛选/track 筛选/非空", () => {
   );
   assert.equal(periodEmpty.title, "该期暂无上榜数据");
   assert.ok(periodEmpty.text.includes("第 2 期"));
+  assert.doesNotMatch(periodEmpty.text, /已报名|分数公示|已入账/);
 
   const trackEmpty = standingsEmptyInfo(
     makeData({ track: "captain", rows: [] }),

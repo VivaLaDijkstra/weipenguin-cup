@@ -508,7 +508,9 @@ export async function renderStandings(view, ctx) {
     if (info.empty) {
       const wrap = card(info.title);
       wrap.append(notice(info.text, "info"));
-      const step = stageNextStep(data && data.season ? data.season : null);
+      const step = stageNextStep(data && data.season ? data.season : null, {
+        isPlayer: myId !== null,
+      });
       const actions = el(
         "p",
         { class: "actions-row" },

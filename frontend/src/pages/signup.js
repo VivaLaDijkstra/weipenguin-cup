@@ -40,7 +40,7 @@ export async function renderSignup(view, ctx) {
 
   const heading = pageHeading(
     "报名参赛",
-    "参赛昵称提交后不可修改；其余资料报名截止前可修改，截止后全部锁定。报名即建立登录会话（换设备可用参赛昵称 + 本站登录密码登录）。",
+    "报名截止前可修改资料，截止后全部锁定；报名即建立登录会话（换设备可用参赛昵称 + 本站登录密码登录）。",
   );
 
   if (!home.signup_open) {
@@ -97,22 +97,7 @@ export async function renderSignup(view, ctx) {
     el("p", { class: "meta" }, "已有账号？", link("/login", "去登录")),
   );
 
-  const cardNode = card(
-    null,
-    notice(
-      "名词解释：话事人＝队长，负责选队员；宝可梦＝普通队员；SP＝由天梯分换算的实力点，供选人参考。",
-      "info",
-    ),
-    notice(
-      "Steam 好友代码，5–20 位数字；只填好友代码，不要填写 Steam 密码或验证码。下方「本站登录密码」仅用于登录本站，不是 Steam 密码。",
-      "info",
-    ),
-    notice(
-      "⚠ 参赛昵称提交后不可修改（同时作为登录名）；浏览器 / 密码管理器自动填充的昵称请务必逐字核对，提交前勾选下方确认。请填本人主账号（大号）当前天梯分，不接受小号 / 借号；不要填真实姓名、公司或职位。",
-      "warning",
-    ),
-    form,
-  );
+  const cardNode = card(null, form);
 
   view.replaceChildren(heading, cardNode);
 

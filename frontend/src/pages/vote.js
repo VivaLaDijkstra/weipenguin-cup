@@ -27,6 +27,7 @@ import {
 } from "../format.js";
 import {
   MAX_BALLOT,
+  isUrgentVoteUpdate,
   resolveBallotSelection,
   sameBallot,
   tiedCandidateNames,
@@ -59,6 +60,7 @@ export async function renderVote(view, ctx) {
   let lastKey = "";
   let pollError = "";
   let pollHostSig = "";
+  let saveBlocked = false;
   let ballotEls = null;
   let isScrolling = false;
   let scrollEndTimer = null;
@@ -321,7 +323,7 @@ export async function renderVote(view, ctx) {
       return;
     }
     if (phase === "signup") {
-      const step = stageNextStep({ status: data.status });
+      const step = stageNextStep({ status: data.status }, { isPlayer: myId !== null });
       bodyHost.append(
         el(
           "p",
@@ -344,7 +346,7 @@ export async function renderVote(view, ctx) {
           ),
         );
       } else {
-        const step = stageNextStep({ status: data.status });
+        const step = stageNextStep({ status: data.status }, { isPlayer: myId !== null });
         bodyHost.append(
           notice("暂无候选人；等待报名与分数公示完成后开启投票。", "info"),
           el(
@@ -403,7 +405,7 @@ export async function renderVote(view, ctx) {
       const isSaved = saved.has(pid);
       if (cb) {
         cb.checked = isSelected;
-        cb.disabled = submitting || (!isSelected && selected.size >= max);
+        cb.disabled = !data.can_vote || submitting || (!isSelected && selected.size >= max);
         const checkLabel =
           typeof cb.closest === "function" ? cb.closest(".vote-check") : null;
         if (checkLabel) {
@@ -429,9 +431,10 @@ export async function renderVote(view, ctx) {
       if (dirty) ballotEls.dirtyEl.textContent = "有未保存的改动";
       else if (selected.size === 0) ballotEls.dirtyEl.textContent = `未选择候选人（可投 0–${max} 票）`;
       else ballotEls.dirtyEl.textContent = "已保存";
-      ballotEls.saveBtn.disabled = submitting || !dirty;
+      ballotEls.saveBtn.disabled = saveBlocked || !data.can_vote || submitting || !dirty;
       ballotEls.saveBtn.textContent = submitting ? "保存中…" : "保存选票";
-      ballotEls.clearBtn.disabled = submitting || (selected.size === 0 && !dirty);
+      ballotEls.clearBtn.disabled =
+        saveBlocked || !data.can_vote || submitting || (selected.size === 0 && !dirty);
     }
   }
 
@@ -444,11 +447,22 @@ export async function renderVote(view, ctx) {
     }
     submitting = true;
     msg.clear();
+    // 保存开始即作废旧待更新快照与在途 GET，避免旧响应在保存后回写回落。
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    pollSeq += 1;
+    inFlight = false;
+    pollError = "";
+    if (refreshGate) refreshGate.clearPending();
+    updatePollError();
     syncSelectionUI();
     const payloadIds = [...selected].sort((a, b) => a - b);
     try {
       const res = await api.put("/api/vote", { candidate_ids: payloadIds });
       submitting = false;
+      saveBlocked = false;
       data.my_votes = Array.isArray(res && res.votes) ? res.votes.map(Number) : payloadIds;
       selected = new Set(data.my_votes);
       dirty = false;
@@ -457,10 +471,14 @@ export async function renderVote(view, ctx) {
       await fetchVote(true);
     } catch (err) {
       submitting = false;
+      const stateConflict = err instanceof ApiError && (err.status === 401 || err.status === 409);
+      if (stateConflict) saveBlocked = true;
       msg.show(errorMessage(err), "error");
       syncSelectionUI();
-      if (err instanceof ApiError && (err.status === 401 || err.status === 409)) {
+      if (stateConflict) {
         await fetchVote(true);
+      } else {
+        schedule();
       }
     }
   }
@@ -579,8 +597,17 @@ export async function renderVote(view, ctx) {
         : null;
     const focusKey = changed ? captureFocusKey() : null;
     data = fresh;
+    saveBlocked = false;
     const freshPhase = votePhase(fresh);
-    if (freshPhase === "closed" || freshPhase === "terminated") dirty = false;
+    if (
+      freshPhase === "closed" ||
+      freshPhase === "terminated" ||
+      freshPhase === "signup" ||
+      freshPhase === "pending" ||
+      !fresh.can_vote
+    ) {
+      dirty = false;
+    }
     selected = resolveBallotSelection(fresh, selected, dirty);
     lastKey = key;
     if (changed) {
@@ -603,7 +630,12 @@ export async function renderVote(view, ctx) {
       return;
     }
     if (key !== lastKey) {
-      refreshGate.offer(fresh);
+      if (isUrgentVoteUpdate(fresh, data)) {
+        if (refreshGate) refreshGate.clearPending();
+        applyFresh(fresh);
+      } else {
+        refreshGate.offer(fresh);
+      }
     } else if (refreshGate && refreshGate.hasPending()) {
       refreshGate.clearPending();
       applyFresh(fresh);

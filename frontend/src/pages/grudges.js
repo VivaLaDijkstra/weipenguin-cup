@@ -104,6 +104,7 @@ export async function renderGrudges(view, ctx) {
     const wrap = card(emptyInfo.title);
     const step = stageNextStep(
       data && data.status !== null && data.status !== undefined ? { status: data.status } : null,
+      { isPlayer: myId !== null },
     );
     wrap.append(
       notice(emptyInfo.text, "info"),

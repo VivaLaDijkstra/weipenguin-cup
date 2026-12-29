@@ -605,7 +605,9 @@ export async function renderHonors(view, ctx) {
     honorsHost.replaceChildren();
     const emptyInfo = honorsEmptyInfo(data);
     if (emptyInfo.empty) {
-      const step = stageNextStep(data && data.season ? data.season : null);
+      const step = stageNextStep(data && data.season ? data.season : null, {
+        isPlayer: myId !== null,
+      });
       const wrap = card(emptyInfo.title);
       wrap.append(
         notice(emptyInfo.text, "info"),
@@ -666,7 +668,7 @@ export async function renderHonors(view, ctx) {
     for (const entry of rest) grid.append(renderMiniHonor(entry));
     if (grid.childNodes.length) honorsHost.append(grid);
     if (data && data.has_settled === false) {
-      const step = stageNextStep(data.season);
+      const step = stageNextStep(data.season, { isPlayer: myId !== null });
       honorsHost.append(
         el(
           "p",

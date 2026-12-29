@@ -62,6 +62,18 @@ export function votePhase(data) {
 }
 
 /**
+ * 投票状态是否必须立即应用（绕过 poll-defer 的延迟）：
+ * 关闭/终止、阶段切换、或已收到失去投票资格（can_vote true→false）。
+ */
+export function isUrgentVoteUpdate(fresh, current) {
+  const nextPhase = votePhase(fresh);
+  const prevPhase = current ? votePhase(current) : null;
+  if (nextPhase === "closed" || nextPhase === "terminated") return true;
+  if (nextPhase !== prevPhase) return true;
+  return Boolean(current && current.can_vote && fresh && !fresh.can_vote);
+}
+
+/**
  * 保存选票轮询刷新后的选区：未修改（dirty=false）时跟随服务端 my_votes；
  * 有未保存草稿（dirty=true）时保留草稿勾选，仅剔除已不在候选人里的 id。
  */

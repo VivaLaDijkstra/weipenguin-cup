@@ -266,7 +266,9 @@ export async function renderPeriod(view, ctx) {
       const step =
         season && season.status === "ongoing"
           ? { href: "/", label: "返回赛事大厅" }
-          : stageNextStep(season);
+          : stageNextStep(season, {
+              isPlayer: Boolean(ctx && ctx.session && ctx.session.player),
+            });
       wrap.append(
         notice(
           season

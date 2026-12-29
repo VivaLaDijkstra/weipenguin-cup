@@ -301,7 +301,7 @@ export async function renderBracket(view, ctx) {
   function renderEmpty(info) {
     const season = data && data.season ? data.season : null;
     const period = data && data.period ? data.period : null;
-    let step = stageNextStep(season);
+    let step = stageNextStep(season, { isPlayer: myId !== null });
     if (period && (period.status === "closed" || period.status === "drafting")) {
       step = { href: "/draft", label: "前往选人页" };
     } else if (period && (period.status === "idle" || period.status === "boarding")) {

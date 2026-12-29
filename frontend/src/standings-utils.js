@@ -228,53 +228,53 @@ export function standingsEmptyInfo(data) {
     return {
       empty: true,
       title: "排行榜尚未开放",
-      text: "赛季尚未初始化；开赛并完成选人或结算后，总榜与各 track 明细会显示在这里。",
+      text: "赛季尚未初始化；话事人当选、队员被选中后会陆续上榜。",
     };
   }
   const rows = Array.isArray(data.rows) ? data.rows : [];
   if (rows.length) return { empty: false, title: "", text: "" };
   const periodValue = normalizePeriod(data.period_filter !== undefined ? data.period_filter : data.scope);
   const track = normalizeTrack(data.track);
-  const signupCount = Math.max(0, Number(data.signup_count || 0));
-  const signupNote =
-    Number(data.settled_periods || 0) === 0 &&
-    !isProvisionalStandings(data) &&
-    signupCount > 0
-      ? `已报名 ${signupCount} 人${season.status === "signup" ? "（当前仍在报名阶段）" : ""}；报名人数与榜单人数不同，榜单将在分数公示后开放，不是数据丢了。`
-      : "";
   if (track) {
     return {
       empty: true,
       title: `暂无${trackLabel(track)}上榜选手`,
-      text: `${periodFilterLabel(periodValue)} · ${trackLabel(track)}暂无上榜选手；可切回总分查看。${signupNote}`,
+      text: `${periodFilterLabel(periodValue)} · ${trackLabel(track)}暂无上榜选手；可切回总分查看。`,
     };
   }
   if (periodValue !== "all") {
     return {
       empty: true,
       title: "该期暂无上榜数据",
-      text: `${periodFilterLabel(periodValue)} 尚无已入账积分或临时增量；可查看全部期次（赛季累计）。${signupNote}`,
+      text: `${periodFilterLabel(periodValue)} 暂无上榜选手；可查看全部期次（赛季累计）。`,
     };
   }
-  if (Number(data.settled_periods || 0) === 0 && !isProvisionalStandings(data)) {
-    if (signupCount > 0) {
-      const stageNote = season.status === "signup" ? "（当前仍在报名阶段）" : "";
-      return {
-        empty: true,
-        title: "暂无已结算数据",
-        text: `已报名 ${signupCount} 人${stageNote}。报名人数与榜单人数不同，榜单将在分数公示后开放；首期完成选人、录赛果并结算后，上榜选手才会出现在这里，不是数据丢了。`,
-      };
-    }
+  if (season.status === "ended_early") {
     return {
       empty: true,
-      title: "暂无已结算数据",
-      text: "本赛季尚无已结算期次；完成首期结算或录入当前期赛果后会自动生成总榜。",
+      title: "赛季已提前结束",
+      text: "赛季已提前结束，暂无上榜选手。",
+    };
+  }
+  if (season.status === "finished") {
+    return {
+      empty: true,
+      title: "赛季已结束",
+      text: "赛季已结束，暂无上榜选手。",
+    };
+  }
+  const signupCount = Math.max(0, Number(data.signup_count || 0));
+  if (signupCount > 0) {
+    return {
+      empty: true,
+      title: "暂无上榜选手",
+      text: `已报名 ${signupCount} 人。话事人当选、队员被选中后陆续上榜。`,
     };
   }
   return {
     empty: true,
     title: "暂无上榜选手",
-    text: "当前筛选条件下还没有上榜选手；完成选人/出勤或结算后自动上榜。",
+    text: "话事人当选、队员被选中后陆续上榜。",
   };
 }
 

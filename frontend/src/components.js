@@ -328,6 +328,8 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
 
   let nicknameInput = null;
   let nicknameConfirmInput = null;
+  let confirmedNickname = null;
+  let syncNicknamePreview = null;
   if (mode === "signup") {
     nicknameInput = el("input", {
       type: "text",
@@ -343,14 +345,14 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
       placeholder: "游戏内常用昵称（1–32 字）",
       value: v.nickname || "",
     });
-    const nicknameField = field("参赛昵称（提交后不可修改，同时作为登录名）", nicknameInput, {
-      hint: "1–32 字；提交后不可修改，无法通过修改资料改名。请核对浏览器 / 密码管理器是否自动填充了别人的账号名；不要填真实姓名 / 公司 / 职位。",
+    const nicknameField = field("参赛昵称", nicknameInput, {
+      hint: "1–32 字，同时作为登录名；请勿填真实姓名 / 公司 / 职位。",
     });
     nicknameField.insertBefore(
       el(
         "span",
         { class: "nickname-warning" },
-        "⚠ 昵称同时作为登录名，提交后不可修改，请逐字核对。",
+        "⚠ 提交后不可修改，请核对浏览器是否自动填入别人的账号名。",
       ),
       nicknameField.querySelector(".field-error"),
     );
@@ -380,24 +382,39 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
       el(
         "span",
         { class: "field-hint" },
-        "以提交时上面填写的昵称为准；此确认只用于前端防误操作，不会写入报名资料。",
+        "确认仅用于防误操作，不会写入报名资料。",
       ),
       el("div", { class: "field-error", hidden: true }),
     );
-    let lastNicknameRaw = nicknameInput.value;
-    const updateNicknamePreview = () => {
-      if (nicknameInput.value !== lastNicknameRaw) {
-        lastNicknameRaw = nicknameInput.value;
-        nicknameConfirmInput.checked = false;
-      }
-      const shown = clean(nicknameInput.value);
-      nicknamePreview.textContent = shown
+    const renderNicknamePreview = (shown) => {
+      const previewText = shown
         ? `即将提交的参赛昵称：「${shown}」`
         : "即将提交的参赛昵称：（尚未填写）";
+      if (nicknamePreview.textContent !== previewText) {
+        nicknamePreview.textContent = previewText;
+      }
     };
-    nicknameInput.addEventListener("input", updateNicknamePreview);
-    nicknameInput.addEventListener("change", updateNicknamePreview);
-    updateNicknamePreview();
+    syncNicknamePreview = () => {
+      const shown = clean(nicknameInput.value);
+      renderNicknamePreview(shown);
+      if (nicknameConfirmInput.checked && confirmedNickname !== shown) {
+        nicknameConfirmInput.checked = false;
+        confirmedNickname = null;
+      }
+      return shown;
+    };
+    nicknameConfirmInput.addEventListener("change", () => {
+      if (nicknameConfirmInput.checked) {
+        const shown = clean(nicknameInput.value);
+        renderNicknamePreview(shown);
+        confirmedNickname = shown;
+      } else {
+        confirmedNickname = null;
+      }
+    });
+    nicknameInput.addEventListener("input", syncNicknamePreview);
+    nicknameInput.addEventListener("change", syncNicknamePreview);
+    syncNicknamePreview();
     errorMap.nickname_confirmed = nicknameConfirmField;
     container.append(nicknameConfirmField);
   }
@@ -461,12 +478,12 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   const updateSp = () => {
     const raw = mmrInput.value.trim();
     const sp = /^[0-9]+$/.test(raw) ? spFromMmr(Number(raw)) : null;
-    spPreview.textContent = sp === null ? "" : `对应 SP：${sp}（按 MMR 估算，以服务端为准）`;
+    spPreview.textContent = sp === null ? "" : `对应 SP：${sp}（天梯分 ÷ 100，四舍五入）`;
   };
   mmrInput.addEventListener("input", updateSp);
   updateSp();
   const mmrField = field("当前天梯分（MMR）", mmrInput, {
-    hint: "必填整数；须为本人主账号（大号）当前天梯分，必须已出分（不接受小号 / 借号）。SP＝由天梯分换算的实力点，供选人参考（SP = (MMR + 50) // 100）。",
+    hint: "必填整数；须为本人主账号（大号）当前天梯分，必须已出分（不接受小号 / 借号）。SP＝实力点，供选人参考（天梯分 ÷ 100，四舍五入）。",
   });
   mmrField.append(spPreview);
   errorMap.mmr = mmrField;
@@ -545,9 +562,14 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   return {
     node: container,
     read() {
+      let nicknameConfirmed = false;
+      if (mode === "signup" && nicknameConfirmInput && syncNicknamePreview) {
+        const shown = syncNicknamePreview();
+        nicknameConfirmed = Boolean(nicknameConfirmInput.checked && confirmedNickname === shown);
+      }
       return {
         nickname: mode === "signup" ? nicknameInput.value : v.nickname || "",
-        nicknameConfirmed: mode === "signup" ? Boolean(nicknameConfirmInput && nicknameConfirmInput.checked) : false,
+        nicknameConfirmed,
         password: pw.input.value,
         password_confirm: pwConfirm.input.value,
         mmr: mmrInput.value,

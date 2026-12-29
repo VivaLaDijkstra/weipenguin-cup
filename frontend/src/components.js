@@ -284,6 +284,7 @@ export function positionsPicker(selected = []) {
     setValue(values) {
       const set = new Set((values || []).map(Number));
       for (const box of boxes) box.checked = set.has(Number(box.value));
+      updateCount();
     },
   };
 }
@@ -383,7 +384,12 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
       ),
       el("div", { class: "field-error", hidden: true }),
     );
+    let lastNicknameRaw = nicknameInput.value;
     const updateNicknamePreview = () => {
+      if (nicknameInput.value !== lastNicknameRaw) {
+        lastNicknameRaw = nicknameInput.value;
+        nicknameConfirmInput.checked = false;
+      }
       const shown = clean(nicknameInput.value);
       nicknamePreview.textContent = shown
         ? `即将提交的参赛昵称：「${shown}」`

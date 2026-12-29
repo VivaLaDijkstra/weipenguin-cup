@@ -58,6 +58,7 @@ export async function renderVote(view, ctx) {
   let inFlight = false;
   let lastKey = "";
   let pollError = "";
+  let pollHostSig = "";
   let ballotEls = null;
   let isScrolling = false;
   let scrollEndTimer = null;
@@ -645,8 +646,12 @@ export async function renderVote(view, ctx) {
   }
 
   function updatePollError() {
+    const pendingNow = Boolean(refreshGate && refreshGate.hasPending());
+    const sig = `${pendingNow ? 1 : 0}|${pollError}`;
+    if (sig === pollHostSig) return;
+    pollHostSig = sig;
     pollHost.replaceChildren();
-    if (refreshGate && refreshGate.hasPending()) {
+    if (pendingNow) {
       pollHost.append(
         el(
           "div",

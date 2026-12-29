@@ -274,6 +274,18 @@ test("空态：无赛季/无已结算/按期筛选/track 筛选/非空", () => {
   assert.match(signupNoSettled.text, /报名人数与榜单人数不同，榜单将在分数公示后开放/);
   assert.match(signupNoSettled.text, /不是数据丢了/);
 
+  const signupFilteredEmpty = standingsEmptyInfo(
+    makeData({
+      season: { id: 1, name: "S1", status: "signup", periods_total: 4 },
+      settled_periods: 0,
+      status: "official",
+      has_provisional: false,
+      signup_count: 19,
+      track: "captain",
+    }),
+  );
+  assert.match(signupFilteredEmpty.text, /报名人数与榜单人数不同，榜单将在分数公示后开放/);
+
   const provisionalEmpty = standingsEmptyInfo(
     makeData({ settled_periods: 0, status: "provisional", has_provisional: true }),
   );

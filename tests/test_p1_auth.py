@@ -984,6 +984,11 @@ def test_put_me_updates_relations_password_and_locks_after_close(
     confirm_only = app_client.put("/api/me", json={"password_confirm": "new-pass2"})
     assert confirm_only.status_code == 400
     assert "新的登录密码" in confirm_only.json()["detail"]
+    empty_with_confirm = app_client.put(
+        "/api/me", json={"password": "", "password_confirm": "new-pass2"}
+    )
+    assert empty_with_confirm.status_code == 400
+    assert "新的登录密码" in empty_with_confirm.json()["detail"]
     assert _scalar("SELECT password_hash FROM players WHERE id = :id", {"id": my_id}) == old_hash
     changed = app_client.put(
         "/api/me", json={"password": "new-pass2", "password_confirm": "new-pass2"}

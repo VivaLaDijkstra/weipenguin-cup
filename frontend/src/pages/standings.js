@@ -286,6 +286,7 @@ export async function renderStandings(view, ctx) {
     if (refreshGate) refreshGate.clearPending();
     pendingHost.replaceChildren();
     if (hadPending && data) lastKey = standingsFingerprint(data);
+    if (hadPending) updatePollNote();
   }
 
   function handleInteraction() {

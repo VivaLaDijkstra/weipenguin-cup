@@ -1103,6 +1103,7 @@ def test_home_empty_schema_and_summary(app_client, fixed_clock, monkeypatch):
     assert body["league_url"] is None
     assert body["signup_open"] is False
     assert body["signup_count"] == 0
+    assert body["signup_players"] == []
     assert body["willing_captain_count"] == 0
     assert body["invite_required"] is False
     assert body["period"] is None
@@ -1147,6 +1148,10 @@ def test_home_empty_schema_and_summary(app_client, fixed_clock, monkeypatch):
     player_id = _scalar("SELECT id FROM players WHERE nickname = '大厅用户'")
     body = app_client.get("/api/home").json()
     assert body["signup_count"] == 1
+    assert body["signup_players"] == [
+        {"nickname": "大厅用户", "willing_captain": True}
+    ]
+    assert set(body["signup_players"][0]) == {"nickname", "willing_captain"}
     assert body["willing_captain_count"] == 1
     assert body["my"]["role"] == "player"
     assert body["my"]["willing_captain"] is True
@@ -1184,6 +1189,9 @@ def test_home_empty_schema_and_summary(app_client, fixed_clock, monkeypatch):
         )
     body = app_client.get("/api/home").json()
     assert body["signup_count"] == 1
+    assert body["signup_players"] == [
+        {"nickname": "大厅用户", "willing_captain": True}
+    ]
     assert body["period"]["boarding_count"] == 1
     assert body["period"]["roster_count"] == 1
     assert body["period"]["captains_present"] == 1

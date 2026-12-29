@@ -314,7 +314,7 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 ### 3.1 玩家侧
 | 方法 路径 | 权限 | 请求要点 | 响应要点 |
 |---|---|---|---|
-| `GET /api/home` | 公开 | — | 赛季阶段、`league_url`（Steam 联赛链接，若有）、期摘要、报名人数（`signup_count`）、有效话事人候选数（`willing_captain_count`，报名门槛进度）、`new_feedback_open`（公示顺延仅处理已有反馈）、`settled_periods`（已结算期次数，首页终态文案据此区分有无正式记录）、我的角色（player/captain）、待办入口 |
+| `GET /api/home` | 公开 | — | 赛季阶段、`league_url`（Steam 联赛链接，若有）、期摘要、报名人数（`signup_count`）、报名名单 `signup_players:[{nickname, willing_captain}]`（仅有效报名者昵称与是否进入有效话事人候选池——愿意当话事人且未被移出候选；供首页报名进度卡名单展示；不返回 MMR/SP/位置/介绍/Steam/关系；按报名顺序返回，前端话事人候选优先展示）、有效话事人候选数（`willing_captain_count`，报名门槛进度）、`new_feedback_open`（公示顺延仅处理已有反馈）、`settled_periods`（已结算期次数，首页终态文案据此区分有无正式记录）、我的角色（player/captain）、待办入口 |
 | `POST /api/invite` | 公开 | `invite`（沿用） | `{ok}` + cookie |
 | `POST /api/logout` | 报名者 | — | 删除本人 `player_sessions` 行并清 cookie |
 | `POST /api/login` | 公开 | `{nickname, password}` | 签发 `player_session`（报名后换设备/过期时登录）；校验昵称 + **密码**（`hashlib.scrypt` 哈希 + 每人随机盐，`hmac.compare_digest` 比对；**邀请码不作为登录凭证**）；按「昵称」与 IP 双维度计失败并限速（同 IP 15 分钟 10 次失败 → 429）；失败 401；运营台可重置密码 |
@@ -330,7 +330,7 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | `GET /api/player-reports/mine` | 报名者 | — | 我提的举报与结果（不含他人举报；不含被举报者说明正文） |
 | `POST /api/player-reports/{id}/statement` | 被举报者本人（`score_public` 期内，含顺延） | multipart：`note?, image? (jpg/png ≤2MB)` | 每条举报 1 次；写 `statement_*`；409 非公示期/非本人/已说明 |
 | `GET /api/scoreboard` 补充 | 公开（登录报名者） | — | 响应另带 `new_feedback_open`（新建异议/举报是否仍开放）、`my_reports`（不含被举报者说明正文）、`report_against_me`（`pending` + `report_id` + `status`/`kind`/`note`/`created_at`/`resolution_action`/`resolution_reason`/`resolved_at`/`stated`，不泄露举报人）、`score_disputes_against_me`（`dispute_id`/`status`/`note`/`created_at`/`appealed`/`can_appeal`/`resolved_at`/`resolution_reason`，不泄露提交人）供 `/scoreboard` 显示提示与申诉/说明入口 |
-| `GET /api/vote` | 公开 | — | 状态（单轮）、`candidates`（**`signup` 阶段固定返回 `[]`，不暴露报名名单**；`score_public` 起才返回 `nickname, sp, positions, intro, votes, rank, elected`）、`my_votes`、`can_vote`、`tied`；投票关闭后另返回 `ranking`（完整名次，含候补话事人：第 5、6 名） |
+| `GET /api/vote` | 公开 | — | 状态（单轮）、`candidates`（**`signup` 阶段固定返回 `[]`，不提前暴露投票候选人与票数**；`score_public` 起才返回 `nickname, sp, positions, intro, votes, rank, elected`）、`my_votes`、`can_vote`、`tied`；投票关闭后另返回 `ranking`（完整名次，含候补话事人：第 5、6 名） |
 | `PUT /api/vote` | 报名者 | `{candidate_ids: [...]}` 整张选票覆盖（需求 FR-3.9 已定：投票期内可改票/撤票，旧票写 `captain_vote_events` 审计）；0–4 个互异报名者（单轮，无加投） | `{ok, votes}`；非投票期 409；重复投同一位 400 |
 | `GET /api/period` | 公开 | — | 当前期状态、4 话事人、车上 16 + 排队、动作计数 `{depart, close, reopen, clear, start_draft}`：**当前可执行动作读当前 epoch 的 `period_actions` 去重计数；刚完成的动作读 `epoch−1`（显示为已完成 x/4，含每位话事人是否已点）**，同时返回 `last_action`、`my_actions`；epoch 每次推进后五列全 +1，故 `epoch−1` 即刚结束那一轮；快照（若 closed） |
 | `POST /api/period/board` / `leave` | 报名者（非话事人） | — | 新状态；未发车/已关门 409；**事务内先锁 `periods` 行**再复核 `status='boarding'`、按 `boarding_seq` 取号 |
@@ -385,7 +385,7 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 | 路由 | 页面 | 说明 |
 |---|---|---|
 | `/` | 赛事大厅 | 阶段进度、入口卡片（投票 / 本期出勤 / 选人 / 对阵 / 排行榜 / 恩怨板 / 我的报名） |
-| `/signup` | 报名 | 新表单：参赛昵称、**登录密码**（6–32 位，带显示切换）、MMR（数字）、Steam 好友代码、位置多选、**「愿意当话事人」勾选**（默认不勾）、战友×2、宿敌×2（输入对方 Steam 好友代码（5–20 位数字）；报名期不暴露已报名名单、不提供昵称联想）、自我介绍 |
+| `/signup` | 报名 | 新表单：参赛昵称、**登录密码**（6–32 位，带显示切换）、MMR（数字）、Steam 好友代码、位置多选、**「愿意当话事人」勾选**（默认不勾）、战友×2、宿敌×2（输入对方 Steam 好友代码（5–20 位数字）；报名期不提供昵称联想；首页报名进度卡展示已报名昵称与愿意当话事人标记）、自我介绍 |
 | `/login` | 登录 | 昵称 + 密码 → 签发 session（过期/换设备时用；改密入口在 `/me`） |
 | `/me` | 我的报名 | 查看/修改（截止前）；展示私密 Steam 好友代码；生成个人战绩卡（按期可选，FR-13.5） |
 | `/scoreboard` | 分数公示与异议 | 报名者列表（昵称/MMR/SP/位置/介绍）+「有异议」上传截图 +「举报」（类型/说明/截图）；我的异议/举报状态；被异议者申诉入口；被举报者提示与说明入口 |
@@ -401,7 +401,7 @@ CREATE TABLE IF NOT EXISTS points_ledger (
 
 - `vercel.json` rewrites 为每个新路由（及 `/period/:path*`、`/draft/:path*` 等前缀）加 `destination: /index.html`；顶部一级导航收敛为四项：**首页 / 本期 / 榜单 / 荣誉**（登录/我的固定右上角），「本期」按最新期次状态优先落点（选人中→选人、选人完成/赛后→对阵与战报、其余→出勤），出勤页与二级页签始终直达、不强制跳转；一级内二级页签：本期（出勤 / 选人 / 对阵）、榜单（公示 / 排行榜）、荣誉（荣誉 / 恩怨）；单局战报只从对阵卡片进入；报名入口在首页当前阶段主 CTA（报名期），投票入口在 `captain_vote` 阶段首页主 CTA。
 - **P7 视觉改版（2026-12-24）**：主色 `#0a111d/#121e2e`，青 `#70e9f3` 用于主行动/当前状态，金 `#ffca6a` 用于荣誉；桌面导航与内容边缘对齐、赛事页内容约 1100px、表单保留 680px 窄栏。赛后首页首屏按需读取 `/api/bracket?period=N`、`/api/honors?period=N`、`/api/standings?period=all`（同页停留每 30 秒与从后台返回时刷新、请求串行防乱序；不跨刷新缓存、不写 sessionStorage，并清理旧版残留；失败/缺失退回原行动入口），展示决赛胜者/比分/判负标识、当期 MVP 与赛季总榜前 4；正常 `finished` 额外标注「赛季已结束」并提供「赛季名人堂」入口 `/honors?section=hall`（荣誉页首轮渲染后一次性定位到名人堂区块；正常 `/honors` 与历史期次链接仍从页首进入）；无比分只写胜者且战报标签/目标一致（有 final id 一律「看决赛战报」→`/report/id`，否则「查看对阵」→`/bracket?period=N`）；报名首页突出 `signup_count/20`、`willing_captain_count/4`、立即报名与「先公示 24 小时再投票」。榜单取消独立状态卡与生成时间，同排短筛选「全部期次/总分」，行内展开两项分与全部称号次数（保留已展开行）；荣誉以领头鹅主卡 + 轻量网格呈现（`align-items:start`，多人并列直接列出全部昵称与「我」，网格卡片点开看完整排名，海报按钮紧随荣誉之后）；选人页顶部吸顶状态条（期/手/轮到你/倒计时）+ 手机候选优先两列卡片（保留介绍/提示，长昵称可增高）+ 四队摘要折叠、桌面候选池与四队并排；已冻结期次隐藏到场标签。
-- **P8 体验修复（2026-12-28/29）**：① 报名/改密前后端一致要求 `password_confirm`；昵称提交前必选确认并展示即将提交的昵称（确认字段仅前端）；校验失败滚动聚焦首错，`/me` 内容区展示成功状态，退出二次确认。② 主页面首屏使用轻量骨架屏；榜单与投票页数据更新经 `poll-defer` 统一延迟器：滚动/展开/筛选/编辑时保留当前内容并显示“有更新 + 立即刷新”，停止操作约 8 秒后自动应用，应用时保留筛选、展开、焦点、滚动与未保存选票草稿。③ 首页报名进度卡显示真实报名截止时间或“待群内商定”、开赛时间“待定，群内通知”（`start_at/start_time/started_at` 真实字段接入为后续项）及复制当前站内报名链接；报名/登录/改密文案统一“参赛昵称 / Steam 好友代码（5–20 位数字，不填 Steam 密码或验证码）/ 本站登录密码”；话事人/宝可梦/SP 在报名页就地解释，发车/上车在本期页解释；位置统一“可多选，至少 1 个”；战友/宿敌补充互填与未报名暂存说明。④ 榜单 `signup_count` 用于 0 上榜且未开赛时的空态说明（“已报名 N 人。话事人当选、队员被选中后陆续上榜。”；筛选空态只说明当前筛选，终态不再预告开放）；报名期已登录者空态按钮统一去 `/me`“查看我的报名”；主要空状态按阶段给下一步按钮；个人战绩卡等分享弹窗提供“下载图片”按钮并保留移动端长按提示。
+- **P8 体验修复（2026-12-28/29）**：① 报名/改密前后端一致要求 `password_confirm`；昵称提交前必选确认并展示即将提交的昵称（确认字段仅前端）；校验失败滚动聚焦首错，`/me` 内容区展示成功状态，退出二次确认。② 主页面首屏使用轻量骨架屏；榜单与投票页数据更新经 `poll-defer` 统一延迟器：滚动/展开/筛选/编辑时保留当前内容并显示“有更新 + 立即刷新”，停止操作约 8 秒后自动应用，应用时保留筛选、展开、焦点、滚动与未保存选票草稿。③ 首页报名进度卡显示真实报名截止时间或“待群内商定”、开赛时间“待定，群内通知”（`start_at/start_time/started_at` 真实字段接入为后续项）及复制当前站内报名链接；报名/登录/改密文案统一“参赛昵称 / Steam 好友代码（5–20 位数字，不填 Steam 密码或验证码）/ 本站登录密码”；话事人/宝可梦/SP 在报名页就地解释，发车/上车在本期页解释；位置统一“可多选，至少 1 个”；战友/宿敌补充互填与未报名暂存说明。④ 榜单 `signup_count` 用于 0 上榜且未开赛时的空态说明（“已报名 N 人。话事人当选、队员被选中后陆续上榜。”；筛选空态只说明当前筛选，终态不再预告开放）；报名期已登录者空态按钮统一去 `/me`“查看我的报名”；首页报名进度卡附近展示已报名昵称名单（话事人候选优先并带标记，≤20 人全展示、超出折叠 20 人后可展开滚动）；主要空状态按阶段给下一步按钮；个人战绩卡等分享弹窗提供“下载图片”按钮并保留移动端长按提示。
 
 ### 4.2 实时刷新与时钟
 - 轮询封装：`poll(fetchState, intervalMs)`；选人页：**当前话事人 1s、其他 2s**；出勤/投票页 2s、其余 5s；`document.hidden` 时暂停，`visibilitychange` 恢复；页面切换/卸载清理定时器；请求串行（上一次返回后再排下一次，避免堆积）。

@@ -13,6 +13,7 @@ Response shapes
       "league_url": str | null,
       "signup_open": bool,
       "signup_count": int,              # 有效报名者（registered/active 且未匿名化）
+      "signup_players": [{"nickname", "willing_captain"}],  # 报名名单（仅昵称与是否进入有效话事人候选池）
       "willing_captain_count": int,     # 有效话事人候选数（报名门槛展示用）
       "invite_required": bool,          # 部署方是否配置了 INVITE_CODE
       "new_feedback_open": bool,        # 公示期内仍可新建异议/举报（顺延期仅处理已有反馈）
@@ -233,10 +234,20 @@ def get_home(request: Request) -> dict[str, Any]:
                 season_service.lock_if_due(tx, now_ms=now_ms)
         season = players.latest_season(conn)
         season_id = int(season["id"]) if season else None
-        signup_count = len(queries.eligible_registered_players(conn, season_id or 0))
-        willing_captain_count = (
-            len(queries.eligible_captain_candidates(conn, season_id)) if season_id else 0
+        registered_rows = queries.eligible_registered_players(conn, season_id or 0)
+        signup_count = len(registered_rows)
+        candidate_rows = (
+            queries.eligible_captain_candidates(conn, season_id) if season_id else []
         )
+        candidate_ids = {int(row["id"]) for row in candidate_rows}
+        signup_players = [
+            {
+                "nickname": row["nickname"],
+                "willing_captain": int(row["id"]) in candidate_ids,
+            }
+            for row in registered_rows
+        ]
+        willing_captain_count = len(candidate_rows)
         period = _current_period_summary(conn, season_id)
         me = session.optional_player(conn, request)
         signup_open = players.registration_is_open(season)
@@ -255,6 +266,7 @@ def get_home(request: Request) -> dict[str, Any]:
             "league_url": season.get("league_url") if season else None,
             "signup_open": signup_open,
             "signup_count": signup_count,
+            "signup_players": signup_players,
             "willing_captain_count": willing_captain_count,
             "score_lock_at": season.get("score_lock_at") if season else None,
             "score_lock_remaining_ms": season_service._remaining_lock_ms(season, now_ms),

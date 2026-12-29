@@ -5572,3 +5572,108 @@ main {
   font-weight: 600;
   text-decoration: none;
 }
+
+/* Registration roster near signup progress */
+.signup-roster {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(10, 17, 29, 0.35);
+}
+
+.signup-roster-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 8px;
+}
+
+.signup-roster-title {
+  color: #e8f2ff;
+  font-size: 0.86rem;
+}
+
+.signup-roster-meta {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.signup-roster-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.signup-roster-list.is-scroll {
+  max-height: 230px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+
+.signup-roster-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: #111d2e;
+  color: #dbe9fa;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.signup-roster-chip.is-captain {
+  border-color: var(--gold-border);
+  background: var(--gold-soft);
+  color: #ffe6b0;
+  font-weight: 600;
+}
+
+.signup-roster-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.signup-roster-star {
+  flex: none;
+  color: var(--gold);
+  font-size: 0.72rem;
+  line-height: 1;
+}
+
+.signup-roster-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 202, 106, 0.18);
+  color: var(--gold);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+.signup-roster-toggle {
+  margin-top: 8px;
+}
+
+@media (max-width: 639px) {
+  .signup-roster-chip {
+    padding: 2px 7px;
+    font-size: 0.78rem;
+  }
+  .signup-roster-tag {
+    display: none;
+  }
+}
+
+.signup-roster-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}

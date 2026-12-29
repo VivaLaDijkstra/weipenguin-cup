@@ -19,6 +19,7 @@ import { formatDateTimeOr } from "../format.js";
 import { formatPoints } from "../standings-utils.js";
 import {
   buildHomeShowcase,
+  buildSignupRoster,
   homeNextAction,
   homeScoreSubText,
   homeSignupFacts,
@@ -280,7 +281,83 @@ function buildShowcaseView(showcase) {
   );
 }
 
-function signupHero(data, next, my) {
+function signupRosterView(data, rosterState) {
+  const roster = buildSignupRoster(data.signup_players || []);
+  const wrap = el("div", {
+    class: "signup-roster",
+    role: "region",
+    "aria-label": "已报名选手",
+  });
+  wrap.append(
+    el(
+      "div",
+      { class: "signup-roster-head" },
+      el("strong", { class: "signup-roster-title" }, "已报名选手"),
+      el(
+        "span",
+        { class: "signup-roster-meta" },
+        roster.captainCount > 0
+          ? `${roster.total} 人 · ★ 话事人候选 ${roster.captainCount} 人`
+          : `${roster.total} 人`,
+      ),
+    ),
+  );
+  if (!roster.total) {
+    wrap.append(el("p", { class: "signup-roster-empty" }, "还没有人报名，快来当第一个。"));
+    return wrap;
+  }
+  const list = el("div", {
+    class: "signup-roster-list",
+    id: "signup-roster-list",
+    role: "list",
+  });
+  let toggle = null;
+  const chipFor = (player) =>
+    el(
+      "span",
+      {
+        class: `signup-roster-chip${player.willing_captain ? " is-captain" : ""}`,
+        role: "listitem",
+        "aria-label": player.willing_captain
+          ? `${player.nickname}，话事人候选`
+          : player.nickname,
+      },
+      player.willing_captain
+        ? el("span", { class: "signup-roster-star", "aria-hidden": "true" }, "★")
+        : null,
+      el("span", { class: "signup-roster-name" }, player.nickname),
+      player.willing_captain
+        ? el("span", { class: "signup-roster-tag" }, "话事人候选")
+        : null,
+    );
+  const renderList = () => {
+    const expanded = Boolean(rosterState.expanded && roster.hasMore);
+    const players = expanded ? roster.sorted : roster.visible;
+    list.replaceChildren(...players.map(chipFor));
+    list.classList.toggle("is-scroll", expanded && roster.hasMore);
+    if (toggle) {
+      toggle.textContent = expanded ? "收起名单" : `展开其余 ${roster.rest.length} 人`;
+      toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+    }
+  };
+  wrap.append(list);
+  if (roster.hasMore) {
+    toggle = button("", {
+      class: "btn btn-ghost btn-small signup-roster-toggle",
+      type: "button",
+      "aria-controls": "signup-roster-list",
+    });
+    toggle.addEventListener("click", () => {
+      rosterState.expanded = !rosterState.expanded;
+      renderList();
+    });
+    wrap.append(toggle);
+  }
+  renderList();
+  return wrap;
+}
+
+function signupHero(data, next, my, rosterState = { expanded: false }) {
   const signupCount = Math.max(0, Number(data.signup_count || 0));
   const willingCount = Math.max(0, Number(data.willing_captain_count || 0));
   const playersLeft = Math.max(0, SIGNUP_GOAL_PLAYERS - signupCount);
@@ -344,6 +421,7 @@ function signupHero(data, next, my) {
       { class: "signup-progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(SIGNUP_GOAL_PLAYERS), "aria-valuenow": String(Math.min(signupCount, SIGNUP_GOAL_PLAYERS)) },
       el("span", { class: "signup-progress-fill", style: `width:${progressPct}%` }),
     ),
+    signupRosterView(data, rosterState),
     el(
       "p",
       { class: "hero-text signup-hero-text" },
@@ -423,6 +501,7 @@ export async function renderHome(view, ctx) {
   }
 
   let scoreSubEl = null;
+  const rosterState = { expanded: false };
 
   function scoreSubText(payload) {
     return homeScoreSubText(payload);
@@ -470,7 +549,7 @@ export async function renderHome(view, ctx) {
     if (showcaseData) {
       nodes.push(buildShowcaseView(showcaseData));
     } else if (status === "signup") {
-      nodes.push(signupHero(payload, next, my));
+      nodes.push(signupHero(payload, next, my, rosterState));
       if (!signupOpen) {
         nodes.push(notice("报名已截止，后续阶段请查看页面状态。", "info"));
       }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildHomeShowcase, homeNextAction, homeScoreSubText, homeSignupFacts, signupInviteUrl } from "./home-utils.js";
+import { buildHomeShowcase, buildSignupRoster, homeNextAction, homeScoreSubText, homeSignupFacts, signupInviteUrl } from "./home-utils.js";
 
 function season(status, extra = {}) {
   return {
@@ -385,4 +385,48 @@ test("signupInviteUrl：使用当前站内 origin", () => {
   assert.equal(signupInviteUrl("http://127.0.0.1:8000/"), "http://127.0.0.1:8000/signup");
   assert.equal(signupInviteUrl(""), "/signup");
   assert.equal(signupInviteUrl(null), "/signup");
+});
+
+test("buildSignupRoster：话事人候选排前，20 人内全展示、超出折叠", () => {
+  const empty = buildSignupRoster([]);
+  assert.deepEqual(
+    { total: empty.total, captainCount: empty.captainCount, visible: empty.visible, rest: empty.rest, hasMore: empty.hasMore },
+    { total: 0, captainCount: 0, visible: [], rest: [], hasMore: false },
+  );
+  assert.deepEqual(buildSignupRoster(null).total, 0);
+
+  const few = buildSignupRoster([
+    { nickname: "路人甲", willing_captain: false },
+    { nickname: "队长乙", willing_captain: true },
+    { nickname: "路人丙", willing_captain: false },
+    { nickname: "队长丁", willing_captain: true },
+  ]);
+  assert.equal(few.total, 4);
+  assert.equal(few.captainCount, 2);
+  assert.deepEqual(
+    few.visible.map((p) => p.nickname),
+    ["队长乙", "队长丁", "路人甲", "路人丙"],
+  );
+  assert.equal(few.hasMore, false);
+  assert.deepEqual(few.rest, []);
+
+  const many = buildSignupRoster(
+    Array.from({ length: 25 }, (_, i) => ({
+      nickname: `选手${i + 1}`,
+      willing_captain: i % 5 === 0,
+    })),
+  );
+  assert.equal(many.total, 25);
+  assert.equal(many.captainCount, 5);
+  assert.equal(many.visible.length, 20);
+  assert.equal(many.rest.length, 5);
+  assert.equal(many.hasMore, true);
+  // 5 位话事人候选全部在前 5 位，且组内保持原始报名顺序
+  assert.deepEqual(
+    many.visible.slice(0, 5).map((p) => p.nickname),
+    ["选手1", "选手6", "选手11", "选手16", "选手21"],
+  );
+  assert.ok(many.rest.every((p) => !p.willing_captain));
+  assert.equal(buildSignupRoster(Array.from({ length: 20 }, (_, i) => ({ nickname: `x${i}` }))).hasMore, false);
+  assert.equal(buildSignupRoster(Array.from({ length: 21 }, (_, i) => ({ nickname: `x${i}` }))).hasMore, true);
 });

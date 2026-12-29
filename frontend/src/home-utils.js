@@ -14,6 +14,30 @@ export function homeSignupFacts(season) {
   return { deadlineText: closedAt, startText: startAt };
 }
 
+/** 首页报名名单：仅昵称/是否愿意当话事人；话事人候选排前，最多默认展示 20 人。 */
+export function buildSignupRoster(players, limit = 20) {
+  const list = (Array.isArray(players) ? players : [])
+    .filter((p) => p && typeof p === "object" && typeof p.nickname === "string" && p.nickname.trim())
+    .map((p) => ({
+      nickname: p.nickname.trim(),
+      willing_captain: Boolean(p.willing_captain),
+    }));
+  const captains = list.filter((p) => p.willing_captain);
+  const others = list.filter((p) => !p.willing_captain);
+  const sorted = [...captains, ...others];
+  const safeLimit = Math.max(0, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : 20);
+  const visible = sorted.slice(0, safeLimit);
+  const rest = sorted.slice(safeLimit);
+  return {
+    total: sorted.length,
+    captainCount: captains.length,
+    sorted,
+    visible,
+    rest,
+    hasMore: rest.length > 0,
+  };
+}
+
 /** 首页报名链接：使用当前站内 origin，不写死任何内部地址。 */
 export function signupInviteUrl(origin) {
   const base = typeof origin === "string" && origin.trim() ? origin.trim().replace(/\/+$/, "") : "";

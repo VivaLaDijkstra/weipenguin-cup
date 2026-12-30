@@ -271,7 +271,7 @@ test("draftPollIntervalMs：当前话事人 1s、其他 2s、done 停止", () =>
   assert.equal(draftPollIntervalMs(otherView, 22), 2000);
   assert.equal(draftPollIntervalMs(otherView, null), 2000);
   assert.equal(draftPollIntervalMs({ status: "done" }, 21), 0);
-  assert.equal(draftPollIntervalMs({ status: "idle", period_status: "closed" }, 21), 2000);
+  assert.equal(draftPollIntervalMs({ status: "idle", period_status: "boarding" }, 21), 2000);
   assert.equal(draftPollIntervalMs({ status: "idle", period_status: "settled" }, 21), 0);
 });
 

@@ -307,7 +307,7 @@ export async function renderMe(view, ctx) {
     }
   }
 
-  // ---- 修改表单（仅报名开放期）----
+  // ---- 修改表单（赛季进行中可改；首轮锁定后 MMR/话事人意愿锁定）----
   if (me.can_edit) {
     const fields = buildProfileFields({
       mode: "edit",
@@ -322,11 +322,25 @@ export async function renderMe(view, ctx) {
         willing_captain: me.willing_captain,
       },
     });
+    const initialLocked = Boolean(me.season_status && me.season_status !== "signup");
+    if (initialLocked) {
+      // MMR and willing_captain lock after initial roster lock; keep values in
+      // the payload unchanged (backend accepts unchanged values).
+      for (const input of fields.node.querySelectorAll('input[name="mmr"], input[name="willing_captain"]')) {
+        input.disabled = true;
+      }
+    }
     const submitBtn = button("保存修改", { type: "submit", class: "btn-primary btn-block" });
     const form = el(
       "form",
       { class: "form", novalidate: true },
-      el("p", { class: "meta" }, `参赛昵称（${me.nickname}）不可修改；其余资料在报名截止前均可修改。`),
+      el(
+        "p",
+        { class: "meta" },
+        initialLocked
+          ? `参赛昵称（${me.nickname}）不可修改；首轮名单已锁定，天梯分与是否愿意当话事人不可自行修改（公示期分数异议请走分数异议流程），其余资料在赛季进行中仍可修改。`
+          : `参赛昵称（${me.nickname}）不可修改；赛季进行中可修改其余资料，首轮名单锁定后天梯分与是否愿意当话事人不可自行修改。`,
+      ),
       fields.node,
       msg.node,
       el("div", { class: "form-actions" }, submitBtn),
@@ -398,7 +412,7 @@ export async function renderMe(view, ctx) {
       card(
         "报名资料已锁定",
         notice(
-          "报名已截止，报名资料已锁定；公示期内仅运营可按流程更正 MMR（分数异议确认后）。",
+          "赛季已结束或尚未开放，报名资料暂不可修改。",
           "info",
         ),
       ),

@@ -74,18 +74,13 @@ export function periodHubStatuses(periodStatus, info = {}) {
       onBoard !== undefined && onBoard !== null
         ? `上车 ${onBoard}/16`
         : "已发车",
-    closed:
-      roster !== undefined && roster !== null
-        ? `名单 ${roster}/20`
-        : "已关车门",
-    drafting: "已关车门",
-    drafted: "已关车门",
+    drafting: "名单已锁定",
+    drafted: "名单已锁定",
     settled: "已结算",
   }[periodStatus] || "未开启";
   const draft = {
     idle: "未开始",
-    boarding: "未开始",
-    closed: "待开始",
+    boarding: "待开始",
     drafting:
       picks !== null && Number.isFinite(picks) ? `进行中 ${picks}/16` : "进行中",
     drafted: "已完成",

@@ -34,7 +34,7 @@ export const OPS_API = Object.freeze({
   audit: (limit = OPS_AUDIT_LIMIT) => `/api/ops/audit?limit=${encodeURIComponent(limit)}`,
   seasonInit: "/api/ops/season/init",
   leagueUrl: "/api/ops/season/league-url",
-  closeRegistration: "/api/ops/season/close-registration",
+  closeRegistration: "/api/ops/season/lock-initial-roster",
   reopenRegistration: "/api/ops/season/reopen-registration",
   lockScore: "/api/ops/season/lock-score",
   extendScoreLock: "/api/ops/season/extend-score-lock",
@@ -136,8 +136,8 @@ export const OPS_AUDIT_ACTION_LABELS = Object.freeze({
   "ops.logout_all": "全部登出",
   "season.init": "初始化赛季",
   "season.league_url": "更新联赛链接",
-  "season.close_registration": "关闭报名",
-  "season.reopen_registration": "重开报名",
+  "season.close_registration": "锁定首轮名单",
+  "season.reopen_registration": "重新锁定首轮名单（旧）",
   "season.lock_score": "锁定公示分数",
   "season.extend_score_lock": "顺延公示期",
   "season.score_correct": "更正分数",
@@ -939,7 +939,7 @@ export function seasonControlsState(state) {
     closeRegistrationHint:
       status === "signup"
         ? met
-          ? "门槛已满足，可关闭报名并进入分数公示。"
+          ? "门槛已满足，可锁定首轮名单并进入分数公示（赛季报名继续开放）。"
           : `门槛未满足：${parts.join("；")}`
         : `仅报名期可用（当前：${statusLabel}）`,
     canReopenRegistration: status === "score_public" || status === "score_locked",

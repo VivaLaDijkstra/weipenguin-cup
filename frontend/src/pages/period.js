@@ -1,5 +1,5 @@
-// 本期名单 `/period`：公开可看；话事人点「发车」入席、报名者上车/下车、
-// 在任 4 席点关车门/重新开门/清车/开始选人；每 2 秒串行轮询（后台暂停、切页清理）。
+// 本期名单 `/period`：公开可看；话事人发车入席、报名者上车/排队/下车/跳车、
+// 在任 4 席同版确认锁定名单并开始选人或清车；每 2 秒串行轮询（后台暂停、切页清理）。
 
 import { el } from "../dom.js";
 import { hubPageHeader, hubNav } from "../hub-nav.js";
@@ -21,6 +21,7 @@ import {
   actionResultMessage,
   buildActionSummaries,
   buildHonorMap,
+  buildStartDraftPanel,
   captainSourceLabel,
   clickerLabel,
   departControls,
@@ -28,6 +29,7 @@ import {
   honorMapFingerprint,
   honorNamesFor,
   isPeriodTerminal,
+  isStartDraftPanelStale,
   myRoleSummary,
   periodActionEndpoint,
   periodFingerprint,
@@ -40,12 +42,13 @@ import {
   sortOnBoard,
   sortRoster,
   sortSubstitutes,
+  startDraftPayload,
   startDraftWaitingInfo,
 } from "../period-utils.js";
 
 const POLL_MS = 2000;
 const HONORS_POLL_MS = 15000;
-const LOCKED_STATUSES = new Set(["closed", "drafting", "drafted", "settled"]);
+const LOCKED_STATUSES = new Set(["drafting", "drafted", "settled"]);
 const HONOR_NOTE_TEXT = "荣誉标识来自最近一次正式结算；结算后自动更新。";
 
 function playerName(row, fallbackId) {
@@ -58,10 +61,9 @@ function isMe(row, myId) {
   return myId !== null && row && Number(row.player_id) === myId;
 }
 
-function presenceBadge(present, role) {
-  if (present) return el("span", { class: "badge badge-mine" }, "我来");
-  const label = role === "substitute" ? "这期不顶班" : "这期不来";
-  return el("span", { class: "badge badge-muted" }, label);
+function presenceBadge(present, _role) {
+  if (present) return el("span", { class: "badge badge-mine" }, "已发车");
+  return el("span", { class: "badge badge-muted" }, "未发车");
 }
 
 function seatedBadge(seated, source) {
@@ -88,6 +90,8 @@ export async function renderPeriod(view, ctx) {
   let lastKey = "";
   let pollError = "";
   let pendingConfirm = null;
+  let startPanel = null;
+  let startDraftBusy = false;
   let honorMap = new Map();
   let honorStatus = "";
   let honorKey = "";
@@ -100,12 +104,13 @@ export async function renderPeriod(view, ctx) {
   const hub = hubNav("period", "period");
   const heading = hubPageHeader({
     title: "本期名单",
-    rule: "每期：4 位话事人点「发车」，4/4 即发车。发车后宝可梦上车，前 16 位在车上，满员后排队。在任 4 席 4/4「关车门」锁定 20 人名单，再 4/4「开始选人」；换人需先 3/4「重新开门」。",
+    rule: "每期：4 位话事人点「发车」，4/4 即发车。发车后宝可梦上车，前 16 位在车上，满员可继续排队。排队退出叫「下车」；已占席的宝可梦或在任话事人离开点「跳车」，空位自动补齐、席位自动重算。在任 4 席需对同一版名单 4/4 确认「锁定名单并开始选人」（开始计时后不能再改），2/4 可清车。",
     nav: hub,
   });
   const msg = messageArea();
   const statusHost = el("div");
   const focusHost = el("div");
+  const startPanelHost = el("div");
   const quickHost = el("div");
   const boardingHost = el("div");
   const actionProgressHost = el("div");
@@ -117,6 +122,7 @@ export async function renderPeriod(view, ctx) {
     msg.node,
     statusHost,
     focusHost,
+    startPanelHost,
     quickHost,
     boardingHost,
     actionProgressHost,
@@ -349,8 +355,6 @@ export async function renderPeriod(view, ctx) {
         link("/bracket", "看对阵", { class: "btn btn-ghost btn-small" }),
         link("/standings", "看排行榜", { class: "btn btn-primary" }),
       );
-    } else if (period.status === "closed" && period.my && !data.my) {
-      wrap.append(notice("已关车门，名单已锁定。", "info"));
     }
     if (actions.childNodes.length) wrap.append(actions);
     statusHost.append(wrap);
@@ -480,12 +484,24 @@ export async function renderPeriod(view, ctx) {
 
   // ---------- 当前操作（首屏唯一主行动） ----------
   const CONFIRM_WARNINGS = {
-    undepart: "确认后按规则重算在任 4 席，可能改变车上/排队顺序。",
-    close: "确认关车门？名单将锁定为 20 人；如需修改，需重新开门。",
-    reopen: "确认重新开门？回到上车阶段，需重新关车门。",
     clear: "确认清车？会清空上车名单并回到未发车状态，确认后不能改。",
-    start_draft: "确认开始选人？进入选人后名单锁定，确认后不能改。",
   };
+
+  function openStartDraftPanel() {
+    const period = data && data.period;
+    if (!period || period.status !== "boarding") return;
+    startPanel = {
+      periodId: period.id,
+      draftEpoch: period.draft_epoch,
+    };
+    pendingConfirm = null;
+    paint();
+  }
+
+  function closeStartDraftPanel() {
+    startPanel = null;
+    paint();
+  }
 
   function renderMyActions() {
     focusHost.replaceChildren();
@@ -496,7 +512,7 @@ export async function renderPeriod(view, ctx) {
       season && ["finished", "ended_early"].includes(season.status),
     );
     if (period.status === "settled" || seasonEnded) return;
-    if (!["idle", "boarding", "closed"].includes(period.status)) return;
+    if (!["idle", "boarding"].includes(period.status)) return;
     if (!data.my) return;
     const my = data.my;
     const info = periodMyActionInfo(data);
@@ -516,7 +532,7 @@ export async function renderPeriod(view, ctx) {
     const hints = [];
     wrap.append(headline, detail, controls, hintHost);
 
-    const busy = Boolean(busyAction);
+    const busy = Boolean(busyAction) || startDraftBusy;
     const cancelConfirmBtn = () =>
       button("取消", {
         class: "btn-ghost",
@@ -527,29 +543,6 @@ export async function renderPeriod(view, ctx) {
           paint();
         },
       });
-    const pushConfirmable = (action, label, cls, { disabled = false, warning = "" } = {}) => {
-      if (pendingConfirm === action) {
-        controls.append(
-          button(`确认${label}？`, {
-            class: cls,
-            "data-action-btn": `confirm-${action}`,
-            disabled: busy,
-            onclick: () => requestAction(action),
-          }),
-          cancelConfirmBtn(),
-        );
-        if (warning) hints.push(warning);
-        return;
-      }
-      controls.append(
-        button(busyAction === action ? "提交中…" : label, {
-          class: cls,
-          "data-action-btn": action,
-          disabled: busy || disabled,
-          onclick: () => requestAction(action),
-        }),
-      );
-    };
     const pushWrite = (action, label, cls, { disabled = false, hint = "" } = {}) => {
       controls.append(
         button(busyAction === action ? "提交中…" : label, {
@@ -601,10 +594,10 @@ export async function renderPeriod(view, ctx) {
 
     if (my.frozen) {
       headlineText = "顶班中 · 原车位保留";
-      if (!info.board) detailParts.push("原车位保留，暂不占 16 个名额。");
+      detailParts.push("原车位保留，暂不占 16 个名额；被正式话事人挤出后按原序恢复。");
     }
 
-    // 1) 报名者/未在任候补：上车 / 下车 / 排队
+    // 1) 报名者/未在任候补：上车 / 排队 / 下车 / 跳车
     if (info.board) {
       if (!headlineText) headlineText = info.board.headline;
       if (info.board.detail) detailParts.push(info.board.detail);
@@ -612,20 +605,28 @@ export async function renderPeriod(view, ctx) {
         const label = info.board.primaryLabel || "上车";
         pushWrite("board", label, "btn-primary", {
           disabled: !my.can_board,
-          hint: info.board.state === "can_queue" ? "满员时加入排队，有人下车后按顺序前移。" : "",
+          hint: info.board.state === "can_queue" ? "满员时加入排队，有人下车/跳车后按顺序前移。" : "",
+        });
+      }
+      if (info.board.state === "on_board" && my.can_jump) {
+        pushWrite("jump", "跳车", "btn-danger", {
+          disabled: !my.can_jump,
+          hint: "跳车会记录主动放鸽子，空位按排队顺序自动补齐。",
         });
       }
       if (info.board.canLeave) {
-        pushWrite("leave", "下车", "btn-ghost", { disabled: !my.can_leave });
+        pushWrite("leave", "下车", "btn-ghost", {
+          disabled: !my.can_leave,
+          hint: "退出排队不违约。",
+        });
       }
     }
 
-    // 2) 个人发车 / 撤回（正式：这期不来；候补：这期不顶班）
+    // 2) 话事人/候补：发车 / 撤回发车 / 撤回顶班意愿 / 跳车
     if (isCaptainSide) {
       const present = Boolean(my.present);
       const dc = departControls(data);
-      const withdrawLabel = my.role === "substitute" ? "这期不顶班" : "这期不来";
-      if (seated && my.frozen && !detailParts.includes("原车位保留，暂不占 16 个名额。")) {
+      if (seated && my.frozen && !detailParts.some((d) => d.includes("原车位保留"))) {
         detailParts.push("原车位保留，暂不占 16 个名额。");
       }
       if (!headlineText) {
@@ -637,99 +638,73 @@ export async function renderPeriod(view, ctx) {
           detailParts.push(`还差 ${Math.max(0, required - count)} 位`);
         } else if (status === "boarding") {
           headlineText = "已发车";
-        } else if (status === "closed") {
-          headlineText = "已关车门 · 名单已锁定";
         }
       }
-      if (pendingConfirm === "undepart") {
-        controls.append(
-          button(`确认${withdrawLabel}？`, {
-            class: "btn-ghost",
-            "data-action-btn": "confirm-undepart",
-            disabled: busy,
-            onclick: () => requestAction("undepart"),
-          }),
-          cancelConfirmBtn(),
-        );
-        hints.push(`确认后按规则重算在任 4 席。`);
-      } else if (present) {
-        if (dc && dc.canUndepart) {
+      if (dc) {
+        if (dc.action === "jump") {
           controls.append(
-            button(busyAction === "undepart" ? "提交中…" : withdrawLabel, {
-              class: "btn-ghost",
-              "data-action-btn": "undepart",
-              disabled: busy || !dc.canUndepart,
-              onclick: () => requestAction("undepart"),
+            button(busyAction === "jump" ? "提交中…" : "跳车", {
+              class: "btn-danger",
+              "data-action-btn": "jump",
+              disabled: busy || !dc.enabled,
+              onclick: () => performWrite("jump"),
             }),
           );
-        }
-        if (status === "closed") detailParts.push("换人需重新开门。");
-        else if (dc && dc.hint) detailParts.push(dc.hint);
-      } else if (dc) {
-        const cls = info.board ? "btn-ghost" : "btn-primary";
-        controls.append(
-          button(busyAction === "depart" ? "提交中…" : "发车", {
-            class: cls,
-            "data-action-btn": "depart",
-            disabled: busy || !dc.canDepart,
-            onclick: () => requestAction("depart"),
-          }),
-        );
-        if (status === "closed") detailParts.push("换人需重新开门。");
-        else if (my.role === "substitute" && !seated && info.board) {
-          detailParts.push("候补点「发车」：正式话事人不足 4 位时按顺位顶班。");
-        } else if (dc.hint) detailParts.push(dc.hint);
-      }
-    }
-
-    // 3) 在任 4 席：关车门 / 开始选人（主）+ 重新开门 / 清车（次）
-    if (my.can_click_actions) {
-      if (status === "closed" && waitInfo) {
-        headlineText = waitInfo.headline;
-        if (waitInfo.myClicked) {
-          // 已选：headline 已写明等谁；不显示按钮
-        } else if (waitInfo.canClick) {
-          pushConfirmable("start_draft", "开始选人", "btn-primary", {
-            warning: CONFIRM_WARNINGS.start_draft,
-          });
-          if (waitInfo.hint && !pendingConfirm) detailParts.push(waitInfo.hint);
-        } else if (waitInfo.hint) {
-          detailParts.push(waitInfo.hint);
-        }
-      } else if (status === "boarding") {
-        const cs = byKey.close;
-        if (!headlineText) headlineText = "已发车";
-        const limit = Number(period.boarding && period.boarding.limit) || 16;
-        const onBoardCount = Number(period.boarding && period.boarding.on_board_count) || 0;
-        if (cs) {
-          const clickers = cs.clickers || [];
-          const missing = clickers.filter((c) => !c.clicked).map((c) => c.nickname);
-          if (cs.myClicked) {
-            headlineText = `已选关车门 · ${cs.count}/${cs.required}`;
-            if (missing.length) detailParts.push(`等${missing.join("、")}`);
-          } else if (onBoardCount < limit) {
-            detailParts.push(`车上 ${onBoardCount}/${limit}，满 ${limit} 人后可关车门。`);
-          } else if (!cs.disabled) {
-            const remaining = Math.max(0, cs.required - cs.count);
-            headlineText =
-              cs.count === cs.required - 1
-                ? `还差你 · 关车门 ${cs.count}/${cs.required}`
-                : `关车门 ${cs.count}/${cs.required} · 还差 ${remaining} 位`;
-            pushConfirmable("close", "关车门", "btn-primary", {
-              warning: CONFIRM_WARNINGS.close,
-            });
-            if (missing.length) detailParts.push(`等${missing.join("、")}`);
-          } else if (cs.hint) {
-            detailParts.push(cs.hint);
+          if (dc.hint) detailParts.push(dc.hint);
+        } else if (present) {
+          if (dc.canUndepart) {
+            controls.append(
+              button(busyAction === "undepart" ? "提交中…" : dc.label, {
+                class: "btn-ghost",
+                "data-action-btn": "undepart",
+                disabled: busy || !dc.canUndepart,
+                onclick: () => performWrite("undepart"),
+              }),
+            );
+            if (status === "boarding") {
+              detailParts.push("撤回顶班意愿，保留原宝可梦车位与顺序。");
+            }
+          } else if (dc.hint) {
+            detailParts.push(dc.hint);
+          }
+        } else {
+          controls.append(
+            button(busyAction === "depart" ? "提交中…" : "发车", {
+              class: info.board ? "btn-ghost" : "btn-primary",
+              "data-action-btn": "depart",
+              disabled: busy || !dc.canDepart,
+              onclick: () => performWrite("depart"),
+            }),
+          );
+          if (my.role === "substitute" && !seated && info.board) {
+            detailParts.push("候补点「发车」：正式话事人不足 4 位时按顺位顶班。");
+          } else if (dc.hint) {
+            detailParts.push(dc.hint);
           }
         }
       }
-      // 次级入口：重新开门 / 清车
-      const canReopen = status === "closed" && byKey.reopen && !byKey.reopen.completed;
-      const canClear =
-        (status === "boarding" || status === "closed") && byKey.clear && !byKey.clear.completed;
-      if (canReopen) pushSecondary("reopen", "重新开门", "btn-ghost btn-small");
-      if (canClear) pushSecondary("clear", "清车", "btn-danger btn-small");
+    }
+
+    // 3) 在任 4 席：同版确认锁定名单并开始选人（主）+ 清车（次）
+    if (my.can_click_actions && status === "boarding" && waitInfo) {
+      if (waitInfo.myClicked) {
+        headlineText = waitInfo.headline;
+      } else {
+        headlineText = waitInfo.headline;
+        controls.append(
+          button(busy ? "提交中…" : "锁定名单并开始选人", {
+            class: "btn-primary",
+            "data-action-btn": "start-draft",
+            disabled: busy,
+            onclick: () => openStartDraftPanel(),
+          }),
+        );
+        if (waitInfo.hint) detailParts.push(waitInfo.hint);
+      }
+      const clearSummary = byKey.clear;
+      if (clearSummary && !clearSummary.completed) {
+        pushSecondary("clear", "清车", "btn-danger btn-small");
+      }
     }
 
     headline.textContent = headlineText || "等待其他话事人";
@@ -745,6 +720,203 @@ export async function renderPeriod(view, ctx) {
       hintHost.hidden = true;
     }
     focusHost.append(wrap);
+  }
+
+  // ---------- 同版名单确认面板（P9.1） ----------
+  function renderStartDraftPanel() {
+    startPanelHost.replaceChildren();
+    if (!startPanel) return;
+    const period = data && data.period;
+    if (!period || period.status !== "boarding") return;
+    if (
+      Number(period.id) !== Number(startPanel.periodId) ||
+      Number(period.draft_epoch) !== Number(startPanel.draftEpoch)
+    ) {
+      return;
+    }
+    const panel = buildStartDraftPanel(data);
+    if (!panel) return;
+    const my = data && data.my;
+    const capClick = new Map(
+      ((period.actions && period.actions.start_draft && period.actions.start_draft.captains) || []).map(
+        (c) => [Number(c.player_id), Boolean(c.clicked)],
+      ),
+    );
+    const wrap = card(`核对名单 · 锁定名单并开始选人（${panel.count}/${panel.required}）`);
+    wrap.classList.add("period-start-panel");
+    wrap.setAttribute("data-start-draft-panel", "1");
+    wrap.setAttribute("data-period-id", String(panel.periodId));
+    wrap.setAttribute("data-draft-epoch", String(panel.draftEpoch));
+    wrap.append(
+      el(
+        "p",
+        { class: "meta" },
+        `第 ${period.period_no} 期 · 名单版本 ${panel.draftEpoch} · 仅可确认打开面板时的这一版名单`,
+      ),
+      notice(
+        "4 人确认后立即开始计时，不能再跳车或自动补位。请核对 4 位话事人、16 位宝可梦与单列排队者；取消不计票。",
+        "warning",
+      ),
+    );
+    if (!panel.complete) {
+      wrap.append(
+        notice(
+          `名单尚不完整：在任话事人 ${panel.captains.length}/4、车上宝可梦 ${panel.pokemon.length}/16。补齐后再确认。`,
+          "warning",
+        ),
+      );
+    }
+
+    const captainsList = el("div", { class: "roster-block", "data-panel-list": "captains" });
+    for (const seat of panel.captains) {
+      const clicked = Boolean(capClick.get(Number(seat.player_id)));
+      const head = el(
+        "div",
+        { class: "player-head" },
+        el("span", { class: "rank-badge" }, `#${seat.seed_no}`),
+        el("span", { class: "player-name" }, playerName(seat)),
+        el("span", { class: "badge" }, captainSourceLabel(seat.source)),
+        el("span", { class: "badge badge-strong" }, `话事人 ${seat.seed_no} 号`),
+        clicked
+          ? el("span", { class: "badge badge-mine" }, "✓ 已确认本版")
+          : el("span", { class: "badge badge-muted" }, "待确认"),
+        isMe(seat, myId()) ? el("span", { class: "badge badge-mine" }, "我") : null,
+      );
+      captainsList.append(el("div", { class: "list-item" }, head));
+    }
+    if (!panel.captains.length) {
+      captainsList.append(el("p", { class: "muted" }, "暂无在任话事人。"));
+    }
+    wrap.append(el("h4", { class: "subhead" }, `4 位在任话事人（${panel.captains.length}/4）`), captainsList);
+
+    const pokemonList = el("div", { class: "roster-block", "data-panel-list": "pokemon" });
+    for (const [idx, row] of panel.pokemon.entries()) {
+      const head = el(
+        "div",
+        { class: "player-head" },
+        el("span", { class: "rank-badge" }, `第 ${row.slot_no ?? idx + 1} 位`),
+        el("span", { class: "player-name" }, playerName(row)),
+        row.mmr !== null && row.mmr !== undefined
+          ? el("span", { class: "badge" }, `MMR ${row.mmr}`)
+          : null,
+        isMe(row, myId()) || row.is_me ? el("span", { class: "badge badge-mine" }, "我") : null,
+      );
+      pokemonList.append(el("div", { class: "list-item" }, head));
+    }
+    if (!panel.pokemon.length) {
+      pokemonList.append(el("p", { class: "muted" }, "暂无在车上的宝可梦。"));
+    }
+    wrap.append(
+      el("h4", { class: "subhead" }, `16 位宝可梦（${panel.pokemon.length}/16）`),
+      pokemonList,
+    );
+
+    const queueList = el("div", { class: "roster-block", "data-panel-list": "queue" });
+    for (const [idx, row] of panel.queue.entries()) {
+      queueList.append(
+        el(
+          "div",
+          { class: "list-item" },
+          el(
+            "div",
+            { class: "player-head" },
+            el("span", { class: "rank-badge" }, `排队第 ${idx + 1} 位`),
+            el("span", { class: "player-name" }, playerName(row)),
+            isMe(row, myId()) || row.is_me ? el("span", { class: "badge badge-mine" }, "我") : null,
+          ),
+        ),
+      );
+    }
+    if (!panel.queue.length) {
+      queueList.append(el("p", { class: "muted" }, "暂无排队者。"));
+    }
+    wrap.append(el("h4", { class: "subhead" }, `排队者（单列，不计入锁定名单）`), queueList);
+    if (panel.frozen.length) {
+      wrap.append(
+        el(
+          "p",
+          { class: "meta" },
+          `原车位保留（顶班候补）：${panel.frozen.map((row) => playerName(row)).join("、")}`,
+        ),
+      );
+    }
+
+    const actions = el("div", { class: "status-line period-focus-actions" });
+    if (my && my.can_click_actions && !panel.myClicked) {
+      actions.append(
+        button(startDraftBusy ? "提交中…" : "确认锁定名单并开始选人", {
+          class: "btn-primary",
+          "data-action-btn": "confirm-start-draft",
+          disabled: startDraftBusy || Boolean(busyAction) || !panel.complete,
+          onclick: () => submitStartDraft(),
+        }),
+      );
+    } else if (panel.myClicked) {
+      actions.append(el("span", { class: "badge badge-mine" }, "✓ 你已确认本版名单，等待其他话事人"));
+    } else if (!my) {
+      actions.append(el("span", { class: "meta" }, "仅当期在任话事人可确认"));
+    }
+    actions.append(
+      button("取消", {
+        class: "btn-ghost",
+        "data-action-btn": "cancel-start-draft",
+        disabled: startDraftBusy,
+        onclick: () => closeStartDraftPanel(),
+      }),
+    );
+    wrap.append(actions);
+    startPanelHost.append(wrap);
+  }
+
+  async function submitStartDraft() {
+    if (stopped || startDraftBusy) return;
+    const payload = startDraftPayload(startPanel);
+    if (!payload) {
+      startPanel = null;
+      paint();
+      return;
+    }
+    startDraftBusy = true;
+    msg.clear();
+    pollSeq += 1;
+    inFlight = false;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    paint();
+    try {
+      const res = await api.post(periodActionEndpoint("start_draft"), payload);
+      if (stopped) return;
+      startDraftBusy = false;
+      startPanel = null;
+      pollError = "";
+      const changedFlag = !(res && res.changed === false);
+      const text = actionResultMessage(
+        res && res.action ? res.action : "start_draft",
+        changedFlag,
+        res,
+      );
+      applyData(res, { force: true, allowNav: false });
+      msg.show(text, "ok");
+      showToast(text, "ok");
+      if (res && res.status === "drafting") {
+        await ctx.navigate("/draft");
+        return;
+      }
+      schedule();
+    } catch (err) {
+      if (stopped) return;
+      startDraftBusy = false;
+      startPanel = null;
+      const stale =
+        err && (err.code === "stale_version" || err.code === "state_conflict" || err.status === 409);
+      const text = stale ? "名单已变，请重新确认" : errorMessage(err);
+      msg.show(text, "error");
+      showToast(text, "error");
+      paint();
+      await fetchState(true);
+    }
   }
 
   // ---------- 紧凑实时名单（第二层） ----------
@@ -788,79 +960,29 @@ export async function renderPeriod(view, ctx) {
     };
 
     if (LOCKED_STATUSES.has(status) && roster.length) {
-      const counts =
-        status === "closed" && period.actions && period.actions.start_draft
-          ? (() => {
-              const sd = period.actions.start_draft;
-              return ` · 开始选人 ${sd.count ?? 0}/${sd.required ?? 4}`;
-            })()
-          : "";
       wrap.append(
         el(
           "p",
           { class: "meta period-quick-counts" },
-          `名单已锁定 · ${roster.length} 人${counts}`,
+          `名单已锁定 · ${roster.length} 人`,
         ),
       );
-      if (status === "closed") {
-        const sd = period.actions && period.actions.start_draft;
-        const clickers =
-          sd && Array.isArray(sd.captains) && sd.captains.length
-            ? sd.captains
-            : seats.map((s) => ({
-                player_id: s.player_id,
-                nickname: s.nickname,
-                clicked: true,
-              }));
-        const seatChips = clickers.slice(0, 4).map((c) => {
-          const mine = Number(c.player_id) === me;
-          const clicked = Boolean(c.clicked);
-          const cls = `period-chip is-seat${mine ? " is-mine" : ""}${!clicked ? " is-pending" : ""}`;
-          return el(
-            "span",
-            {
-              class: cls,
-              "aria-label": `${playerName(c)} ${clicked ? "已选开始选人" : "尚未选开始选人"}`,
-            },
-            el(
-              "span",
-              { class: `period-check${clicked ? "" : " is-unchecked"}`, "aria-hidden": "true" },
-              clicked ? "✓" : "○",
-            ),
-            el("span", null, `${playerName(c)}${mine ? "（我）" : ""}`),
-          );
-        });
-        while (seatChips.length < 4) {
-          seatChips.push(el("span", { class: "period-chip is-seat is-empty" }, "空位"));
-        }
-        addGroup("话事人", seatChips);
-        const pokemon = roster.filter((row) => row.role !== "captain");
-        addGroup(
-          "车上",
-          pokemon.map((row, idx) => {
-            const slot = row.slot_no ?? idx + 1;
-            return chip(`第 ${slot} 位 ${playerName(row)}`, isMe(row, me));
-          }),
-          "暂无名单",
-        );
-      } else {
-        addGroup(
-          "锁定名单",
-          roster.map((row) =>
-            chip(
-              `${row.role === "captain" ? "话事人" : "宝可梦"} · ${playerName(row)}`,
-              isMe(row, me),
-            ),
+      addGroup(
+        "锁定名单",
+        roster.map((row) =>
+          chip(
+            `${row.role === "captain" ? "话事人" : "宝可梦"} · ${playerName(row)}`,
+            isMe(row, me),
           ),
-          "暂无名单",
-        );
-      }
+        ),
+        "暂无名单",
+      );
     } else {
       wrap.append(
         el(
           "p",
           { class: "meta period-quick-counts" },
-          `在任 ${seats.length}/4 · 车上 ${onBoardCount}/${limit} · 排队 ${queue.length}${frozen.length ? ` · 原车位保留 ${frozen.length}` : ""}`,
+          `在任 ${seats.length}/4 · 车上 ${onBoardCount}/${limit} · 排队 ${queue.length}${frozen.length ? ` · 原车位保留 ${frozen.length}` : ""}${status === "boarding" && period.actions && period.actions.start_draft ? ` · 锁定名单 ${period.actions.start_draft.count ?? 0}/${period.actions.start_draft.required ?? 4}` : ""}`,
         ),
       );
 
@@ -886,9 +1008,15 @@ export async function renderPeriod(view, ctx) {
           );
         }
       } else {
+        const startClickers = new Map(
+          (((period.actions && period.actions.start_draft && period.actions.start_draft.captains) || []).map(
+            (c) => [Number(c.player_id), Boolean(c.clicked)],
+          )),
+        );
         for (const seat of seats.slice(0, 4)) {
           const mine = isMe(seat, me);
           const retain = mine && my && my.frozen ? " · 原车位保留" : "";
+          const confirmed = status === "boarding" && startClickers.get(Number(seat.player_id));
           seatChips.push(
             el(
               "span",
@@ -897,7 +1025,7 @@ export async function renderPeriod(view, ctx) {
               el(
                 "span",
                 null,
-                `${playerName(seat)}${seat.source === "acting" ? "（顶班）" : ""}${mine ? "（我）" : ""}${retain}`,
+                `${playerName(seat)}${seat.source === "acting" ? "（顶班）" : ""}${mine ? "（我）" : ""}${retain}${confirmed ? " · 已确认本版" : ""}`,
               ),
             ),
           );
@@ -1164,7 +1292,6 @@ export async function renderPeriod(view, ctx) {
     }
     const times = [];
     if (period.departed_at) times.push(`发车：${formatDateTimeOr(period.departed_at)}`);
-    if (period.closed_at) times.push(`关车门：${formatDateTimeOr(period.closed_at)}`);
     if (period.draft_started_at) times.push(`开始选人：${formatDateTimeOr(period.draft_started_at)}`);
     if (period.drafted_at) times.push(`选人完成：${formatDateTimeOr(period.drafted_at)}`);
     if (period.settled_at) times.push(`结算：${formatDateTimeOr(period.settled_at)}`);
@@ -1173,7 +1300,7 @@ export async function renderPeriod(view, ctx) {
       el(
         "p",
         { class: "meta" },
-        "条件：关车门需已发车且车上满 16 人；重新开门需已关车门；清车需已发车或已关车门；开始选人需已关车门。",
+        "条件：清车需在「已发车」阶段 2/4 在任话事人同意；锁定名单并开始选人需在任 4 席对同一版名单 4/4 确认（且 4 位话事人 + 16 位宝可梦齐全）。",
       ),
     );
     details.append(wrap);
@@ -1184,6 +1311,7 @@ export async function renderPeriod(view, ctx) {
   function paint() {
     renderStatus();
     renderMyActions();
+    renderStartDraftPanel();
     renderQuickRoster();
     renderBoarding();
     renderActionProgress();
@@ -1198,14 +1326,26 @@ export async function renderPeriod(view, ctx) {
       const keyNow = periodFingerprint(fresh);
       if (keyNow !== lastKey) pendingConfirm = null;
     }
+    let panelStale = false;
+    if (startPanel && fresh && isStartDraftPanelStale(startPanel, fresh)) {
+      startPanel = null;
+      panelStale = true;
+    }
+    if (startPanel && fresh && fresh.my_actions && fresh.my_actions.start_draft) {
+      // Another tab/request confirmed this version: close the confirm panel.
+      startPanel = null;
+    }
     data = fresh;
+    if (panelStale && !stopped) {
+      msg.show("名单已变，请重新确认", "info");
+    }
     const key = periodFingerprint(fresh);
     const changed = key !== lastKey;
     lastKey = key;
     if (
       allowNav &&
       changed &&
-      previousStatus === "closed" &&
+      previousStatus === "boarding" &&
       fresh &&
       fresh.period &&
       fresh.period.status === "drafting" &&
@@ -1227,12 +1367,7 @@ export async function renderPeriod(view, ctx) {
 
   // ---------- 写操作 ----------
   function requestAction(action) {
-    if (
-      action === "clear" ||
-      action === "reopen" ||
-      action === "start_draft" ||
-      action === "undepart"
-    ) {
+    if (action === "clear") {
       if (pendingConfirm !== action) {
         pendingConfirm = action;
         paint();
@@ -1269,7 +1404,7 @@ export async function renderPeriod(view, ctx) {
       const text = actionResultMessage(messageAction, changedFlag, res);
       msg.show(text, "ok");
       showToast(text, "ok");
-      if (action === "start_draft" && res && res.status === "drafting") {
+      if (res && res.status === "drafting" && res.my && res.my.seated) {
         await ctx.navigate("/draft");
         return;
       }

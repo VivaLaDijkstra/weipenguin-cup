@@ -19,7 +19,11 @@ import { formatSignedDelta } from "../standings-utils.js";
 import { stageNextStep } from "../next-step.js";
 import {
   actionResultMessage,
+  buildStartDraftPanel,
+  isStartDraftPanelStale,
+  periodFingerprint,
   periodStatusLabel,
+  startDraftPayload,
   startDraftWaitingInfo,
 } from "../period-utils.js";
 import {
@@ -88,7 +92,7 @@ export async function renderDraft(view, ctx) {
   }
 
   let initialPeriod = null;
-  if (initial && initial.status === "idle" && initial.period_status === "closed") {
+  if (initial && initial.status === "idle" && initial.period_status === "boarding") {
     try {
       initialPeriod = await api.get("/api/period");
     } catch (_err) {
@@ -118,10 +122,12 @@ export async function renderDraft(view, ctx) {
   let honorTimer = null;
   let honorSignature = "";
   let periodState = initialPeriod;
-  let periodKey = initialPeriod ? JSON.stringify(initialPeriod) : "";
+  let periodKey = initialPeriod ? periodFingerprint(initialPeriod) : "";
   let periodSeq = 0;
   let periodBusy = false;
-  let pendingStartDraft = false;
+  let startPanelOpen = false;
+  let startPanelToken = null;
+  let startPanelNotice = "";
   let startDraftBusy = false;
   let poolSort = { key: "slot", dir: "asc" };
   let previewLockedId = null;
@@ -483,13 +489,29 @@ export async function renderDraft(view, ctx) {
   }
 
   // ---------- 状态卡 ----------
+  function openStartPanel() {
+    const period = periodState && periodState.period ? periodState.period : null;
+    if (!period || period.status !== "boarding") return;
+    startPanelToken = { periodId: period.id, draftEpoch: period.draft_epoch };
+    startPanelOpen = true;
+    startPanelNotice = "";
+    renderStatus();
+  }
+
+  function closeStartPanel(noticeText = "") {
+    startPanelOpen = false;
+    startPanelToken = null;
+    startPanelNotice = noticeText;
+    renderStatus();
+  }
+
   function renderStartDraftIdle(wrap) {
     const info = startDraftWaitingInfo(periodState);
     const period = periodState && periodState.period ? periodState.period : null;
     const start = period && period.actions ? period.actions.start_draft : null;
     if (!period || !start) {
       wrap.append(
-        el("p", { class: "meta" }, "本期已关车门，等待在任 4 位话事人点「开始选人」。"),
+        el("p", { class: "meta" }, "本期尚未发车，等待在任 4 位话事人核对名单并开始选人。"),
         el(
           "p",
           { class: "actions-row" },
@@ -498,6 +520,9 @@ export async function renderDraft(view, ctx) {
       );
       return;
     }
+    const pMy = periodState.my || null;
+    const myCanConfirm = Boolean(pMy && pMy.can_click_actions);
+    const panelData = buildStartDraftPanel(periodState);
     const rawCaptains = Array.isArray(start.captains) ? start.captains : [];
     const seatRow = el("div", { class: "draft-start-seats", role: "list", "aria-label": "话事人确认情况" });
     for (const cap of rawCaptains) {
@@ -528,55 +553,25 @@ export async function renderDraft(view, ctx) {
               "span",
               { class: "badge badge-mine" },
               info.missingNames.length
-                ? `已确认 · 等${info.missingNames.join("、")}`
-                : "已确认 · 等待进入选人",
+                ? `本版已确认 · 等${info.missingNames.join("、")}`
+                : "本版已确认 · 等待进入选人",
             ),
           ),
         );
-      } else if (info.canClick) {
-        if (pendingStartDraft) {
-          wrap.append(
-            el(
-              "div",
-              { class: "status-line draft-start-confirm" },
-              button("确认开始选人？", {
-                class: "btn btn-primary",
-                type: "button",
-                "data-action-btn": "confirm-start-draft",
-                disabled: startDraftBusy,
-                onclick: () => submitStartDraft(),
-              }),
-              button("取消", {
-                class: "btn btn-ghost",
-                type: "button",
-                "data-action-btn": "cancel-confirm",
-                disabled: startDraftBusy,
-                onclick: () => {
-                  pendingStartDraft = false;
-                  renderStatus();
-                },
-              }),
-            ),
-            el("p", { class: "meta" }, "确认后不能改：进入选人后 20 人名单锁定。"),
-          );
-        } else {
-          wrap.append(
-            el(
-              "div",
-              { class: "status-line" },
-              button("开始选人", {
-                class: "btn btn-primary",
-                type: "button",
-                "data-action-btn": "start-draft",
-                disabled: startDraftBusy,
-                onclick: () => {
-                  pendingStartDraft = true;
-                  renderStatus();
-                },
-              }),
-            ),
-          );
-        }
+      } else if (myCanConfirm) {
+        wrap.append(
+          el(
+            "div",
+            { class: "status-line" },
+            button("锁定名单并开始选人", {
+              class: "btn btn-primary",
+              type: "button",
+              "data-action-btn": "start-draft",
+              disabled: startDraftBusy,
+              onclick: () => openStartPanel(),
+            }),
+          ),
+        );
       } else {
         wrap.append(
           el(
@@ -585,6 +580,139 @@ export async function renderDraft(view, ctx) {
             link("/period", "看本期名单", { class: "btn btn-ghost" }),
           ),
         );
+      }
+    }
+    if (startPanelNotice) {
+      wrap.append(notice(startPanelNotice, startPanelNotice.includes("变") ? "warning" : "info"));
+    }
+    if (startPanelOpen && startPanelToken && panelData) {
+      const stale =
+        Number(panelData.periodId) !== Number(startPanelToken.periodId) ||
+        Number(panelData.draftEpoch) !== Number(startPanelToken.draftEpoch) ||
+        panelData.status !== "boarding";
+      if (stale) {
+        startPanelOpen = false;
+        startPanelToken = null;
+        startPanelNotice = "名单已变，请重新确认";
+        wrap.append(notice(startPanelNotice, "warning"));
+        msg.show(startPanelNotice, "info");
+      } else {
+        const panelWrap = card(`核对名单 · ${panelData.label}（${panelData.count}/${panelData.required}）`);
+        panelWrap.classList.add("period-start-panel");
+        panelWrap.setAttribute("data-start-draft-panel", "1");
+        panelWrap.setAttribute("data-period-id", String(panelData.periodId));
+        panelWrap.setAttribute("data-draft-epoch", String(panelData.draftEpoch));
+        panelWrap.append(
+          el(
+            "p",
+            { class: "meta" },
+            `第 ${period.period_no} 期 · 名单版本 ${panelData.draftEpoch} · 仅确认打开面板时的这一版名单`,
+          ),
+          notice(
+            "4 人确认后立即开始计时，不能再跳车或自动补位。请核对 4 位话事人、16 位宝可梦与单列排队者；取消不计票。",
+            "warning",
+          ),
+        );
+        if (!panelData.complete) {
+          panelWrap.append(
+            notice(
+              `名单尚不完整：在任话事人 ${panelData.captains.length}/4、车上宝可梦 ${panelData.pokemon.length}/16。补齐后再确认。`,
+              "warning",
+            ),
+          );
+        }
+        const capClick = new Map(
+          ((start.captains) || []).map((c) => [Number(c.player_id), Boolean(c.clicked)]),
+        );
+        const capList = el("div", { class: "roster-block", "data-panel-list": "captains" });
+        for (const seat of panelData.captains) {
+          const clicked = Boolean(capClick.get(Number(seat.player_id)));
+          capList.append(
+            el(
+              "div",
+              { class: "list-item" },
+              el(
+                "div",
+                { class: "player-head" },
+                el("span", { class: "rank-badge" }, `#${seat.seed_no}`),
+                el("span", { class: "player-name" }, `${seat.nickname || `玩家 #${seat.player_id}`}${seat.source === "acting" ? "（顶班）" : ""}`),
+                clicked
+                  ? el("span", { class: "badge badge-mine" }, "✓ 已确认本版")
+                  : el("span", { class: "badge badge-muted" }, "待确认"),
+              ),
+            ),
+          );
+        }
+        if (!panelData.captains.length) capList.append(el("p", { class: "muted" }, "暂无在任话事人。"));
+        panelWrap.append(el("h4", { class: "subhead" }, `4 位在任话事人（${panelData.captains.length}/4）`), capList);
+
+        const pokeList = el("div", { class: "roster-block", "data-panel-list": "pokemon" });
+        for (const [idx, row] of panelData.pokemon.entries()) {
+          pokeList.append(
+            el(
+              "div",
+              { class: "list-item" },
+              el(
+                "div",
+                { class: "player-head" },
+                el("span", { class: "rank-badge" }, `第 ${row.slot_no ?? idx + 1} 位`),
+                el("span", { class: "player-name" }, row.nickname || `玩家 #${row.player_id}`),
+                row.mmr !== null && row.mmr !== undefined ? el("span", { class: "badge" }, `MMR ${row.mmr}`) : null,
+              ),
+            ),
+          );
+        }
+        if (!panelData.pokemon.length) pokeList.append(el("p", { class: "muted" }, "暂无在车上的宝可梦。"));
+        panelWrap.append(el("h4", { class: "subhead" }, `16 位宝可梦（${panelData.pokemon.length}/16）`), pokeList);
+
+        const queueList = el("div", { class: "roster-block", "data-panel-list": "queue" });
+        for (const [idx, row] of panelData.queue.entries()) {
+          queueList.append(
+            el(
+              "div",
+              { class: "list-item" },
+              el(
+                "div",
+                { class: "player-head" },
+                el("span", { class: "rank-badge" }, `排队第 ${idx + 1} 位`),
+                el("span", { class: "player-name" }, row.nickname || `玩家 #${row.player_id}`),
+              ),
+            ),
+          );
+        }
+        if (!panelData.queue.length) queueList.append(el("p", { class: "muted" }, "暂无排队者。"));
+        panelWrap.append(el("h4", { class: "subhead" }, "排队者（单列，不计入锁定名单）"), queueList);
+
+        const panelActions = el("div", { class: "status-line draft-start-confirm" });
+        if (panelData.myClicked) {
+          panelActions.append(el("span", { class: "badge badge-mine" }, "✓ 你已确认本版名单，等待其他话事人"));
+        } else if (myCanConfirm) {
+          panelActions.append(
+            button(startDraftBusy ? "提交中…" : "确认锁定名单并开始选人", {
+              class: "btn btn-primary",
+              type: "button",
+              "data-action-btn": "confirm-start-draft",
+              disabled: startDraftBusy || !panelData.complete,
+              onclick: () => submitStartDraft(),
+            }),
+          );
+        } else {
+          panelActions.append(el("span", { class: "meta" }, "仅当期在任话事人可确认"));
+        }
+        panelActions.append(
+          button("取消", {
+            class: "btn btn-ghost",
+            type: "button",
+            "data-action-btn": "cancel-start-draft",
+            disabled: startDraftBusy,
+            onclick: () => closeStartPanel("已取消，未计票。"),
+          }),
+        );
+        panelWrap.append(panelActions);
+        wrap.append(panelWrap);
+        if (startPanelNotice) {
+          wrap.append(notice(startPanelNotice, "info"));
+        }
       }
     }
   }
@@ -602,12 +730,12 @@ export async function renderDraft(view, ctx) {
       if (data.period_no !== null && data.period_no !== undefined) bits.push(`第 ${data.period_no} 期`);
       if (data.period_status) bits.push(`名单状态：${periodStatusLabel(data.period_status)}`);
       if (bits.length) wrap.append(el("p", { class: "meta" }, bits.join(" · ")));
-      if (data.period_status === "closed") {
+      if (data.period_status === "boarding") {
         renderStartDraftIdle(wrap);
-      } else if (data.period_status === "idle" || data.period_status === "boarding") {
+      } else if (data.period_status === "idle") {
         wrap.append(
           notice(
-            `本期尚未开始选人（当前：${periodStatusLabel(data.period_status)}）：请先在名单页完成发车与关车门，再开始选人。`,
+            `本期尚未开始选人（当前：${periodStatusLabel(data.period_status)}）：请先在名单页由话事人 4/4 发车，再核对名单并开始选人。`,
             "info",
           ),
           el(
@@ -1540,7 +1668,7 @@ export async function renderDraft(view, ctx) {
       if (
         fresh &&
         fresh.status === "idle" &&
-        fresh.period_status === "closed" &&
+        fresh.period_status === "boarding" &&
         !busyPick &&
         !startDraftBusy
       ) {
@@ -1567,17 +1695,17 @@ export async function renderDraft(view, ctx) {
     try {
       const fresh = await api.get("/api/period");
       if (stopped || seq !== periodSeq) return null;
-      const nextKey = JSON.stringify(fresh);
+      const nextKey = periodFingerprint(fresh);
       const changed = nextKey !== periodKey;
       periodState = fresh;
       periodKey = nextKey;
+      if (startPanelOpen && startPanelToken && isStartDraftPanelStale(startPanelToken, fresh)) {
+        startPanelOpen = false;
+        startPanelToken = null;
+        startPanelNotice = "名单已变，请重新确认";
+        msg.show("名单已变，请重新确认", "info");
+      }
       if (changed) {
-        if (
-          pendingStartDraft &&
-          (!fresh.period || fresh.period.status !== "closed")
-        ) {
-          pendingStartDraft = false;
-        }
         if (!data || data.status === "idle") renderStatus();
       } else if (forceRender && (!data || data.status === "idle")) {
         renderStatus();
@@ -1605,8 +1733,16 @@ export async function renderDraft(view, ctx) {
 
   async function submitStartDraft() {
     if (stopped || startDraftBusy) return;
+    const payload = startDraftPayload(startPanelToken);
+    if (!payload) {
+      startPanelOpen = false;
+      startPanelToken = null;
+      startPanelNotice = "请重新打开确认面板核对名单";
+      renderStatus();
+      return;
+    }
     startDraftBusy = true;
-    pendingStartDraft = false;
+    startPanelNotice = "";
     msg.clear();
     pollSeq += 1;
     inFlight = false;
@@ -1616,11 +1752,13 @@ export async function renderDraft(view, ctx) {
     }
     renderStatus();
     try {
-      const res = await api.post("/api/period/start-draft", {});
+      const res = await api.post("/api/period/start-draft", payload);
       if (stopped) return;
       startDraftBusy = false;
+      startPanelOpen = false;
+      startPanelToken = null;
       periodState = res;
-      periodKey = JSON.stringify(res);
+      periodKey = periodFingerprint(res);
       const text = actionResultMessage("start_draft", res && res.changed !== false, res);
       msg.show(text, "ok");
       showToast(text, "ok");
@@ -1634,8 +1772,12 @@ export async function renderDraft(view, ctx) {
     } catch (err) {
       if (stopped) return;
       startDraftBusy = false;
-      pendingStartDraft = false;
-      const message = errorMessage(err);
+      startPanelOpen = false;
+      startPanelToken = null;
+      const stale =
+        err && (err.code === "stale_version" || err.code === "state_conflict" || err.status === 409);
+      const message = stale ? "名单已变，请重新确认" : errorMessage(err);
+      startPanelNotice = message;
       msg.show(message, "error");
       showToast(message, "error");
       await refreshPeriodState(true);
@@ -1690,7 +1832,7 @@ export async function renderDraft(view, ctx) {
   }
   applyState(initial);
   schedule();
-  if (initial && initial.status === "idle" && initial.period_status === "closed") {
+  if (initial && initial.status === "idle" && initial.period_status === "boarding") {
     void refreshPeriodState();
   }
 

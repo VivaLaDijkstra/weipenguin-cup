@@ -156,23 +156,17 @@ export function homeNextAction(payload, my) {
       label: "进入选人",
     };
   }
-  if (pStatus === "closed") {
-    return {
-      eyebrow: `现在 · ${pno}已关车门`,
-      title: "名单已锁定，等待 4/4 话事人开始选人",
-      text: "选人开始前可在名单页查看已锁定的 20 人名单。",
-      href: "/period",
-      label: "看本期名单",
-    };
-  }
   if (pStatus === "idle" || pStatus === "boarding") {
     return {
       eyebrow: `现在 · ${pno}${pStatus === "boarding" ? "已发车" : "未发车"}`,
       title:
         pStatus === "boarding"
-          ? "本期已发车，上车与关车门进行中"
+          ? "本期已发车，上车、排队与跳车进行中"
           : "本期尚未发车，话事人入席后发车",
-      text: "发车后先上车的前 16 位进入本期名单；满 16 人后由在任话事人 4/4 关车门。",
+      text:
+        pStatus === "boarding"
+          ? "前 16 位在车上，满员可继续排队；在任 4 席同版确认「锁定名单并开始选人」后冻结名单并开始计时。"
+          : "4 位话事人发车后可上车；前 16 位在车上，满员后排队。",
       href: "/period",
       label: "看本期名单",
     };

@@ -655,8 +655,8 @@ test("periodControlsState 根据期次/赛季状态控制操作", () => {
   assert.equal(drafted.canConfirmSettle, true);
 
   const closed = periodControlsState(
-    { status: "ongoing", current_period: { id: 5, status: "closed" } },
-    { period: { id: 5, status: "closed" } },
+    { status: "ongoing", current_period: { id: 5, status: "boarding" } },
+    { period: { id: 5, status: "boarding" } },
     { teams: [] },
   );
   assert.equal(closed.canEditMatch, false);

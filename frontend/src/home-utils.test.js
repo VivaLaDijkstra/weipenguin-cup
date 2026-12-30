@@ -104,10 +104,7 @@ test("drafting and idle CTAs do not infer current-period rights from season role
   }
 });
 
-test("closed, drafted and settled non-terminal period states", () => {
-  const closed = homeNextAction(payload("ongoing", { period: { period_no: 1, status: "closed" } }), me);
-  assert.equal(closed.href, "/period");
-  assert.equal(closed.label, "看本期名单");
+test("drafted and settled non-terminal period states", () => {
   const drafted = homeNextAction(payload("ongoing", { period: { period_no: 1, status: "drafted" } }), me);
   assert.equal(drafted.href, "/bracket");
   assert.equal(drafted.label, "看对阵");
@@ -118,7 +115,7 @@ test("closed, drafted and settled non-terminal period states", () => {
 });
 
 test("terminal season status wins over any period status", () => {
-  for (const pStatus of ["idle", "boarding", "closed", "drafting", "drafted", "settled"]) {
+  for (const pStatus of ["idle", "boarding", "drafting", "drafted", "settled"]) {
     const finished = homeNextAction(
       payload("finished", { period: { period_no: 2, status: pStatus }, settled_periods: 2 }),
       me,

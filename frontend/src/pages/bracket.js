@@ -299,7 +299,7 @@ export async function renderBracket(view, ctx) {
     const season = data && data.season ? data.season : null;
     const period = data && data.period ? data.period : null;
     let step = stageNextStep(season, { isPlayer: myId !== null });
-    if (period && (period.status === "closed" || period.status === "drafting")) {
+    if (period && period.status === "drafting") {
       step = { href: "/draft", label: "看选人" };
     } else if (period && (period.status === "idle" || period.status === "boarding")) {
       step = { href: "/period", label: "看本期名单" };

@@ -883,7 +883,7 @@ function mountConsole(view, ctx, runtime, initialState) {
         ),
       );
       const times = [];
-      if (season.registration_closed_at) times.push(`关闭报名：${formatDateTimeOr(season.registration_closed_at)}`);
+      if (season.registration_closed_at) times.push(`锁定首轮名单：${formatDateTimeOr(season.registration_closed_at)}`);
       if (season.score_lock_at) times.push(`公示截止：${formatDateTimeOr(season.score_lock_at)}`);
       if (season.ended_at) times.push(`结束时间：${formatDateTimeOr(season.ended_at)}`);
       if (times.length) statusCard.append(el("p", { class: "meta" }, times.join(" · ")));
@@ -987,7 +987,6 @@ function mountConsole(view, ctx, runtime, initialState) {
       }
       const times = [];
       if (period.departed_at) times.push(`发车：${formatDateTimeOr(period.departed_at)}`);
-      if (period.closed_at) times.push(`关车门：${formatDateTimeOr(period.closed_at)}`);
       if (period.drafted_at) times.push(`选人完成：${formatDateTimeOr(period.drafted_at)}`);
       if (period.settled_at) times.push(`结算：${formatDateTimeOr(period.settled_at)}`);
       if (times.length) periodCard.append(el("p", { class: "meta" }, times.join(" · ")));
@@ -995,7 +994,7 @@ function mountConsole(view, ctx, runtime, initialState) {
         el(
           "p",
           { class: "actions-row" },
-          link("/period", "公开本期出勤页", { class: "btn btn-ghost" }),
+          link("/period", "公开本期名单页", { class: "btn btn-ghost" }),
           link("/bracket", "公开分组与对阵页", { class: "btn btn-ghost" }),
         ),
       );
@@ -1221,49 +1220,22 @@ function mountConsole(view, ctx, runtime, initialState) {
 
     const stageClose = stageRow({
       key: "close_registration",
-      label: "关闭报名并进入分数公示",
+      label: "锁定首轮名单并进入分数公示",
       onClick: async (btn, msg) => {
         const ok = await showConfirm(runtime, {
-          title: "关闭报名",
-          message: "将关闭报名并进入分数公示期（score_public），报名/改资料停止，同时解析羁绊与宿敌关系。",
-          details: ["公示期默认 24 小时，可顺延或提前锁定。", "关闭后仍可在投票开启前「重开报名」。"],
-          confirmLabel: "关闭报名",
+          title: "锁定首轮名单",
+          message: "将锁定首轮公示/投票名单并进入分数公示期（score_public），同时解析现有报名者的羁绊与宿敌关系。",
+          details: ["公示期默认 24 小时，可顺延或提前锁定。", "赛季报名继续开放，新报名者可参加尚未开始选人的期次。"],
+          confirmLabel: "锁定首轮名单",
         });
         if (!ok) return;
-        await runButtonAction(runtime, btn, "关闭报名并进入分数公示", async () => {
+        await runButtonAction(runtime, btn, "锁定首轮名单并进入分数公示", async () => {
           msg.clear();
           try {
             const res = await api.post(OPS_API.closeRegistration, {});
             reportActionSuccess(
               msg,
-              `已关闭报名：有效报名 ${res.registered_count ?? "—"} 人、候选 ${res.candidate_count ?? "—"} 位；解析关系 ${res.relation_count ?? 0} 条（羁绊 ${res.bond_count ?? 0} / 宿敌 ${res.grudge_count ?? 0}）；公示截止 ${formatDateTimeOr(res.score_lock_at)}。`,
-            );
-            await refreshAll();
-          } catch (err) {
-            reportActionError(runtime, err, msg);
-          }
-        });
-      },
-    });
-    const stageReopen = stageRow({
-      key: "reopen_registration",
-      label: "重开报名",
-      className: "btn-ghost",
-      onClick: async (btn, msg) => {
-        const ok = await showConfirm(runtime, {
-          title: "重开报名",
-          message: "将回到报名期（signup），清空已解析的羁绊/宿敌关系与公示截止时间。",
-          details: ["仅投票尚未开启时可用。", "下次关闭报名时会重新解析关系。"],
-          confirmLabel: "重开报名",
-        });
-        if (!ok) return;
-        await runButtonAction(runtime, btn, "重开报名", async () => {
-          msg.clear();
-          try {
-            const res = await api.post(OPS_API.reopenRegistration, {});
-            reportActionSuccess(
-              msg,
-              `已重开报名（原状态：${seasonStatusLabel(res.previous_status)}）。`,
+              `已锁定首轮名单：有效报名 ${res.registered_count ?? "—"} 人、候选 ${res.candidate_count ?? "—"} 位；解析关系 ${res.relation_count ?? 0} 条（羁绊 ${res.bond_count ?? 0} / 宿敌 ${res.grudge_count ?? 0}）；公示截止 ${formatDateTimeOr(res.score_lock_at)}。`,
             );
             await refreshAll();
           } catch (err) {
@@ -1304,7 +1276,7 @@ function mountConsole(view, ctx, runtime, initialState) {
         const ok = await showConfirm(runtime, {
           title: "开启投票",
           message: "将锁定话事人候选名单并开启第 1 轮投票（captain_vote）。",
-          details: ["开启后不能再移出候选或重开报名。", "若有效候选不足 4 位，服务端会拒绝。"],
+          details: ["开启后不能再移出候选或重新锁定首轮名单。", "若有效候选不足 4 位，服务端会拒绝。"],
           confirmLabel: "开启投票",
         });
         if (!ok) return;
@@ -1365,7 +1337,7 @@ function mountConsole(view, ctx, runtime, initialState) {
     });
     stageCard.append(
       stageClose.row,
-      stageReopen.row,
+
       stageLock.row,
       stageVoteOpen.row,
       stageVoteClose.row,
@@ -1748,7 +1720,6 @@ function mountConsole(view, ctx, runtime, initialState) {
       leagueDirty: false,
       stage: {
         close: stageClose,
-        reopen: stageReopen,
         lock: stageLock,
         voteOpen: stageVoteOpen,
         voteClose: stageVoteClose,
@@ -2297,7 +2268,7 @@ function mountConsole(view, ctx, runtime, initialState) {
 
     setStageEnabled(st.voteOpen.btn, controls.canOpenVote);
     st.voteOpen.hint.textContent = controls.canOpenVote
-      ? "锁定候选名单并开启第 1 轮投票；开启后不能移出候选或重开报名。"
+      ? "锁定候选名单并开启第 1 轮投票；开启后不能移出候选或重新锁定首轮名单。"
       : `仅分数锁定后可用（当前：${seasonStatusLabel(s.status)}）。`;
 
     setStageEnabled(st.voteClose.btn, controls.canCloseVote);
@@ -3625,7 +3596,7 @@ function mountConsole(view, ctx, runtime, initialState) {
       el(
         "p",
         { class: "meta" },
-        "选人开始后（drafting/drafted）可登记（关车门时尚未分队）；在任话事人放鸽子会记临阵脱逃 -7（每季一次）。放鸽子不改变比赛成员名单。",
+        "选人开始后（drafting/drafted）可登记（开始选人前尚未分队）；在任话事人放鸽子会记临阵脱逃 -7（每季一次）。放鸽子不改变比赛成员名单。",
       ),
       nsForm,
     );
@@ -4026,7 +3997,6 @@ function mountConsole(view, ctx, runtime, initialState) {
     );
     const times = [];
     if (info.departed_at) times.push(`发车：${formatDateTimeOr(info.departed_at)}`);
-    if (info.closed_at) times.push(`关车门：${formatDateTimeOr(info.closed_at)}`);
     if (info.draft_started_at) times.push(`开始选人：${formatDateTimeOr(info.draft_started_at)}`);
     if (info.drafted_at) times.push(`选人完成：${formatDateTimeOr(info.drafted_at)}`);
     if (info.settled_at) times.push(`结算：${formatDateTimeOr(info.settled_at)}`);
@@ -4057,7 +4027,7 @@ function mountConsole(view, ctx, runtime, initialState) {
       el(
         "p",
         { class: "actions-row" },
-        link("/period", "公开本期出勤页", { class: "btn btn-ghost" }),
+        link("/period", "公开本期名单页", { class: "btn btn-ghost" }),
         link("/bracket", "公开分组与对阵页", { class: "btn btn-ghost" }),
       ),
     );
@@ -4258,7 +4228,7 @@ function mountConsole(view, ctx, runtime, initialState) {
     if (!matches.length) {
       const status = pp ? pp.status : null;
       let hintText = "";
-      if (["idle", "boarding", "closed"].includes(status)) {
+      if (["idle", "boarding"].includes(status)) {
         hintText = "本期尚未完成选人，对阵尚未生成（选人完成后自动生成半决赛 A、半决赛 B、决赛）。";
       } else if (status === "drafting") {
         hintText = "选人进行中，选人完成后自动生成对阵。";

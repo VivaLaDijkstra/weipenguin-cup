@@ -530,7 +530,11 @@ def get_state(
                     ),
                     {"sid": sid, "pid": viewer_id},
                 ).first()
-                is_candidate = excluded is None
+                snapshot_candidates = _vote_candidate_snapshot_ids(conn, season)
+                is_candidate = excluded is None and (
+                    snapshot_candidates is None
+                    or viewer_id in snapshot_candidates
+                )
             my = {
                 "player_id": viewer_id,
                 "nickname": prow.get("nickname"),
@@ -639,6 +643,76 @@ def _initial_lock_snapshot_ids(
         return ({int(x) for x in raw_reg}, {int(x) for x in raw_cand})
     except (TypeError, ValueError):
         return None
+
+
+def _vote_initial_snapshot_ids(
+    conn: Connection, season: dict[str, Any] | None
+) -> tuple[set[int], set[int]] | None:
+    """Initial roster snapshot for voting: lock audit snapshot, or legacy fallback.
+
+    Returns ``(registered_ids, candidate_ids)`` recorded at the initial roster
+    lock.  Old databases predating the audit snapshot IDs are reconstructed
+    from ``registration_closed_at`` + ``players.created_at`` so post-lock
+    registrants still cannot enter the initial vote snapshot.
+    """
+    if season is None:
+        return None
+    sid = int(season["id"])
+    snapshot = _initial_lock_snapshot_ids(conn, sid)
+    if snapshot is not None:
+        return snapshot
+    lock_ms = _parse_iso_ms(season.get("registration_closed_at"))
+    if lock_ms is None:
+        return None
+    rows = conn.execute(
+        text("SELECT id, created_at, willing_captain FROM players")
+    ).mappings().all()
+    initial_ids: set[int] = set()
+    candidate_ids: set[int] = set()
+    for row in rows:
+        raw_created = row.get("created_at")
+        created_ms = _parse_iso_ms(raw_created)
+        if created_ms is None and raw_created is not None:
+            created_ms = _parse_iso_ms(str(raw_created))
+        if created_ms is not None and created_ms > lock_ms:
+            continue
+        pid = int(row["id"])
+        initial_ids.add(pid)
+        if int(row.get("willing_captain") or 0) == 1:
+            candidate_ids.add(pid)
+    if not initial_ids:
+        return None
+    return initial_ids, candidate_ids
+
+
+def _vote_registered_players(
+    conn: Connection, season: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Current eligible registrants intersected with the initial roster snapshot."""
+    if season is None:
+        return []
+    sid = int(season["id"])
+    registered = queries.eligible_registered_players(conn, sid)
+    snapshot = _vote_initial_snapshot_ids(conn, season)
+    if snapshot is not None and snapshot[0] is not None:
+        allowed = snapshot[0]
+        registered = [r for r in registered if int(r["id"]) in allowed]
+    return registered
+
+
+def _vote_voter_ids(
+    conn: Connection, season: dict[str, Any] | None
+) -> set[int]:
+    return {int(row["id"]) for row in _vote_registered_players(conn, season)}
+
+
+def _vote_candidate_snapshot_ids(
+    conn: Connection, season: dict[str, Any] | None
+) -> set[int] | None:
+    snapshot = _vote_initial_snapshot_ids(conn, season)
+    if snapshot is None:
+        return None
+    return snapshot[1]
 
 
 def _relation_inputs(conn: Connection) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1035,7 +1109,7 @@ def exclude_candidate(
         ),
         {"sid": sid, "pid": pid},
     ).mappings().first()
-    candidates = queries.eligible_captain_candidates(conn, sid)
+    candidates = _effective_candidates(conn, sid, None, season=season)
     if existing is not None:
         return {
             "ok": True,
@@ -1186,11 +1260,12 @@ def get_scoreboard(
     sid = int(season["id"]) if season is not None else None
     published = is_published(season)
 
-    registered = queries.eligible_registered_players(conn, sid) if sid is not None else []
-    if published and sid is not None:
-        snapshot = _initial_lock_snapshot_ids(conn, sid)
-        if snapshot is not None:
-            registered = [r for r in registered if int(r["id"]) in snapshot[0]]
+    if published and season is not None:
+        registered = _vote_registered_players(conn, season)
+    else:
+        registered = (
+            queries.eligible_registered_players(conn, sid) if sid is not None else []
+        )
     listed = [_public_player_row(row) for row in registered] if published else []
 
     my_reports: list[dict[str, Any]] = []
@@ -1334,10 +1409,24 @@ def _load_round(
 
 
 def _effective_candidates(
-    conn: Connection, season_id: int, round_row: dict[str, Any] | None = None
+    conn: Connection,
+    season_id: int,
+    round_row: dict[str, Any] | None = None,
+    *,
+    season: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Valid candidates; restricted to the round snapshot when present."""
+    """Valid candidates: current eligible ∩ initial snapshot ∩ round snapshot."""
     eligible = queries.eligible_captain_candidates(conn, season_id)
+    if season is None:
+        loaded = _load_season(conn)
+        if loaded is not None and int(loaded["id"]) == int(season_id):
+            season = loaded
+    if season is not None and int(season["id"]) == int(season_id):
+        snapshot_candidates = _vote_candidate_snapshot_ids(conn, season)
+        if snapshot_candidates is not None:
+            eligible = [
+                c for c in eligible if int(c["id"]) in snapshot_candidates
+            ]
     if round_row is None:
         return eligible
     raw = round_row.get("candidate_ids")
@@ -1362,15 +1451,37 @@ def _vote_counts(
     season_id: int,
     round_no: int = 1,
     candidate_ids: set[int] | list[int] | None = None,
+    *,
+    voter_ids: set[int] | list[int] | None = None,
 ) -> dict[int, int]:
-    rows = conn.execute(
-        text(
+    """Count ballots, optionally restricted to valid candidate/voter ids."""
+    if voter_ids is not None:
+        allowed_voters = sorted({int(v) for v in voter_ids})
+        if not allowed_voters:
+            return (
+                {int(cid): 0 for cid in candidate_ids}
+                if candidate_ids is not None
+                else {}
+            )
+        stmt = text(
+            "SELECT candidate_id, COUNT(*) AS cnt FROM captain_votes "
+            " WHERE season_id = :sid AND round_no = :round_no "
+            "   AND voter_id IN :voter_ids "
+            " GROUP BY candidate_id"
+        ).bindparams(bindparam("voter_ids", expanding=True))
+        params: dict[str, Any] = {
+            "sid": int(season_id),
+            "round_no": int(round_no),
+            "voter_ids": allowed_voters,
+        }
+    else:
+        stmt = text(
             "SELECT candidate_id, COUNT(*) AS cnt FROM captain_votes "
             " WHERE season_id = :sid AND round_no = :round_no "
             " GROUP BY candidate_id"
-        ),
-        {"sid": int(season_id), "round_no": int(round_no)},
-    ).mappings().all()
+        )
+        params = {"sid": int(season_id), "round_no": int(round_no)}
+    rows = conn.execute(stmt, params).mappings().all()
     raw = {int(r["candidate_id"]): int(r["cnt"]) for r in rows}
     if candidate_ids is None:
         return raw
@@ -1468,7 +1579,20 @@ def open_vote(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
     if status == "captain_vote":
         round_row = _load_round(conn, sid, for_update=True)
         if round_row is not None and round_row["status"] == "open":
-            cand_ids = _json_loads(round_row["candidate_ids"], []) or []
+            raw_ids = _json_loads(round_row["candidate_ids"], []) or []
+            effective_ids = {
+                int(c["id"])
+                for c in _effective_candidates(
+                    conn, sid, round_row, season=season
+                )
+            }
+            cand_ids = [
+                int(item)
+                for item in raw_ids
+                if not isinstance(item, bool)
+                and str(item).lstrip("-").isdigit()
+                and int(item) in effective_ids
+            ]
             return {
                 "ok": True,
                 "status": "captain_vote",
@@ -1485,8 +1609,8 @@ def open_vote(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
     if status != "score_locked":
         raise _error(409, "仅分数锁定后可开启投票", "state_conflict")
 
-    registered = queries.eligible_registered_players(conn, sid)
-    candidates = queries.eligible_captain_candidates(conn, sid)
+    registered = _vote_registered_players(conn, season)
+    candidates = _effective_candidates(conn, sid, None, season=season)
     if (
         len(registered) < MIN_REGISTERED_PLAYERS
         or len(candidates) < MIN_CANDIDATES
@@ -1602,7 +1726,7 @@ def close_vote(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
     if season["status"] != "captain_vote":
         raise _error(409, "当前阶段不能关闭投票", "state_conflict")
 
-    candidates = _effective_candidates(conn, sid, round_row)
+    candidates = _effective_candidates(conn, sid, round_row, season=season)
     if len(candidates) < MIN_CANDIDATES:
         need = MIN_CANDIDATES - len(candidates)
         raise _error(
@@ -1614,22 +1738,24 @@ def close_vote(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
         )
 
     cand_by_id = {int(c["id"]): c for c in candidates}
-    votes = _vote_counts(conn, sid, 1, set(cand_by_id))
-    voter_count = int(
-        conn.execute(
-            text(
-                "SELECT COUNT(DISTINCT voter_id) FROM captain_votes "
-                " WHERE season_id = :sid AND round_no = 1"
-            ),
-            {"sid": sid},
-        ).scalar_one()
-        or 0
+    registered_ids = _vote_voter_ids(conn, season)
+    votes = _vote_counts(
+        conn, sid, 1, set(cand_by_id), voter_ids=registered_ids
     )
+    if registered_ids:
+        voter_count = len(
+            conn.execute(
+                text(
+                    "SELECT DISTINCT voter_id FROM captain_votes "
+                    " WHERE season_id = :sid AND round_no = 1 "
+                    "   AND voter_id IN :voter_ids"
+                ).bindparams(bindparam("voter_ids", expanding=True)),
+                {"sid": sid, "voter_ids": sorted(registered_ids)},
+            ).scalars().all()
+        )
+    else:
+        voter_count = 0
     total_votes = sum(votes.values())
-
-    registered_ids = {
-        int(row["id"]) for row in queries.eligible_registered_players(conn, sid)
-    }
     excluded_ids = {
         int(x)
         for x in conn.execute(
@@ -1772,13 +1898,9 @@ def close_vote(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
             },
         )
 
-    snapshot_ids = round_row.get("candidate_ids")
-    if snapshot_ids is None or (
-        isinstance(snapshot_ids, str) and snapshot_ids.strip() == ""
-    ):
-        snapshot_ids = json.dumps(
-            [int(c["id"]) for c in candidates], ensure_ascii=False
-        )
+    snapshot_ids = json.dumps(
+        [int(c["id"]) for c in candidates], ensure_ascii=False
+    )
     conn.execute(
         text(
             "UPDATE captain_vote_rounds "
@@ -1851,7 +1973,14 @@ def _closed_view(
     if not isinstance(ranking_raw, list) or not ranking_raw:
         # Defensive fallback when a closed round has no stored result JSON.
         fallback = _effective_candidates(conn, sid, round_row)
-        votes = _vote_counts(conn, sid, 1, {int(c["id"]) for c in fallback})
+        fallback_season = _load_season(conn)
+        votes = _vote_counts(
+            conn,
+            sid,
+            1,
+            {int(c["id"]) for c in fallback},
+            voter_ids=_vote_voter_ids(conn, fallback_season),
+        )
         ordered = sorted(fallback, key=lambda c: (-votes[int(c["id"])], int(c["id"])))
         cap_rows = conn.execute(
             text(
@@ -1972,9 +2101,17 @@ def get_vote(
         _coerce_player_id(viewer_player_id) if viewer_player_id is not None else None
     )
     viewer_row = _fetch_player_row(conn, viewer_id) if viewer_id is not None else None
-    viewer_eligible = _is_eligible_player_row(viewer_row)
-
     round_row = _load_round(conn, sid) if sid is not None else None
+    voter_ids = (
+        _vote_voter_ids(conn, season)
+        if season is not None and sid is not None
+        else None
+    )
+    viewer_in_snapshot = viewer_id is not None and (
+        voter_ids is None or viewer_id in voter_ids
+    )
+    viewer_eligible = _is_eligible_player_row(viewer_row) and viewer_in_snapshot
+
     round_status = round_row["status"] if round_row is not None else None
     round_open = bool(
         round_row is not None
@@ -2026,6 +2163,7 @@ def get_vote(
         candidates, ranking, boundary, tied, tied_ids = _closed_view(
             conn, sid, round_row
         )
+        valid_candidate_ids = {int(c["player_id"]) for c in candidates}
         base.update(
             {
                 "candidate_count": len(candidates),
@@ -2034,6 +2172,9 @@ def get_vote(
                 "candidates": candidates,
                 "ranking": ranking,
                 "boundary": boundary,
+                "my_votes": [
+                    cid for cid in my_votes if cid in valid_candidate_ids
+                ],
             }
         )
         return base
@@ -2041,13 +2182,14 @@ def get_vote(
     if sid is None:
         return base
 
-    effective = _effective_candidates(conn, sid, round_row)
+    effective = _effective_candidates(conn, sid, round_row, season=season)
     cand_ids = {int(c["id"]) for c in effective}
     votes = (
-        _vote_counts(conn, sid, 1, cand_ids)
+        _vote_counts(conn, sid, 1, cand_ids, voter_ids=voter_ids)
         if round_row is not None
         else {cid: 0 for cid in cand_ids}
     )
+    my_votes = [cid for cid in my_votes if cid in cand_ids]
     ordered_ids = sorted(cand_ids, key=lambda cid: (-votes[cid], cid))
     ranks = _competition_ranks(ordered_ids, votes)
     by_id = {int(c["id"]): c for c in effective}
@@ -2109,6 +2251,11 @@ def submit_vote(
     voter = _fetch_player_row(conn, pid) if pid is not None else None
     if pid is None or not _is_eligible_player_row(voter):
         raise _error(401, "仅报名的选手可投票", "unauthorized")
+    voter_ids = _vote_voter_ids(conn, season)
+    if pid not in voter_ids:
+        raise _error(
+            403, "你不在首轮投票名单内，不能参与本次投票", "forbidden"
+        )
 
     if not isinstance(candidate_ids, (list, tuple)):
         raise _error(400, "candidate_ids 必须是数组", "validation_error")
@@ -2122,7 +2269,7 @@ def submit_vote(
     if len(set(ids)) != len(ids):
         raise _error(400, "不能重复投同一位候选人", "validation_error")
 
-    effective = _effective_candidates(conn, sid, round_row)
+    effective = _effective_candidates(conn, sid, round_row, season=season)
     valid_ids = {int(c["id"]) for c in effective}
     if any(cid not in valid_ids for cid in ids):
         raise _error(400, "候选人不属于有效候选人名单", "validation_error")

@@ -953,7 +953,9 @@ def test_boundary_tie_break_grudge_then_bond(db_path, fixed_rng):
 
     ranking = closed["ranking"]
     assert [r["player_id"] for r in ranking] == [c1, c2, c3, c4, c5]
-    assert [r["votes"] for r in ranking] == [5, 4, 3, 3, 3]
+    # Withdrawn voter ids[8] is outside the current valid voter set, so their
+    # previously stored ballot for c1 is not counted (snapshot ∩ current valid).
+    assert [r["votes"] for r in ranking] == [4, 4, 3, 3, 3]
     assert [r["grudge"] for r in ranking] == [0, 0, 1, 0, 0]
     assert [r["bond"] for r in ranking] == [0, 0, 0, 1, 0]
     assert [r["elected_via"] for r in ranking] == ["main", "main", "grudge", "bond", None]

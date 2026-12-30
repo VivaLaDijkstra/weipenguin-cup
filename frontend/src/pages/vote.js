@@ -116,7 +116,7 @@ export async function renderVote(view, ctx) {
     wrap.append(el("p", { class: "meta" }, bits.join(" · ")));
 
     if (phase === "signup") {
-      wrap.append(notice("报名阶段，候选人名单暂不公开；报名截止并完成分数公示后，由运营开启投票。", "info"));
+      wrap.append(notice("报名阶段，候选人名单暂不公开；锁定首轮名单并完成分数公示后，由运营开启投票。", "info"));
     } else if (phase === "pending") {
       if (data.status === "score_public") {
         wrap.append(notice("分数公示中，投票尚未开启（公示结束后由运营手动开启）。", "info"));
@@ -395,12 +395,17 @@ export async function renderVote(view, ctx) {
       bodyHost.append(
         card(
           null,
-          notice("仅报名的选手可投票；游客可围观实时票数。", "info"),
+          notice("仅首轮投票名单快照内且当前有效的报名者可投票；游客可围观实时票数。", "info"),
           el("p", null, link("/login?next=/vote", "登录后投票")),
         ),
       );
     } else {
-      bodyHost.append(notice("你当前没有投票资格（仅报名的选手可投票）；可围观实时票数。", "info"));
+      bodyHost.append(
+        notice(
+          "你不在首轮投票名单快照内（或当前报名身份无效），不能参与本次话事人投票；可围观实时票数。",
+          "info",
+        ),
+      );
     }
 
     if (!candidates.length) {

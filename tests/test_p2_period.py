@@ -990,18 +990,28 @@ def test_new_registrant_direct_fill_and_relation_resolution_before_first_period(
             {"at": _iso(FIXED_NOW_MS), "sid": setup["season_id"]},
         )
 
-    # New player signs up after lock with mutually-ally relation to pokes[1].
-    newbie = _add_player(
-        "新报名者",
-        mmr=4800,
-        steam="98769990001",
-        positions="1,2,3,4,5",
+    # New player signs up via the real API after the initial lock.
+    fixed_clock.advance(1000)
+    signup = app_client.post(
+        "/api/signup",
+        json={
+            "nickname": "新报名者",
+            "password": "pw-123456",
+            "password_confirm": "pw-123456",
+            "mmr": 4800,
+            "steam_friend_code": "98769990001",
+            "positions": [1, 2, 3, 4, 5],
+            "allies": [],
+            "rivals": [],
+            "intro": "",
+            "willing_captain": False,
+        },
+    )
+    assert signup.status_code == 200, signup.text
+    newbie = int(
+        _scalar("SELECT id FROM players WHERE nickname = '新报名者'")
     )
     with db.write_connect() as conn:
-        conn.execute(
-            text("UPDATE players SET created_at = :at WHERE id = :pid"),
-            {"at": _iso(FIXED_NOW_MS + 1000), "pid": newbie},
-        )
         old_steam = conn.execute(
             text("SELECT steam_friend_code FROM players WHERE id = :pid"),
             {"pid": pokes[1]},

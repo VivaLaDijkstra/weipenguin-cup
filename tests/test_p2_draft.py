@@ -440,7 +440,7 @@ def test_get_draft_idle_empty_state(app_client, fixed_clock, db_path):
     assert body["turn_void_at_ms"] is None
 
     # Season + period exist but start-draft has not run -> still idle empty state.
-    setup = _seed_draft(with_draft_state=False, period_status="closed")
+    setup = _seed_draft(with_draft_state=False, period_status="boarding")
     _login(app_client, setup["captains"][0])
     body = _get_draft(app_client)
     assert body["status"] == "idle"
@@ -458,7 +458,7 @@ def test_get_draft_idle_empty_state(app_client, fixed_clock, db_path):
 
 
 def test_handoff_from_period_start_draft(app_client, fixed_clock, fixed_rng, db_path):
-    # Build a closed period through the public P2-A endpoints.
+    # Build a boarding period through the public P2-A endpoints.
     season_id = _create_season("ongoing")
     captains = [
         _add_player(f"正式{i + 1:02d}", mmr=3000 + i * 200, willing_captain=1)
@@ -489,11 +489,18 @@ def test_handoff_from_period_start_draft(app_client, fixed_clock, fixed_rng, db_
         _post(app_client, cid, "/api/period/depart")
     for pid in pokemon:
         _post(app_client, pid, "/api/period/board")
-    for cid in captains:
-        _post(app_client, cid, "/api/period/close")
+    period_state = app_client.get("/api/period").json()["period"]
     start_ms = clock.now_ms()
     for cid in captains:
-        _post(app_client, cid, "/api/period/start-draft")
+        _post(
+            app_client,
+            cid,
+            "/api/period/start-draft",
+            json_body={
+                "period_id": period_state["id"],
+                "draft_epoch": period_state["draft_epoch"],
+            },
+        )
 
     _logout(app_client)
     body = _get_draft(app_client)

@@ -712,7 +712,7 @@ def test_withdraw_idle_period_applies_immediately(app_client, db_path, fixed_clo
 
 
 @pytest.mark.parametrize(
-    "period_status", ["boarding", "closed", "drafting", "drafted", "settled"]
+    "period_status", ["boarding", "drafting", "drafted", "settled"]
 )
 def test_withdraw_in_started_period_keeps_current_order_and_defers_next(
     app_client, db_path, fixed_clock, fixed_rng, ops_env, period_status
@@ -1324,13 +1324,13 @@ def _bootstrap_to_drafting(client, ops_token: str, *, periods_total: int = 2) ->
         client.get("/api/period").json()["period"]["boarding"]["on_board_count"] == 16
     )
 
+    pstate = client.get("/api/period").json()["period"]
     for cid in formal:
-        resp = client.post("/api/period/close", headers=_player_headers(cid))
-        assert resp.status_code == 200, resp.text
-    assert client.get("/api/period").json()["period"]["status"] == "closed"
-
-    for cid in formal:
-        resp = client.post("/api/period/start-draft", headers=_player_headers(cid))
+        resp = client.post(
+            "/api/period/start-draft",
+            json={"period_id": pstate["id"], "draft_epoch": pstate["draft_epoch"]},
+            headers=_player_headers(cid),
+        )
         assert resp.status_code == 200, resp.text
     assert client.get("/api/period").json()["period"]["status"] == "drafting"
 
@@ -1421,18 +1421,21 @@ def test_e2e_empty_db_to_finished(app_client, db_path, fixed_clock, fixed_rng, o
     dup = app_client.post("/api/ops/periods/open", headers=headers)
     assert dup.status_code == 409
 
-    # Period attendance: 4/4 depart -> 16 pokemon board -> 4/4 close -> 4/4 draft.
+    # Period attendance: 4/4 depart -> 16 pokemon board -> same-version 4/4 start_draft.
     for cid in formal:
         resp = app_client.post("/api/period/depart", headers=_player_headers(cid))
         assert resp.status_code == 200, resp.text
     for bid in [*pokemon, *subs]:
         resp = app_client.post("/api/period/board", headers=_player_headers(bid))
         assert resp.status_code == 200, resp.text
+    pstate = app_client.get("/api/period").json()["period"]
+    assert pstate["status"] == "boarding"
     for cid in formal:
-        resp = app_client.post("/api/period/close", headers=_player_headers(cid))
-        assert resp.status_code == 200, resp.text
-    for cid in formal:
-        resp = app_client.post("/api/period/start-draft", headers=_player_headers(cid))
+        resp = app_client.post(
+            "/api/period/start-draft",
+            json={"period_id": pstate["id"], "draft_epoch": pstate["draft_epoch"]},
+            headers=_player_headers(cid),
+        )
         assert resp.status_code == 200, resp.text
 
     # 16 manual picks through the real draft API.

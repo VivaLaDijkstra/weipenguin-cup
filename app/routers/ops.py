@@ -313,7 +313,6 @@ def _status_counts(conn: Connection, table: str, season_id: int) -> dict[str, in
 _PERIOD_STATUS_LABELS = {
     "idle": "未发车",
     "boarding": "已发车",
-    "closed": "已关车门",
     "drafting": "选人中",
     "drafted": "选人完成",
     "settled": "已结算",
@@ -476,9 +475,9 @@ def _period_ops_roster(conn: Connection, period_id: int) -> dict[str, Any]:
 def _latest_period_summary(conn: Connection, season_id: int) -> dict[str, Any] | None:
     row = conn.execute(
         text(
-            "SELECT id, season_id, period_no, status, depart_epoch, close_epoch, "
-            "       reopen_epoch, clear_epoch, draft_epoch, boarding_seq, "
-            "       departed_at, closed_at, draft_started_at, drafted_at, "
+            "SELECT id, season_id, period_no, status, depart_epoch, "
+            "       clear_epoch, draft_epoch, boarding_seq, "
+            "       departed_at, draft_started_at, drafted_at, "
             "       settled_at, created_at "
             "  FROM periods WHERE season_id = :season_id "
             " ORDER BY period_no DESC, id DESC LIMIT 1"
@@ -830,6 +829,20 @@ def ops_set_league_url(
 @router.post("/ops/season/close-registration")
 def ops_close_registration(request: Request) -> dict[str, Any]:
     """``signup → score_public`` with FR-1.8 thresholds + relation resolution."""
+    players.enforce_same_origin(request)
+    now_ms = clock.now_ms()
+    with db.write_connect() as conn:
+        session.require_ops(conn, request)
+        return season_service.close_registration(conn, now_ms=now_ms)
+
+
+@router.post("/ops/season/lock-initial-roster")
+def ops_lock_initial_roster(request: Request) -> dict[str, Any]:
+    """P9 initial roster lock (alias of legacy close-registration path).
+
+    Locks the public/vote snapshot and starts score_public; registration
+    remains open for later signups.
+    """
     players.enforce_same_origin(request)
     now_ms = clock.now_ms()
     with db.write_connect() as conn:

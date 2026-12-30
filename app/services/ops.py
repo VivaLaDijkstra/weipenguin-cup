@@ -918,6 +918,7 @@ def delete_player(
         }
 
     # Anonymize (explicit mode, or fallback from hard delete).
+    list_before = period_service.capture_proposed_list(conn, season_id)
     new_nickname = DELETED_NICKNAME_TEMPLATE.format(id=pid)
     conn.execute(
         text(
@@ -940,6 +941,12 @@ def delete_player(
         text("DELETE FROM player_sessions WHERE player_id = :pid"), {"pid": pid}
     )
     conn.execute(text("DELETE FROM boardings WHERE player_id = :pid"), {"pid": pid})
+    latest_period = _latest_period_row(conn, season_id)
+    if latest_period is not None and latest_period["status"] in ("idle", "boarding"):
+        period_service.recompute_seats_without_version_bump(
+            conn, int(latest_period["id"]), season_id, now_db
+        )
+    period_service.bump_proposed_list_version(conn, season_id, list_before)
     audit.write_audit(
         conn,
         "ops",
@@ -1227,9 +1234,9 @@ def reset_player_password(
 # ---------------------------------------------------------------------------
 
 _PERIOD_COLUMNS = (
-    "id, season_id, period_no, status, depart_epoch, close_epoch, "
-    "reopen_epoch, clear_epoch, draft_epoch, boarding_seq, departed_at, "
-    "closed_at, draft_started_at, drafted_at, settled_at, created_at"
+    "id, season_id, period_no, status, depart_epoch, clear_epoch, "
+    "draft_epoch, boarding_seq, departed_at, draft_started_at, drafted_at, "
+    "settled_at, created_at"
 )
 
 
@@ -1816,21 +1823,20 @@ def _clear_decline_presence(
 ) -> None:
     """Clear a declining substitute's presence without changing seats identity.
 
-    Idle/boarding recalculate ``period_captains``; closed only clears presence
-    (the frozen snapshot is untouched); drafting and later are irrelevant.
-    Call this *after* the decline audit row is written so boarding recalc can
-    roll back the deferred captain change to the launch identity.
+    Idle/boarding recalculate ``period_captains``; drafting and later are
+    irrelevant.  Call this *after* the decline audit row is written so
+    boarding recalc can roll back the deferred captain change to the launch
+    identity.
     """
     period = _latest_period_row(conn, season_id)
     if period is None:
         return
     status = period["status"]
-    if status not in ("idle", "boarding", "closed"):
+    if status not in ("idle", "boarding"):
         return
     period_id = int(period["id"])
     _clear_presence_for_ids(conn, period_id, {int(player_id)}, now_db)
-    if status in ("idle", "boarding"):
-        period_service.recompute_seats(conn, period_id, int(season_id), now_db)
+    period_service.recompute_seats(conn, period_id, int(season_id), now_db)
 
 
 def _period_snapshot_without_change(

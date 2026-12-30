@@ -605,8 +605,159 @@ def get_state(
 # ---------------------------------------------------------------------------
 
 
+def _initial_lock_snapshot_ids(
+    conn: Connection, season_id: int
+) -> tuple[set[int], set[int]] | None:
+    """Return (registered_ids, candidate_ids) recorded by the latest initial lock.
+
+    P9: locking the initial public/vote roster does not close registration.
+    New registrants can still sign up and join later periods, but cannot be
+    added retroactively to the locked public/vote candidate snapshot.
+    """
+    row = conn.execute(
+        text(
+            "SELECT payload FROM audit_logs "
+            " WHERE action = 'season.close_registration' "
+            "   AND target_type = 'season' AND target_id = :sid "
+            " ORDER BY id DESC LIMIT 1"
+        ),
+        {"sid": int(season_id)},
+    ).mappings().first()
+    if row is None or not row.get("payload"):
+        return None
+    try:
+        payload = json.loads(row["payload"])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    raw_reg = payload.get("registered_player_ids")
+    raw_cand = payload.get("candidate_player_ids")
+    if not isinstance(raw_reg, list) or not isinstance(raw_cand, list):
+        return None
+    try:
+        return ({int(x) for x in raw_reg}, {int(x) for x in raw_cand})
+    except (TypeError, ValueError):
+        return None
+
+
+def _relation_inputs(conn: Connection) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load raw relations and eligible player rows with Steam codes (internal)."""
+    raw_relations = [
+        dict(row)
+        for row in conn.execute(
+            text(
+                "SELECT from_player, to_player, to_steam_id, kind "
+                "  FROM player_relations ORDER BY id"
+            )
+        ).mappings().all()
+    ]
+    eligible_rows = conn.execute(
+        text(
+            "SELECT id, nickname, mmr, positions, intro, willing_captain, status, "
+            "       steam_friend_code "
+            "  FROM players "
+            " WHERE status IN ('registered', 'active') "
+            "   AND anonymized_at IS NULL "
+            " ORDER BY id"
+        )
+    ).mappings().all()
+    return raw_relations, [dict(row) for row in eligible_rows]
+
+
+def resolve_new_participant_relations(
+    conn: Connection,
+    season: dict[str, Any] | None,
+    period: dict[str, Any] | None,
+    participant_ids: list[int] | set[int] | tuple[int, ...],
+    *,
+    now_db: str | None = None,
+) -> int:
+    """Append established relations for post-lock new registrants.
+
+    P9 rule: the initial roster lock resolves all existing relations.  A
+    later registrant's relations are resolved before their first not-yet-
+    started period (called on boarding in boarding/closed and again at
+    start_draft as a fallback).  Append-only: existing season_relations are
+    never rewritten, so completed periods are not retroactively changed.
+    """
+    if season is None or period is None:
+        return 0
+    sid = int(season["id"])
+    pids = {int(x) for x in participant_ids if x is not None}
+    if not pids:
+        return 0
+    snapshot = _initial_lock_snapshot_ids(conn, sid)
+    if snapshot is not None:
+        new_ids = pids - snapshot[0]
+    else:
+        lock_at = season.get("registration_closed_at")
+        if lock_at:
+            new_ids = {
+                pid
+                for pid in pids
+                if str(pid) in {
+                    str(row["id"])
+                    for row in conn.execute(
+                        text(
+                            "SELECT id FROM players "
+                            " WHERE id IN :ids AND created_at > :lock_at"
+                        ).bindparams(bindparam("ids", expanding=True)),
+                        {"ids": sorted(pids), "lock_at": str(lock_at)},
+                    ).mappings().all()
+                }
+            }
+        else:
+            new_ids = set(pids)
+    if not new_ids:
+        return 0
+    raw_relations, relation_players = _relation_inputs(conn)
+    resolved = relations.compute_season_relations(
+        relation_players,
+        raw_relations,
+        season_id=sid,
+        resolved_at=now_db or clock.db_now(),
+    )
+    existing = {
+        (int(row["player_a"]), int(row["player_b"]))
+        for row in conn.execute(
+            text(
+                "SELECT player_a, player_b FROM season_relations "
+                " WHERE season_id = :sid"
+            ),
+            {"sid": sid},
+        ).mappings().all()
+    }
+    inserted = 0
+    for row in resolved:
+        a, b = int(row["player_a"]), int(row["player_b"])
+        if a not in new_ids and b not in new_ids:
+            continue
+        if (a, b) in existing:
+            continue
+        conn.execute(
+            text(
+                "INSERT INTO season_relations "
+                "  (season_id, player_a, player_b, kind, origin, a_fill, b_fill, "
+                "   resolved_at) "
+                "VALUES (:season_id, :player_a, :player_b, :kind, :origin, "
+                "        :a_fill, :b_fill, :resolved_at) "
+                "ON CONFLICT(season_id, player_a, player_b) DO NOTHING"
+            ),
+            row,
+        )
+        existing.add((a, b))
+        inserted += 1
+    return inserted
+
+
 def close_registration(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
-    """``signup → score_public``: enforce FR-1.8 thresholds, resolve relations.
+    """Lock the initial public/vote roster and enter ``score_public``.
+
+    P9: this is the initial roster snapshot point (legacy path name kept for
+    compatibility with /api/ops/season/close-registration; the canonical route
+    is /api/ops/season/lock-initial-roster).  Ordinary registration remains
+    open after this transition.
 
     Raises ``HTTPException(409)`` with ``code='eligibility'`` and
     ``need_players`` / ``need_candidates`` when the thresholds are not met.
@@ -696,6 +847,8 @@ def close_registration(conn: Connection, now_ms: int | None = None) -> dict[str,
             "score_lock_at": lock_at,
             "registered_count": len(registered),
             "candidate_count": len(candidates),
+            "registered_player_ids": [int(r["id"]) for r in registered],
+            "candidate_player_ids": [int(c["id"]) for c in candidates],
             "relation_count": len(resolved),
             "bond_count": bond_count,
             "grudge_count": grudge_count,
@@ -715,51 +868,24 @@ def close_registration(conn: Connection, now_ms: int | None = None) -> dict[str,
     }
 
 
-def reopen_registration(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
-    """``score_public``/``score_locked` → ``signup`` before any vote round."""
-    now = _now_ms(now_ms)
-    season = _refresh_season(conn, now, for_update=True)
-    status = season["status"]
-    if status not in ("score_public", "score_locked"):
-        raise _error(409, "当前阶段不能重开报名（仅投票开启前可重开）", "state_conflict")
-    sid = int(season["id"])
-    round_row = _load_round(conn, sid)
-    votes_exist = conn.execute(
-        text("SELECT 1 FROM captain_votes WHERE season_id = :sid LIMIT 1"),
-        {"sid": sid},
-    ).first()
-    if round_row is not None or votes_exist is not None:
-        raise _error(409, "投票已开启，不能重开报名", "state_conflict")
+def lock_initial_roster(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
+    """P9 canonical service name for the initial roster lock."""
+    return close_registration(conn, now_ms=now_ms)
 
-    conn.execute(
-        text(
-            "UPDATE seasons "
-            "   SET status = 'signup', registration_closed_at = NULL, "
-            "       score_lock_at = NULL "
-            " WHERE id = :id"
-        ),
-        {"id": sid},
+
+def reopen_registration(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
+    """Deprecated P9.1 legacy route: registration stays open; no-op rejection.
+
+    The old flow reset the season to ``signup`` and deleted resolved relations.
+    P9.1 keeps registration open all season and only freezes initial public /
+    vote snapshots, so this route must not clear or rewrite existing data.
+    """
+    _require_season(conn, for_update=True)
+    raise _error(
+        409,
+        "报名持续开放，重开报名已废弃；首轮名单锁定不会关闭后续报名",
+        "state_conflict",
     )
-    # Relations are resolved again when registration closes next time.
-    conn.execute(
-        text("DELETE FROM season_relations WHERE season_id = :sid"), {"sid": sid}
-    )
-    _audit(
-        conn,
-        "season.reopen_registration",
-        target_type="season",
-        target_id=sid,
-        now_ms=now,
-        payload={"season_id": sid, "previous_status": status},
-    )
-    return {
-        "ok": True,
-        "status": "signup",
-        "season_id": sid,
-        "previous_status": status,
-        "registration_closed_at": None,
-        "score_lock_at": None,
-    }
 
 
 def lock_score(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
@@ -1061,6 +1187,10 @@ def get_scoreboard(
     published = is_published(season)
 
     registered = queries.eligible_registered_players(conn, sid) if sid is not None else []
+    if published and sid is not None:
+        snapshot = _initial_lock_snapshot_ids(conn, sid)
+        if snapshot is not None:
+            registered = [r for r in registered if int(r["id"]) in snapshot[0]]
     listed = [_public_player_row(row) for row in registered] if published else []
 
     my_reports: list[dict[str, Any]] = []

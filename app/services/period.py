@@ -8,30 +8,33 @@ re-read the latest period row with ``SELECT ... FOR UPDATE`` on PostgreSQL
 (SQLite ``BEGIN IMMEDIATE`` already serialises writers) and then re-check the
 state before mutating anything.
 
-State machine (``periods.status``, requirements §5.2 / FR-4)
-------------------------------------------------------------
+State machine (``periods.status``, requirements §5.2 / FR-4, P9.1)
+-----------------------------------------------------------------
 ``idle`` --4/4 depart--> ``boarding``
-``boarding`` --4/4 close (>=16 pokemon)--> ``closed``
-``closed`` --3/4 reopen--> ``boarding``
-``boarding``/``closed`` --2/4 clear--> ``idle``
-``closed`` --4/4 start_draft--> ``drafting``
+``boarding`` --2/4 clear--> ``idle``
+``boarding`` --same-version 4/4 start_draft--> ``drafting``
+``drafting`` -> ``drafted`` -> ``settled`` (frozen snapshots)
+
+There is no separate ``closed`` / ``close`` / ``reopen`` state or action;
+``start_draft`` is the sole final confirmation and freeze entry point.
 
 Presence and acting captains (FR-3.10 / FR-4.2 / contract §2)
 -------------------------------------------------------------
 - ``period_captain_presence(period_id, player_id, present)``: every active
   formal captain and every substitute captain (full ``ranking`` ranks 5 and 6)
-  may click ``depart`` (present=1) / ``undepart`` (present=0); a missing row
-  means "not coming".
+  may click ``depart`` (present=1).  ``undepart`` (present=0) is allowed in
+  ``idle`` before launch, or for a non-seated substitute withdrawing acting
+  willingness in ``boarding`` while keeping their pokemon boarding row; a
+  seated captain leaves via ``jump``.  A missing row means "not coming".
 - Formal captains are the ``season_captains`` rows with ``status='active'``
   (this includes a substitute who was permanently promoted via
   ``elected_via='substitute'``).  For a non-idle period the formal/substitute
   sets are the period's **launch identity**: in-period withdraw/decline
   audits whose ``current_period_effect`` is ``deferred_to_next_period`` or
   ``frozen`` are rolled back in memory (undo promoted active player, restore
-  withdrawn/removed-active player) so ``boarding``/``closed``/``drafting``/
-  ``drafted`` display, seats, boarding, close, start-draft and substitute
-  eligibility stay stable; the promoted substitute applies from the next
-  period.  Only captain changes recorded **after** the latest completed
+  withdrawn/removed-active player) so ``boarding``/``drafting``/``drafted``
+  display, seats, boarding, start-draft and substitute eligibility stay
+  stable; the promoted substitute applies from the next period.  Only captain changes recorded **after** the latest completed
   launch (idle ``depart`` 4/4 -> ``boarding``) or completed ``clear``
   (``clear`` 2/4 -> ``idle``) audit are rolled back; an earlier launch's
   deferred change must not leak across a completed clear and re-launch.
@@ -46,24 +49,20 @@ Presence and acting captains (FR-3.10 / FR-4.2 / contract §2)
   ``app.rng.lot()`` tie-breaks, ``source='captain'|'acting'``,
   ``replaced_player_id`` = missing formal captain for an acting seat) and
   appends ``fill`` / ``evict`` rows to ``period_acting_captains``.
-- ``closed`` freezes ``period_captains`` and ``period_roster``: presence
-  changes during ``closed`` only touch ``period_captain_presence``.  Any seat
-  change after ``closed`` must go ``reopen -> recalc -> close``.  The recalc
-  also happens at the end of ``reopen`` so changes collected while closed take
-  effect.  ``drafting`` and later freeze all snapshots.
+- During ``boarding``, depart/undepart/jump recalculate seats immediately.
+  ``drafting`` and later freeze ``period_captains`` and the 20-player
+  ``period_roster`` snapshot written atomically by ``start_draft``.
 
-Epoch semantics (dev-plan §2.3)
--------------------------------
-``depart_epoch/close_epoch/reopen_epoch/clear_epoch/draft_epoch`` start at 0
-and only increase.  A click of action ``X`` is recorded in ``period_actions``
-with ``epoch = periods.<X>_epoch``.  Whenever an action reaches its threshold
-(``depart`` 4/4 -> ``idle->boarding``, ``close`` 4/4, ``reopen`` 3/4,
-``clear`` 2/4, ``start_draft`` 4/4) the state transition and ``+1`` of **all
-five** epoch columns happen in the same transaction; all older ballots become
-void.  Boarding seat recalculation (`depart` in ``boarding``/``closed`` and
-`undepart` before ``closed``) never resets epochs.  ``clear`` also resets
-presence / ``period_captains`` ("departure voided") while ``boarding_seq`` is
-never reset.
+Epoch semantics (dev-plan §2.3 / contract §2.1)
+-----------------------------------------------
+``depart_epoch/clear_epoch/draft_epoch`` start at 0 and only increase.
+``depart`` 4/4 launch, ``clear`` 2/4 and ``start_draft`` 4/4 transition
+increment all three in the same transaction.  ``draft_epoch`` additionally
+increments whenever the proposed lock list (seated captains by seed + ordered
+top-16 pokemon) changes during ``boarding``; queue-tail-only changes do not
+bump it.  ``period_actions`` rows are deduplicated per (period, action, epoch,
+captain); old versions remain as audit only.  Legacy ``close``/``reopen``
+actions are preserved as historical rows only.
 
 Action count display (``GET /api/period``)
 ------------------------------------------
@@ -71,21 +70,21 @@ For each action the payload exposes the current-epoch deduplicated click
 count.  The action whose threshold produced the current state ("just
 completed") instead reports the previous epoch (``epoch - 1``) count, i.e.
 ``4/4`` / ``3/3`` / ``2/2`` with the captains who clicked.  Current-action
-counts for ``close``/``reopen``/``clear``/``start_draft`` are intersected with
+counts for ``clear``/``start_draft`` are intersected with
 the current 在任 4 席 seats so a stale click from a seat holder who left is not
 counted; ``depart`` counts all formal/substitute clicks in the epoch.
 
 Boarding order & candidate slot freeze (FR-4.3)
 -----------------------------------------------
 ``boardings.seq`` comes from ``periods.boarding_seq`` (monotonic; never reset
-by clear or reopen).  Rows with ``status='on'`` are ordered by ``seq``; the
+by clear).  Rows with ``status='on'`` are ordered by ``seq``; the
 first 16 non-frozen rows are the on-board pokemon, the rest queue.  If an
 acting substitute already has a ``boardings`` row it is "frozen": excluded
 from both the 16 seats and the queue, so later queue members move up into the
 16 temporarily.  Evicting the substitute un-freezes the row and it returns to its
 original ``seq`` position (a temporary fill-in drops back to the queue); if the
-substitute remains seated until close the freeze is void and their boarding
-row is discarded while the temporary fill-in stays.
+substitute remains seated until ``start_draft`` the freeze is void and their
+boarding row is discarded while the temporary fill-in stays in the snapshot.
 
 Service payload shapes (JSON contract for the router/frontend)
 ------------------------------------
@@ -99,9 +98,8 @@ Service payload shapes (JSON contract for the router/frontend)
                  created_at} | null,
       "period": null | {
         "id", "season_id", "period_no", "status",
-        "depart_epoch", "close_epoch", "reopen_epoch", "clear_epoch",
-        "draft_epoch", "boarding_seq",
-        "departed_at", "closed_at", "draft_started_at", "drafted_at",
+        "depart_epoch", "clear_epoch", "draft_epoch", "boarding_seq",
+        "departed_at", "draft_started_at", "drafted_at",
         "settled_at", "created_at",
         "captains": [                     # 在任 4 席 (period_captains, seed order)
           {"player_id", "nickname", "seed_no", "source": "captain"|"acting",
@@ -128,33 +126,31 @@ Service payload shapes (JSON contract for the router/frontend)
           "frozen": [{"player_id", "nickname", "seq", "mmr", "sp",
                       "positions", "is_me", "frozen": true}]
         },
-        "roster": [                       # period_roster snapshot (closed+)
+        "roster": [                       # period_roster snapshot (drafting+)
           {"player_id", "nickname", "role": "captain"|"pokemon",
            "slot_no", "mmr", "sp"}
         ],
         "actions": {
-          "depart"|"close"|"reopen"|"clear"|"start_draft": {
+          "depart"|"clear"|"start_draft": {
             "key", "count", "required", "epoch", "completed", "allowed",
             "clicked_player_ids": [int],
             "captains": [{"player_id", "nickname", "clicked", ...}]
           }
         },
-        "action_counts": {"depart", "close", "reopen", "clear", "start_draft"}
+        "action_counts": {"depart", "clear", "start_draft"}
       },
-      "action_counts": {"depart": int, "close": int, "reopen": int,
-                        "clear": int, "start_draft": int},
+      "action_counts": {"depart": int, "clear": int, "start_draft": int},
       "last_action": null | {"action", "epoch", "count", "required",
                              "captain_id", "captain_ids", "at",
                              "status_after"},
-      "my_actions": {"depart": bool, "close": bool, "reopen": bool,
-                     "clear": bool, "start_draft": bool},
+      "my_actions": {"depart": bool, "clear": bool, "start_draft": bool},
       "my_role": null | "captain" | "substitute" | "player",
       "my": null | {"player_id", "nickname", "role", "period_role",
                     "seated", "present", "seed_no", "source",
                     "is_formal_captain", "is_substitute", "is_seated_captain",
                     "on_board", "queued", "frozen", "board_seq",
-                    "can_board", "can_leave", "can_depart", "can_undepart",
-                    "can_click_actions"}
+                    "can_board", "can_leave", "can_jump", "can_depart",
+                    "can_undepart", "can_click_actions"}
     }
 
 ``my`` / ``my_role`` are derived from the session cookie (``my`` is ``null``
@@ -192,27 +188,21 @@ from app.services import audit, players as players_service, queries, scoring
 CAPTAIN_SLOTS = 4
 SUBSTITUTE_RANKS = (5, 6)
 BOARDING_SLOTS = 16
-ACTIONS = ("depart", "close", "reopen", "clear", "start_draft")
+ACTIONS = ("depart", "clear", "start_draft")
 ACTION_REQUIRED: dict[str, int] = {
     "depart": 4,
-    "close": 4,
-    "reopen": 3,
     "clear": 2,
     "start_draft": 4,
 }
 EPOCH_COLUMNS: dict[str, str] = {
     "depart": "depart_epoch",
-    "close": "close_epoch",
-    "reopen": "reopen_epoch",
     "clear": "clear_epoch",
     "start_draft": "draft_epoch",
 }
 ACTION_ALLOWED_STATES: dict[str, frozenset[str]] = {
-    "depart": frozenset({"idle", "boarding", "closed"}),
-    "close": frozenset({"boarding"}),
-    "reopen": frozenset({"closed"}),
-    "clear": frozenset({"boarding", "closed"}),
-    "start_draft": frozenset({"closed"}),
+    "depart": frozenset({"idle", "boarding"}),
+    "clear": frozenset({"boarding"}),
+    "start_draft": frozenset({"boarding"}),
 }
 TERMINAL_SEASON_STATUSES = frozenset({"ended_early", "finished"})
 ELIGIBLE_PLAYER_STATUSES = ("registered", "active")
@@ -222,9 +212,9 @@ _SEASON_COLUMNS = (
     "ended_at, ended_reason, league_url, created_at"
 )
 _PERIOD_COLUMNS = (
-    "id, season_id, period_no, status, depart_epoch, close_epoch, "
-    "reopen_epoch, clear_epoch, draft_epoch, boarding_seq, departed_at, "
-    "closed_at, draft_started_at, drafted_at, settled_at, created_at"
+    "id, season_id, period_no, status, depart_epoch, clear_epoch, "
+    "draft_epoch, boarding_seq, departed_at, draft_started_at, drafted_at, "
+    "settled_at, created_at"
 )
 
 
@@ -520,7 +510,7 @@ def _deferred_captain_change_events(
 
     These audit rows are recorded by :mod:`app.services.ops` when a captain
     withdraws or a substitute declines while the current period is already
-    underway (``boarding``/``closed``/``drafting``/``drafted``/``settled``)
+    underway (``boarding``/``drafting``/``drafted``/``settled``)
     or the season ends early.  They are rolled back in memory so the current
     period keeps its launch formal/substitute identity.
 
@@ -895,6 +885,149 @@ def _boarding_rows(
     return out
 
 
+def _live_board_split(
+    conn: Connection, period_id: int, ctx: dict[str, Any]
+) -> dict[str, Any]:
+    """Split live ``boardings`` rows into on-board/queue/frozen for the period.
+
+    P9.1: ``boarding`` uses the live ordered list.  Frozen rows (seated acting
+    captains who had previously boarded as pokemon) are excluded from the 16
+    seats and the queue; their original seq is preserved so they restore
+    automatically if evicted.  Formal captains never board.
+    """
+    raw_rows = _boarding_rows(conn, period_id, ctx["eligible_ids"])
+    seats = _load_period_captains(conn, period_id)
+    seat_ids = {int(s["player_id"]) for s in seats}
+    formal_ids = {int(x) for x in ctx["formal_ids"]}
+    visible: list[dict[str, Any]] = []
+    for row in raw_rows:
+        pid = int(row["player_id"])
+        if pid in formal_ids:
+            continue
+        entry = dict(row)
+        entry["player_id"] = pid
+        visible.append(entry)
+    frozen = [r for r in visible if int(r["player_id"]) in seat_ids]
+    unfrozen = [r for r in visible if int(r["player_id"]) not in seat_ids]
+    return {
+        "seats": seats,
+        "seat_ids": seat_ids,
+        "formal_ids": formal_ids,
+        "visible": visible,
+        "frozen": frozen,
+        "unfrozen": unfrozen,
+        "on_board": unfrozen[:BOARDING_SLOTS],
+        "queue": unfrozen[BOARDING_SLOTS:],
+    }
+
+
+def _draft_list_signature(
+    conn: Connection, period_id: int, season_id: int
+) -> tuple[Any, ...] | None:
+    """Identity of the proposed lock list while ``boarding`` (P9.1).
+
+    Captains are compared by (seed_no, player_id) in seed order; pokemon by
+    the player ids of the top 16 unfrozen onboard rows in boarding order.
+    Queue-only changes leave this signature unchanged.
+    """
+    period = _load_period_row(conn, period_id)
+    if period is None or period["status"] != "boarding":
+        return None
+    ctx = _load_captain_context(conn, season_id, period)
+    seats = _load_period_captains(conn, period_id)
+    seat_sig = tuple(
+        (int(seat["seed_no"]), int(seat["player_id"]))
+        for seat in sorted(seats, key=lambda s: int(s["seed_no"]))
+    )
+    split = _live_board_split(conn, period_id, ctx)
+    pokemon_sig = tuple(int(row["player_id"]) for row in split["on_board"])
+    return seat_sig, pokemon_sig
+
+
+def _bump_draft_epoch_if_changed(
+    conn: Connection,
+    period_id: int,
+    season_id: int,
+    before: tuple[Any, ...] | None,
+) -> bool:
+    """Increment ``draft_epoch`` once when the proposed list changed."""
+    if before is None:
+        return False
+    after = _draft_list_signature(conn, period_id, season_id)
+    if after is None or after == before:
+        return False
+    conn.execute(
+        text(
+            "UPDATE periods SET draft_epoch = draft_epoch + 1 WHERE id = :pid"
+        ),
+        {"pid": int(period_id)},
+    )
+    return True
+
+
+def capture_proposed_list(
+    conn: Connection, season_id: int
+) -> tuple[int, tuple[Any, ...]] | None:
+    """Capture (period_id, signature) before an external list-changing write."""
+    period = _load_period(conn, int(season_id))
+    if period is None or period["status"] != "boarding":
+        return None
+    sig = _draft_list_signature(conn, int(period["id"]), int(season_id))
+    if sig is None:
+        return None
+    return int(period["id"]), sig
+
+
+def bump_proposed_list_version(
+    conn: Connection,
+    season_id: int,
+    before: tuple[int, tuple[Any, ...]] | None,
+) -> bool:
+    """Bump draft_epoch if the proposed lock list changed since ``before``.
+
+    Used by ops paths (e.g. player anonymization, captain decline) that mutate
+    eligibility or seats outside the player-facing period actions.
+    """
+    if before is None:
+        return False
+    period_id, old_sig = before
+    period = _load_period_row(conn, int(period_id))
+    if period is None or period["status"] != "boarding":
+        return False
+    new_sig = _draft_list_signature(conn, int(period_id), int(season_id))
+    if new_sig is None or new_sig == old_sig:
+        return False
+    conn.execute(
+        text("UPDATE periods SET draft_epoch = draft_epoch + 1 WHERE id = :pid"),
+        {"pid": int(period_id)},
+    )
+    return True
+
+
+def _record_boarding_event(
+    conn: Connection,
+    period_id: int,
+    player_id: int,
+    action: str,
+    seq: int,
+    now_db: str,
+) -> None:
+    conn.execute(
+        text(
+            "INSERT INTO boarding_events "
+            "  (period_id, player_id, action, seq, created_at) "
+            "VALUES (:pid, :player_id, :action, :seq, :created_at)"
+        ),
+        {
+            "pid": int(period_id),
+            "player_id": int(player_id),
+            "action": action,
+            "seq": int(seq),
+            "created_at": now_db,
+        },
+    )
+
+
 def _roster_rows(conn: Connection, period_id: int) -> list[dict[str, Any]]:
     rows = conn.execute(
         text(
@@ -1125,11 +1258,25 @@ def _recompute_seats(
     return _write_seats(conn, period_id, seats, mmr_by_id, now_db)
 
 
+def recompute_seats_without_version_bump(
+    conn: Connection, period_id: int, season_id: int, now_db: str
+) -> dict[str, Any]:
+    """Recalc seats only; caller is responsible for the single epoch bump."""
+    return _recompute_seats(conn, period_id, season_id, now_db)
+
+
 def recompute_seats(
     conn: Connection, period_id: int, season_id: int, now_db: str
 ) -> dict[str, Any]:
-    """Public wrapper: recalc 在任 4 席 from presence (ops captain changes)."""
-    return _recompute_seats(conn, period_id, season_id, now_db)
+    """Public wrapper: recalc 在任 4 席 from presence (ops captain changes).
+
+    In ``boarding`` any change to the proposed lock list bumps ``draft_epoch``
+    in the same transaction so open confirmation panels become stale.
+    """
+    before = _draft_list_signature(conn, period_id, season_id)
+    result = _recompute_seats(conn, period_id, season_id, now_db)
+    _bump_draft_epoch_if_changed(conn, period_id, season_id, before)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1313,11 +1460,11 @@ def _require_captain_actor(
     """Enforce captain permissions.
 
     ``depart``/``undepart``: any active formal captain or substitute may click.
-    Seat actions (``close``/``reopen``/``clear``/``start_draft``): the actor
-    must be in the current ``period_captains`` seats; when no seats exist yet
-    (e.g. an idle period) formal captains / substitutes are treated as
-    captain-capable so the state machine can return ``409`` instead of
-    ``403`` for legitimate captains.
+    Seat actions (``clear`` / ``start_draft``): the actor must be in the
+    current ``period_captains`` seats; when no seats exist yet (e.g. an idle
+    period) formal captains / substitutes are treated as captain-capable so
+    the state machine can return ``409`` instead of ``403`` for legitimate
+    captains.
     """
     pid = int(player_id)
     if not for_seat_action:
@@ -1341,45 +1488,47 @@ def _require_captain_actor(
 def _last_action_info(
     conn: Connection, period: dict[str, Any], epochs: dict[str, int]
 ) -> dict[str, Any] | None:
-    max_epoch = max(epochs.values()) if epochs else 0
-    if max_epoch <= 0:
-        return None
-    previous = max_epoch - 1
-    row = conn.execute(
+    """Latest completed state-transition action from the append-only audit."""
+    rows = conn.execute(
         text(
-            "SELECT action, epoch, captain_id, created_at "
-            "  FROM period_actions "
-            " WHERE period_id = :pid AND epoch = :epoch "
-            " ORDER BY id DESC LIMIT 1"
+            "SELECT action, actor_id, payload, created_at "
+            "  FROM audit_logs "
+            " WHERE actor_type = 'player' AND action LIKE 'period.%' "
+            "   AND target_type = 'period' AND target_id = :pid "
+            "   AND payload LIKE '%valid_clicker_ids%' "
+            " ORDER BY id DESC LIMIT 80"
         ),
-        {"pid": int(period["id"]), "epoch": previous},
-    ).mappings().first()
-    if row is None:
-        return None
-    action = str(row["action"])
-    recorded = _completed_action_audit(conn, int(period["id"]), action, previous)
-    if recorded is not None:
-        clickers = recorded["valid_clicker_ids"]
-        actor_id = (
-            int(recorded["actor_id"])
-            if recorded["actor_id"] is not None
-            else int(row["captain_id"])
-        )
-        at = recorded["created_at"] or row["created_at"]
-    else:
-        clickers = _action_clickers(conn, int(period["id"]), action, previous)
-        actor_id = int(row["captain_id"])
-        at = row["created_at"]
-    return {
-        "action": action,
-        "epoch": previous,
-        "count": len(clickers),
-        "required": ACTION_REQUIRED.get(action, 0),
-        "captain_id": actor_id,
-        "captain_ids": clickers,
-        "at": at,
-        "status_after": period["status"],
-    }
+        {"pid": int(period["id"])},
+    ).mappings().all()
+    for row in rows:
+        action = str(row["action"]).split(".", 1)[-1]
+        if action not in ACTIONS:
+            continue
+        payload = _json_loads(row.get("payload"), {})
+        if not isinstance(payload, dict):
+            continue
+        clickers: Any
+        if action == "depart":
+            if payload.get("transitioned") is not True:
+                continue
+            clickers = payload.get("valid_clicker_ids")
+        else:
+            clickers = payload.get("valid_clicker_ids")
+        if not isinstance(clickers, list) or not clickers:
+            continue
+        return {
+            "action": action,
+            "epoch": int(payload.get("epoch", 0)),
+            "count": len(clickers),
+            "required": ACTION_REQUIRED.get(action, 0),
+            "captain_id": (
+                int(row["actor_id"]) if row["actor_id"] is not None else None
+            ),
+            "captain_ids": [int(x) for x in clickers],
+            "at": row["created_at"],
+            "status_after": payload.get("status_after", period["status"]),
+        }
+    return None
 
 
 def _empty_action_counts() -> dict[str, int]:
@@ -1433,6 +1582,7 @@ def _build_my_basic(
         "board_seq": None,
         "can_board": False,
         "can_leave": False,
+        "can_jump": False,
         "can_depart": False,
         "can_undepart": False,
         "can_click_actions": False,
@@ -1582,30 +1732,27 @@ def _build_state(
             }
         )
 
-    # Boarding list (seated acting captains freeze their existing rows).
+    # Live boarding list: ``boarding`` uses current boardings.  Only
+    # drafting and later are frozen to the period_roster written atomically by
+    # start_draft (P9.1: sole freeze point; no closed state).
     formal_ids = ctx["formal_ids"]
     roster_snapshot = _roster_rows(conn, period_id)
-    raw_rows = _boarding_rows(conn, period_id, ctx["eligible_ids"])
+    split = _live_board_split(conn, period_id, ctx)
     visible_rows: list[dict[str, Any]] = []
-    for row in raw_rows:
-        if int(row["player_id"]) in formal_ids:
-            continue
+    for row in split["visible"]:
         entry = dict(row)
-        entry["player_id"] = int(row["player_id"])
-        entry["is_me"] = viewer_id is not None and entry["player_id"] == viewer_id
+        entry["is_me"] = viewer_id is not None and int(entry["player_id"]) == viewer_id
         visible_rows.append(entry)
-    frozen_rows = [r for r in visible_rows if r["player_id"] in seat_ids]
-    unfrozen_rows = [r for r in visible_rows if r["player_id"] not in seat_ids]
+    frozen_rows = split["frozen"]
     roster_pokemon = [r for r in roster_snapshot if r["role"] == "pokemon"]
-    closed_frozen = period["status"] in (
-        "closed",
+    frozen_display = period["status"] in (
         "drafting",
         "drafted",
         "settled",
     ) and len(roster_pokemon) == BOARDING_SLOTS
-    if closed_frozen:
-        # closed 起唯一数据源是 period_roster：按快照 ID/slot/MMR/SP 构建
-        # 车上 16 人；昵称跟随 players 当前值（匿名化同步），排队者不递进。
+    if frozen_display:
+        # drafting+ 唯一数据源是 start_draft 写入的 period_roster：按快照
+        # ID/slot/MMR/SP 构建车上 16 人；昵称跟随 players 当前值（匿名化同步）。
         roster_pids = [int(r["player_id"]) for r in roster_pokemon]
         roster_info = _fetch_players(conn, roster_pids)
         seq_by_pid = {
@@ -1631,11 +1778,11 @@ def _build_state(
             )
         roster_pid_set = set(roster_pids)
         queue_rows = [
-            row for row in unfrozen_rows if row["player_id"] not in roster_pid_set
+            row for row in split["unfrozen"] if row["player_id"] not in roster_pid_set
         ]
     else:
-        on_board_rows = unfrozen_rows[:BOARDING_SLOTS]
-        queue_rows = unfrozen_rows[BOARDING_SLOTS:]
+        on_board_rows = split["on_board"]
+        queue_rows = split["queue"]
 
     on_board_out: list[dict[str, Any]] = []
     for idx, row in enumerate(on_board_rows, start=1):
@@ -1648,7 +1795,7 @@ def _build_state(
                 "mmr": int(row["mmr"]),
                 "sp": int(row["sp"]),
                 "positions": row["positions"],
-                "is_me": bool(row["is_me"]),
+                "is_me": viewer_id is not None and int(row["player_id"]) == viewer_id,
                 "frozen": False,
             }
         )
@@ -1660,7 +1807,7 @@ def _build_state(
             "mmr": int(row["mmr"]),
             "sp": int(row["sp"]),
             "positions": row["positions"],
-            "is_me": bool(row["is_me"]),
+            "is_me": viewer_id is not None and int(row["player_id"]) == viewer_id,
             "frozen": False,
         }
         for row in queue_rows
@@ -1673,7 +1820,7 @@ def _build_state(
             "mmr": int(row["mmr"]),
             "sp": int(row["sp"]),
             "positions": row["positions"],
-            "is_me": bool(row["is_me"]),
+            "is_me": viewer_id is not None and int(row["player_id"]) == viewer_id,
             "frozen": True,
         }
         for row in frozen_rows
@@ -1691,8 +1838,7 @@ def _build_state(
             # The "来/不来" two-state presence table is authoritative for
             # depart: undepart withdraws a ballot without touching the
             # append-only period_actions log, so count/flags derive from
-            # presence (in closed, presence changes do not alter the frozen
-            # period_captains snapshot but still define who is "来").
+            # presence.
             clicker_ids = [
                 int(item["player_id"])
                 for item in (*ctx["formal"], *ctx["substitutes"])
@@ -1703,7 +1849,7 @@ def _build_state(
             completed = bool(
                 last_action is not None
                 and last_action["action"] == "depart"
-                and period["status"] == "boarding"
+                and period["status"] in ("boarding", "drafting", "drafted", "settled")
                 and count >= CAPTAIN_SLOTS
             )
             epoch_used = (
@@ -1804,7 +1950,11 @@ def _build_state(
         for action in ACTIONS
     }
 
-    roster_out = roster_snapshot
+    roster_out = (
+        roster_snapshot
+        if period["status"] in ("drafting", "drafted", "settled")
+        else []
+    )
 
     my_detail: dict[str, Any] | None = None
     if viewer_row is not None and my_role is not None:
@@ -1825,7 +1975,7 @@ def _build_state(
         status = period["status"]
         can_depart = bool(
             writable
-            and status in ("idle", "boarding", "closed")
+            and status in ("idle", "boarding")
             and my_role in ("captain", "substitute")
         )
         joined_board = board_entry is not None
@@ -1837,13 +1987,29 @@ def _build_state(
             and not frozen
             and not joined_board
         )
+        # P9.1: queued players leave (下车); the seated captains and the top 16
+        # onboard pokemon jump (跳车).  Leaving and jumping are never silently
+        # upgraded into each other; the API returns 409 on a conflicting click.
         can_leave = bool(
             writable
             and status == "boarding"
             and my_role != "captain"
             and not seated
             and not frozen
-            and joined_board
+            and queued
+        )
+        can_jump = bool(
+            writable
+            and status == "boarding"
+            and (
+                (seated and my_role in ("captain", "substitute"))
+                or (
+                    my_role != "captain"
+                    and not seated
+                    and not frozen
+                    and on_board
+                )
+            )
         )
         my_detail = {
             "player_id": vid,
@@ -1874,10 +2040,22 @@ def _build_state(
             ),
             "can_board": can_board,
             "can_leave": can_leave,
+            "can_jump": can_jump,
             "can_depart": can_depart,
-            "can_undepart": bool(can_depart and vid in present_ids),
+            "can_undepart": bool(
+                writable
+                and vid in present_ids
+                and (
+                    (status == "idle" and my_role in ("captain", "substitute"))
+                    or (
+                        status == "boarding"
+                        and my_role == "substitute"
+                        and not seated
+                    )
+                )
+            ),
             "can_click_actions": bool(
-                seated and writable and status in ("idle", "boarding", "closed")
+                seated and writable and status == "boarding"
             ),
         }
 
@@ -1887,13 +2065,10 @@ def _build_state(
         "period_no": int(period["period_no"]),
         "status": period["status"],
         "depart_epoch": int(period["depart_epoch"]),
-        "close_epoch": int(period["close_epoch"]),
-        "reopen_epoch": int(period["reopen_epoch"]),
         "clear_epoch": int(period["clear_epoch"]),
         "draft_epoch": int(period["draft_epoch"]),
         "boarding_seq": int(period["boarding_seq"]),
         "departed_at": period.get("departed_at"),
-        "closed_at": period.get("closed_at"),
         "draft_started_at": period.get("draft_started_at"),
         "drafted_at": period.get("drafted_at"),
         "settled_at": period.get("settled_at"),
@@ -1906,7 +2081,7 @@ def _build_state(
             "on_board_count": len(on_board_out),
             "total_on_count": (
                 len(on_board_rows) + len(queue_rows) + len(frozen_rows)
-                if closed_frozen
+                if frozen_display
                 else len(visible_rows)
             ),
             "on_board": on_board_out,
@@ -1954,7 +2129,7 @@ def _write_response(
 
 
 # ---------------------------------------------------------------------------
-# Writes: board / leave (FR-4.3)
+# Writes: board / leave / jump (FR-4.3)
 # ---------------------------------------------------------------------------
 
 
@@ -1973,25 +2148,62 @@ def _ensure_boardable_actor(
         raise _error(403, "当期在任话事人不占宝可梦名额，不能上车/下车", "forbidden")
 
 
-def board(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[str, Any]:
-    """POST /api/period/board — join the ordered boarding list."""
-    now = _now_ms(now_ms)
-    now_db = _iso_from_ms(now)
-    season, period = _load_for_write(conn)
-    pid = int(player_id)
-    _require_eligible_player(conn, pid, int(season["id"]))
-    period_id = int(period["id"])
-    _ensure_boardable_actor(conn, int(season["id"]), period, pid)
-    if period["status"] != "boarding":
-        raise _error(409, "未发车或已关车门，不能上车", "state_conflict")
-
+def _boarding_row(
+    conn: Connection, period_id: int, player_id: int
+) -> dict[str, Any] | None:
     row = conn.execute(
         text(
             "SELECT status, seq FROM boardings "
             " WHERE period_id = :pid AND player_id = :player_id"
         ),
-        {"pid": period_id, "player_id": pid},
+        {"pid": int(period_id), "player_id": int(player_id)},
     ).mappings().first()
+    return dict(row) if row is not None else None
+
+
+def _deactivate_boarding_row(
+    conn: Connection, period_id: int, player_id: int, now_db: str
+) -> None:
+    conn.execute(
+        text(
+            "UPDATE boardings "
+            "   SET status = 'off', updated_at = :updated_at "
+            " WHERE period_id = :pid AND player_id = :player_id"
+        ),
+        {"pid": int(period_id), "player_id": int(player_id), "updated_at": now_db},
+    )
+
+
+def _clear_boarding_row(
+    conn: Connection, period_id: int, player_id: int
+) -> None:
+    """Remove a seated captain's row at freeze/anonymize time."""
+    conn.execute(
+        text(
+            "DELETE FROM boardings "
+            " WHERE period_id = :pid AND player_id = :player_id"
+        ),
+        {"pid": int(period_id), "player_id": int(player_id)},
+    )
+
+
+def board(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[str, Any]:
+    """POST /api/period/board — join the ordered boarding list in boarding."""
+    now = _now_ms(now_ms)
+    now_db = _iso_from_ms(now)
+    season, period = _load_for_write(conn)
+    pid = int(player_id)
+    _require_eligible_player(conn, pid, int(season["id"]))
+    season_id = int(season["id"])
+    period_id = int(period["id"])
+    _ensure_boardable_actor(conn, season_id, period, pid)
+    if period["status"] == "idle":
+        raise _error(409, "尚未发车，不能上车", "state_conflict")
+    if period["status"] != "boarding":
+        raise _error(409, "已开始选人，名单已冻结，不能再上车", "state_conflict")
+
+    before = _draft_list_signature(conn, period_id, season_id)
+    row = _boarding_row(conn, period_id, pid)
     changed = False
     seq: int | None = None
     if row is not None and row["status"] == "on":
@@ -2033,15 +2245,16 @@ def board(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[s
                     "updated_at": now_db,
                 },
             )
-        conn.execute(
-            text(
-                "INSERT INTO boarding_events "
-                "  (period_id, player_id, action, seq, created_at) "
-                "VALUES (:pid, :player_id, 'board', :seq, :created_at)"
-            ),
-            {"pid": period_id, "player_id": pid, "seq": seq, "created_at": now_db},
-        )
+        _record_boarding_event(conn, period_id, pid, "board", seq, now_db)
         changed = True
+        # New registrants resolve their relations before their first
+        # participating (not-yet-started) period; append-only.
+        from app.services import season as season_service
+
+        season_service.resolve_new_participant_relations(
+            conn, season, period, [pid], now_db=now_db
+        )
+        _bump_draft_epoch_if_changed(conn, period_id, season_id, before)
 
     _audit_period_action(
         conn,
@@ -2057,45 +2270,45 @@ def board(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[s
 
 
 def leave(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[str, Any]:
-    """POST /api/period/leave — leave the boarding list (re-board goes to tail)."""
+    """POST /api/period/leave — queued player exits (下车) during boarding."""
     now = _now_ms(now_ms)
     now_db = _iso_from_ms(now)
     season, period = _load_for_write(conn)
     pid = int(player_id)
     _require_eligible_player(conn, pid, int(season["id"]))
+    season_id = int(season["id"])
     period_id = int(period["id"])
-    _ensure_boardable_actor(conn, int(season["id"]), period, pid)
+    ctx = _load_captain_context(conn, season_id, period)
+    _ensure_boardable_actor(conn, season_id, period, pid)
+    if period["status"] == "idle":
+        raise _error(409, "尚未发车，不能下车", "state_conflict")
     if period["status"] != "boarding":
-        raise _error(409, "未发车或已关车门，不能下车", "state_conflict")
+        raise _error(409, "已开始选人，名单已冻结，不能下车或改名单", "state_conflict")
 
-    row = conn.execute(
-        text(
-            "SELECT status, seq FROM boardings "
-            " WHERE period_id = :pid AND player_id = :player_id"
-        ),
-        {"pid": period_id, "player_id": pid},
-    ).mappings().first()
+    split = _live_board_split(conn, period_id, ctx)
+    queue_ids = {int(r["player_id"]) for r in split["queue"]}
+    on_board_ids = {int(r["player_id"]) for r in split["on_board"]}
+    row = _boarding_row(conn, period_id, pid)
+    active = row is not None and row["status"] == "on"
+    if active and pid in on_board_ids:
+        raise _error(409, "你已在车上，离车请使用跳车", "state_conflict")
+    if active and pid not in queue_ids:
+        raise _error(409, "你当前不处于排队状态，不能下车", "state_conflict")
+
+    before = _draft_list_signature(conn, period_id, season_id)
     changed = False
     seq: int | None = None
-    if row is not None and row["status"] == "on":
+    if active:
         seq = int(row["seq"])
-        conn.execute(
-            text(
-                "UPDATE boardings "
-                "   SET status = 'off', updated_at = :updated_at "
-                " WHERE period_id = :pid AND player_id = :player_id"
-            ),
-            {"pid": period_id, "player_id": pid, "updated_at": now_db},
+        willingness_cleared = _clear_captain_willingness(
+            conn, period_id, pid, ctx, now_db
         )
-        conn.execute(
-            text(
-                "INSERT INTO boarding_events "
-                "  (period_id, player_id, action, seq, created_at) "
-                "VALUES (:pid, :player_id, 'leave', :seq, :created_at)"
-            ),
-            {"pid": period_id, "player_id": pid, "seq": seq, "created_at": now_db},
-        )
+        _deactivate_boarding_row(conn, period_id, pid, now_db)
+        if willingness_cleared:
+            _recompute_seats(conn, period_id, season_id, now_db, period=period)
+        _record_boarding_event(conn, period_id, pid, "leave", seq, now_db)
         changed = True
+        _bump_draft_epoch_if_changed(conn, period_id, season_id, before)
 
     _audit_period_action(
         conn,
@@ -2108,6 +2321,125 @@ def leave(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[s
         extra={"seq": seq},
     )
     return _write_response(conn, "leave", changed, pid, now)
+
+
+def _clear_captain_willingness(
+    conn: Connection,
+    period_id: int,
+    pid: int,
+    ctx: dict[str, Any],
+    now_db: str,
+) -> bool:
+    """Clear a captain/substitute presence when they leave/jump as pokemon."""
+    if pid not in ctx["formal_ids"] and pid not in ctx["substitute_ids"]:
+        return False
+    row = conn.execute(
+        text(
+            "SELECT present FROM period_captain_presence "
+            " WHERE period_id = :pid AND player_id = :player_id"
+        ),
+        {"pid": int(period_id), "player_id": int(pid)},
+    ).mappings().first()
+    if row is None or int(row["present"]) != 1:
+        return False
+    _upsert_presence(conn, period_id, pid, 0, now_db)
+    return True
+
+
+def _captain_jump(
+    conn: Connection,
+    season: dict[str, Any],
+    period: dict[str, Any],
+    ctx: dict[str, Any],
+    pid: int,
+    now: int,
+    now_db: str,
+) -> dict[str, Any]:
+    """Seated captain 跳车 in boarding: clear presence + retained slot, recalc seats."""
+    season_id = int(season["id"])
+    period_id = int(period["id"])
+    before = _draft_list_signature(conn, period_id, season_id)
+    board_row = _boarding_row(conn, period_id, pid)
+    event_seq = 0
+    if board_row is not None and board_row["status"] == "on":
+        event_seq = int(board_row["seq"])
+    _upsert_presence(conn, period_id, pid, 0, now_db)
+    _deactivate_boarding_row(conn, period_id, pid, now_db)
+    _record_boarding_event(conn, period_id, pid, "jump", event_seq, now_db)
+    _recompute_seats(conn, period_id, season_id, now_db, period=period)
+    _bump_draft_epoch_if_changed(conn, period_id, season_id, before)
+    _audit_period_action(
+        conn,
+        "jump",
+        pid,
+        period,
+        now_db,
+        changed=True,
+        status_after=period["status"],
+        extra={"seq": event_seq, "captain": True},
+    )
+    return _write_response(conn, "jump", True, pid, now)
+
+
+def jump(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[str, Any]:
+    """POST /api/period/jump — 跳车 in boarding.
+
+    Seated captains (formal or acting) jump and trigger an automatic seat
+    recalculation (formal first, then substitutes by rank).  On-board top-16
+    pokemon jump and release their slot to the next queued player.  Queued
+    players must use ``leave`` and receive 409 here; no silent upgrade.
+    """
+    now = _now_ms(now_ms)
+    now_db = _iso_from_ms(now)
+    season, period = _load_for_write(conn)
+    pid = int(player_id)
+    _require_eligible_player(conn, pid, int(season["id"]))
+    season_id = int(season["id"])
+    period_id = int(period["id"])
+    ctx = _load_captain_context(conn, season_id, period)
+    status = period["status"]
+    if status == "idle":
+        raise _error(409, "尚未发车，不能跳车", "state_conflict")
+    if status != "boarding":
+        raise _error(409, "已开始选人，名单已冻结，不能跳车", "state_conflict")
+
+    seats = _load_period_captains(conn, period_id)
+    seat_ids = {int(s["player_id"]) for s in seats}
+    if pid in seat_ids:
+        return _captain_jump(conn, season, period, ctx, pid, now, now_db)
+    if pid in ctx["formal_ids"]:
+        raise _error(409, "你当前不在任，不能跳车", "state_conflict")
+
+    _ensure_boardable_actor(conn, season_id, period, pid)
+    split = _live_board_split(conn, period_id, ctx)
+    on_board_ids = {int(r["player_id"]) for r in split["on_board"]}
+    row = _boarding_row(conn, period_id, pid)
+    if row is None or row["status"] != "on":
+        raise _error(409, "你当前不在车上，不能跳车", "state_conflict")
+    if pid not in on_board_ids:
+        raise _error(409, "你当前在排队，退出排队请使用下车", "state_conflict")
+
+    before = _draft_list_signature(conn, period_id, season_id)
+    seq = int(row["seq"])
+    willingness_cleared = _clear_captain_willingness(
+        conn, period_id, pid, ctx, now_db
+    )
+    _deactivate_boarding_row(conn, period_id, pid, now_db)
+    if willingness_cleared:
+        _recompute_seats(conn, period_id, season_id, now_db, period=period)
+    _record_boarding_event(conn, period_id, pid, "jump", seq, now_db)
+    _bump_draft_epoch_if_changed(conn, period_id, season_id, before)
+    _audit_period_action(
+        conn,
+        "jump",
+        pid,
+        period,
+        now_db,
+        changed=True,
+        status_after=period["status"],
+        extra={"seq": seq},
+    )
+    return _write_response(conn, "jump", True, pid, now)
 
 
 # ---------------------------------------------------------------------------
@@ -2168,7 +2500,7 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
     _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=False)
     status = period["status"]
     if status in ("drafting", "drafted", "settled"):
-        raise _error(409, "已开始选人，不能发车或取消来", "state_conflict")
+        raise _error(409, "已开始选人，名单已冻结，不能发车或跳车", "state_conflict")
 
     epoch = int(period["depart_epoch"])
     action_exists = (
@@ -2194,6 +2526,7 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
     changed = False
     transitioned = False
     transition_clickers: list[int] | None = None
+    before = _draft_list_signature(conn, period_id, season_id)
 
     if status == "idle":
         # In idle a present captain must also have an action row in the current
@@ -2215,8 +2548,6 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
                         "UPDATE periods "
                         "   SET status = 'boarding', departed_at = :departed_at, "
                         "       depart_epoch = depart_epoch + 1, "
-                        "       close_epoch = close_epoch + 1, "
-                        "       reopen_epoch = reopen_epoch + 1, "
                         "       clear_epoch = clear_epoch + 1, "
                         "       draft_epoch = draft_epoch + 1 "
                         " WHERE id = :pid AND status = 'idle'"
@@ -2228,15 +2559,13 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
                 transitioned = True
                 transition_clickers = sorted(seat_ids_now)
                 changed = True
-    else:
-        # boarding: recalc seats on presence change; closed: presence only
-        # (the snapshot stays frozen until reopen -> recalc -> close).
+    else:  # boarding
         if not was_present:
             _upsert_presence(conn, period_id, pid, 1, now_db)
             _record_action(conn, period_id, "depart", epoch, pid, now_db)
+            _recompute_seats(conn, period_id, season_id, now_db, period=period)
+            _bump_draft_epoch_if_changed(conn, period_id, season_id, before)
             changed = True
-            if status == "boarding":
-                _recompute_seats(conn, period_id, season_id, now_db, period=period)
 
     fresh = _load_period_fresh(conn, period_id)
     depart_extra: dict[str, Any] = {
@@ -2259,7 +2588,13 @@ def depart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[
 
 
 def undepart(conn: Connection, player_id: int, now_ms: int | None = None) -> dict[str, Any]:
-    """POST /api/period/undepart — present=0 before drafting."""
+    """POST /api/period/undepart.
+
+    Allowed only before launch (idle withdrawal) or for a non-seated
+    substitute withdrawing acting willingness in boarding (keeping their
+    pokemon boarding row/seq).  Seated captains in boarding must use ``jump``;
+    the endpoint returns 409 rather than silently upgrading the action.
+    """
     now = _now_ms(now_ms)
     now_db = _iso_from_ms(now)
     season, period = _load_for_write(conn)
@@ -2271,8 +2606,10 @@ def undepart(conn: Connection, player_id: int, now_ms: int | None = None) -> dic
     _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=False)
     status = period["status"]
     if status in ("drafting", "drafted", "settled"):
-        raise _error(409, "已开始选人，不能取消来", "state_conflict")
+        raise _error(409, "已开始选人，名单已冻结，不能撤回或跳车", "state_conflict")
 
+    seats = _load_period_captains(conn, period_id)
+    seat_ids = {int(s["player_id"]) for s in seats}
     presence_row = conn.execute(
         text(
             "SELECT present FROM period_captain_presence "
@@ -2282,12 +2619,25 @@ def undepart(conn: Connection, player_id: int, now_ms: int | None = None) -> dic
     ).mappings().first()
     was_present = presence_row is not None and int(presence_row["present"]) == 1
     changed = False
-    if was_present:
-        _upsert_presence(conn, period_id, pid, 0, now_db)
-        changed = True
-        if status in ("idle", "boarding"):
+    before = _draft_list_signature(conn, period_id, season_id)
+
+    if status == "idle":
+        if was_present:
+            _upsert_presence(conn, period_id, pid, 0, now_db)
             _recompute_seats(conn, period_id, season_id, now_db, period=period)
-        # closed: only presence changes; snapshot frozen until reopen.
+            changed = True
+    else:  # boarding
+        if pid in seat_ids:
+            raise _error(
+                409, "你已在任话事人席位，离任请使用跳车", "state_conflict"
+            )
+        if pid not in ctx["substitute_ids"]:
+            raise _error(409, "仅未在任候补话事人可单独撤回顶班意愿", "state_conflict")
+        if was_present:
+            _upsert_presence(conn, period_id, pid, 0, now_db)
+            _recompute_seats(conn, period_id, season_id, now_db, period=period)
+            _bump_draft_epoch_if_changed(conn, period_id, season_id, before)
+            changed = True
 
     fresh = _load_period_fresh(conn, period_id)
     _audit_period_action(
@@ -2298,12 +2648,13 @@ def undepart(conn: Connection, player_id: int, now_ms: int | None = None) -> dic
         now_db,
         changed=changed,
         status_after=fresh["status"],
+        extra={"kept_board_row": status == "boarding"},
     )
     return _write_response(conn, "undepart", changed, pid, now)
 
 
 # ---------------------------------------------------------------------------
-# Writes: close / reopen / clear / start_draft
+# Writes: clear / start_draft (P9.1)
 # ---------------------------------------------------------------------------
 
 
@@ -2350,10 +2701,10 @@ def _write_roster_snapshot(
         )
 
 
-def close_period(
+def clear_period(
     conn: Connection, player_id: int, now_ms: int | None = None
 ) -> dict[str, Any]:
-    """POST /api/period/close — 4/4 seated captains, >=16 pokemon, snapshot."""
+    """POST /api/period/clear — 2/4 seated captains in boarding -> idle."""
     now = _now_ms(now_ms)
     now_db = _iso_from_ms(now)
     season, period = _load_for_write(conn)
@@ -2364,184 +2715,7 @@ def close_period(
     ctx = _load_captain_context(conn, season_id, period)
     _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=True)
     if period["status"] != "boarding":
-        raise _error(409, "只有车已发（boarding）状态才能关车门", "state_conflict")
-
-    # Every depart/undepart in boarding already recalculated period_captains;
-    # close only verifies the 在任 4 席 snapshot is full before freezing it.
-    seats = _load_period_captains(conn, period_id)
-    if len(seats) != CAPTAIN_SLOTS:
-        raise _error(
-            409,
-            f"在任话事人不足 {CAPTAIN_SLOTS} 位（当前 {len(seats)} 位），无法关车门",
-            "state_conflict",
-        )
-    seat_ids = {int(s["player_id"]) for s in seats}
-    formal_ids = ctx["formal_ids"]
-    raw_rows = _boarding_rows(conn, period_id, ctx["eligible_ids"])
-    pokemon_rows = [
-        row
-        for row in raw_rows
-        if int(row["player_id"]) not in seat_ids
-        and int(row["player_id"]) not in formal_ids
-    ]
-    if len(pokemon_rows) < BOARDING_SLOTS:
-        raise _error(
-            409,
-            f"车上宝可梦不足 {BOARDING_SLOTS} 人（当前 {len(pokemon_rows)} 人），无法关车门",
-            "state_conflict",
-        )
-    pokemon_rows = pokemon_rows[:BOARDING_SLOTS]
-
-    epoch = int(period["close_epoch"])
-    inserted = _record_action(conn, period_id, "close", epoch, pid, now_db)
-    clicked = set(_action_clickers(conn, period_id, "close", epoch))
-    active_clicked = clicked & seat_ids
-    changed = inserted
-    if len(active_clicked) >= CAPTAIN_SLOTS:
-        _write_roster_snapshot(conn, period_id, seats, pokemon_rows, now_db)
-        # Freeze voided: seated captains' boarding rows no longer take a slot.
-        for seat in seats:
-            conn.execute(
-                text(
-                    "DELETE FROM boardings "
-                    " WHERE period_id = :pid AND player_id = :player_id"
-                ),
-                {"pid": period_id, "player_id": int(seat["player_id"])},
-            )
-        updated = conn.execute(
-            text(
-                "UPDATE periods "
-                "   SET status = 'closed', closed_at = :closed_at, "
-                "       depart_epoch = depart_epoch + 1, "
-                "       close_epoch = close_epoch + 1, "
-                "       reopen_epoch = reopen_epoch + 1, "
-                "       clear_epoch = clear_epoch + 1, "
-                "       draft_epoch = draft_epoch + 1 "
-                " WHERE id = :pid AND status = 'boarding'"
-            ),
-            {"closed_at": now_db, "pid": period_id},
-        )
-        if int(getattr(updated, "rowcount", 0) or 0) == 0:
-            raise _error(409, "期次状态已变化，请刷新后重试", "state_conflict")
-        changed = True
-        completed_now = True
-    else:
-        completed_now = False
-
-    fresh = _load_period_fresh(conn, period_id)
-    close_extra: dict[str, Any] = {
-        "epoch": epoch,
-        "pokemon_count": len(pokemon_rows),
-    }
-    if completed_now:
-        close_extra["valid_clicker_ids"] = sorted(active_clicked)
-    _audit_period_action(
-        conn,
-        "close",
-        pid,
-        period,
-        now_db,
-        changed=changed,
-        status_after=fresh["status"],
-        extra=close_extra,
-    )
-    return _write_response(conn, "close", changed, pid, now)
-
-
-def reopen_period(
-    conn: Connection, player_id: int, now_ms: int | None = None
-) -> dict[str, Any]:
-    """POST /api/period/reopen — 3/4 seated captains: closed -> boarding."""
-    now = _now_ms(now_ms)
-    now_db = _iso_from_ms(now)
-    season, period = _load_for_write(conn)
-    pid = int(player_id)
-    _require_eligible_player(conn, pid, int(season["id"]))
-    season_id = int(season["id"])
-    period_id = int(period["id"])
-    ctx = _load_captain_context(conn, season_id, period)
-    _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=True)
-    if period["status"] != "closed":
-        raise _error(409, "只有已关车门（closed）状态才能重新开门", "state_conflict")
-
-    seats = _load_period_captains(conn, period_id)
-    seat_ids = {int(s["player_id"]) for s in seats}
-    epoch = int(period["reopen_epoch"])
-    inserted = _record_action(conn, period_id, "reopen", epoch, pid, now_db)
-    clicked = set(_action_clickers(conn, period_id, "reopen", epoch))
-    active_clicked = clicked & seat_ids
-    changed = inserted
-    if len(active_clicked) >= ACTION_REQUIRED["reopen"]:
-        conn.execute(
-            text("DELETE FROM period_roster WHERE period_id = :pid"),
-            {"pid": period_id},
-        )
-        updated = conn.execute(
-            text(
-                "UPDATE periods "
-                "   SET status = 'boarding', closed_at = NULL, "
-                "       depart_epoch = depart_epoch + 1, "
-                "       close_epoch = close_epoch + 1, "
-                "       reopen_epoch = reopen_epoch + 1, "
-                "       clear_epoch = clear_epoch + 1, "
-                "       draft_epoch = draft_epoch + 1 "
-                " WHERE id = :pid AND status = 'closed'"
-            ),
-            {"pid": period_id},
-        )
-        if int(getattr(updated, "rowcount", 0) or 0) == 0:
-            raise _error(409, "期次状态已变化，请刷新后重试", "state_conflict")
-        # Apply presence changes collected while closed.  When no presence
-        # rows exist at all (hand-seeded snapshots) keep the frozen seats.
-        has_presence = (
-            conn.execute(
-                text(
-                    "SELECT 1 FROM period_captain_presence "
-                    " WHERE period_id = :pid LIMIT 1"
-                ),
-                {"pid": period_id},
-            ).first()
-            is not None
-        )
-        if has_presence:
-            _recompute_seats(conn, period_id, season_id, now_db, period=period)
-        changed = True
-        completed_now = True
-    else:
-        completed_now = False
-
-    fresh = _load_period_fresh(conn, period_id)
-    reopen_extra: dict[str, Any] = {"epoch": epoch}
-    if completed_now:
-        reopen_extra["valid_clicker_ids"] = sorted(active_clicked)
-    _audit_period_action(
-        conn,
-        "reopen",
-        pid,
-        period,
-        now_db,
-        changed=changed,
-        status_after=fresh["status"],
-        extra=reopen_extra,
-    )
-    return _write_response(conn, "reopen", changed, pid, now)
-
-
-def clear_period(
-    conn: Connection, player_id: int, now_ms: int | None = None
-) -> dict[str, Any]:
-    """POST /api/period/clear — 2/4 seated captains: void and return to idle."""
-    now = _now_ms(now_ms)
-    now_db = _iso_from_ms(now)
-    season, period = _load_for_write(conn)
-    pid = int(player_id)
-    _require_eligible_player(conn, pid, int(season["id"]))
-    season_id = int(season["id"])
-    period_id = int(period["id"])
-    ctx = _load_captain_context(conn, season_id, period)
-    _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=True)
-    if period["status"] not in ("boarding", "closed"):
-        raise _error(409, "只有车已发（boarding/closed）状态才能清车", "state_conflict")
+        raise _error(409, "只有车已发（boarding）状态才能清车", "state_conflict")
 
     seats = _load_period_captains(conn, period_id)
     seat_ids = {int(s["player_id"]) for s in seats}
@@ -2550,6 +2724,7 @@ def clear_period(
     clicked = set(_action_clickers(conn, period_id, "clear", epoch))
     active_clicked = clicked & seat_ids
     changed = inserted
+    completed_now = False
     if len(active_clicked) >= ACTION_REQUIRED["clear"]:
         conn.execute(
             text("DELETE FROM boardings WHERE period_id = :pid"),
@@ -2570,13 +2745,11 @@ def clear_period(
         updated = conn.execute(
             text(
                 "UPDATE periods "
-                "   SET status = 'idle', departed_at = NULL, closed_at = NULL, "
+                "   SET status = 'idle', departed_at = NULL, "
                 "       depart_epoch = depart_epoch + 1, "
-                "       close_epoch = close_epoch + 1, "
-                "       reopen_epoch = reopen_epoch + 1, "
                 "       clear_epoch = clear_epoch + 1, "
                 "       draft_epoch = draft_epoch + 1 "
-                " WHERE id = :pid AND status IN ('boarding', 'closed')"
+                " WHERE id = :pid AND status = 'boarding'"
             ),
             {"pid": period_id},
         )
@@ -2584,8 +2757,6 @@ def clear_period(
             raise _error(409, "期次状态已变化，请刷新后重试", "state_conflict")
         changed = True
         completed_now = True
-    else:
-        completed_now = False
 
     fresh = _load_period_fresh(conn, period_id)
     clear_extra: dict[str, Any] = {"epoch": epoch}
@@ -2630,58 +2801,97 @@ def _init_draft_state(
     )
 
 
+def _parse_start_draft_payload(payload: Any) -> tuple[int, int]:
+    if not isinstance(payload, dict):
+        raise _error(400, "请求体必须是 JSON 对象", "validation_error")
+    period_raw = payload.get("period_id")
+    epoch_raw = payload.get("draft_epoch")
+    if period_raw is None or epoch_raw is None:
+        raise _error(400, "缺少 period_id 或 draft_epoch", "validation_error")
+    if (
+        isinstance(period_raw, bool)
+        or not isinstance(period_raw, int)
+        or isinstance(epoch_raw, bool)
+        or not isinstance(epoch_raw, int)
+    ):
+        raise _error(400, "period_id 或 draft_epoch 必须是整数", "validation_error")
+    if period_raw <= 0 or epoch_raw < 0:
+        raise _error(400, "period_id 或 draft_epoch 不合法", "validation_error")
+    return int(period_raw), int(epoch_raw)
+
+
 def start_draft(
-    conn: Connection, player_id: int, now_ms: int | None = None
+    conn: Connection,
+    player_id: int,
+    now_ms: int | None = None,
+    *,
+    payload: Any = None,
 ) -> dict[str, Any]:
-    """POST /api/period/start-draft — 4/4 seated captains: closed -> drafting."""
+    """POST /api/period/start-draft — same-version 4/4 lock + freeze in boarding."""
     season, period = _load_for_write(conn)
+    # Use the actual lock-time clock for the first-turn timer.
     now = _now_ms(now_ms)
     now_db = _iso_from_ms(now)
     pid = int(player_id)
     _require_eligible_player(conn, pid, int(season["id"]))
     season_id = int(season["id"])
     period_id = int(period["id"])
+    body_period_id, body_draft_epoch = _parse_start_draft_payload(payload)
     ctx = _load_captain_context(conn, season_id, period)
     _require_captain_actor(conn, period_id, pid, ctx, for_seat_action=True)
-    if period["status"] != "closed":
-        raise _error(409, "需先关车门并处于 closed 状态才能开始选人", "state_conflict")
+
+    if period["status"] != "boarding":
+        if period["status"] == "idle":
+            raise _error(409, "尚未发车，不能开始选人", "state_conflict")
+        raise _error(409, "本期已开始选人或已结束，不能重复开始选人", "state_conflict")
+    if body_period_id != period_id:
+        raise _error(409, "期次已变化，请刷新后重新确认", "state_conflict")
+    if body_draft_epoch != int(period["draft_epoch"]):
+        raise _error(
+            409, "名单已变，请刷新后重新核对", "stale_version"
+        )
 
     seats = _load_period_captains(conn, period_id)
     if len(seats) != CAPTAIN_SLOTS:
-        raise _error(409, "在任话事人不足 4 位，无法开始选人", "state_conflict")
-    roster = conn.execute(
-        text(
-            "SELECT role, COUNT(*) AS cnt FROM period_roster "
-            " WHERE period_id = :pid GROUP BY role"
-        ),
-        {"pid": period_id},
-    ).mappings().all()
-    roster_counts = {str(r["role"]): int(r["cnt"]) for r in roster}
-    if (
-        roster_counts.get("captain", 0) != CAPTAIN_SLOTS
-        or roster_counts.get("pokemon", 0) != BOARDING_SLOTS
-    ):
-        raise _error(409, "名单尚未锁定完整，无法开始选人", "state_conflict")
-
-    seat_ids = {int(s["player_id"]) for s in seats}
-    # FR-4.2/4.5/TC-44: a closed snapshot is valid only while current
-    # effective attendance still yields the same four seated captains.
+        raise _error(
+            409,
+            f"在任话事人不足 {CAPTAIN_SLOTS} 位（当前 {len(seats)} 位），无法开始选人",
+            "state_conflict",
+        )
+    seat_ids = {int(seat["player_id"]) for seat in seats}
     presence = _presence_map(conn, period_id)
-    present_ids = {p for p, present in presence.items() if present}
+    present_ids = {pid for pid, present in presence.items() if present}
     effective_seats = _compute_seats(ctx["formal"], ctx["substitutes"], present_ids)
     effective_ids = {int(s["player_id"]) for s in effective_seats}
     if len(effective_ids) != CAPTAIN_SLOTS or effective_ids != seat_ids:
+        raise _error(409, "在任话事人有变动，请刷新后重新确认", "state_conflict")
+
+    split = _live_board_split(conn, period_id, ctx)
+    pokemon_rows = [
+        row
+        for row in split["unfrozen"]
+        if int(row["player_id"]) not in seat_ids
+        and int(row["player_id"]) not in split["formal_ids"]
+    ][:BOARDING_SLOTS]
+    if len(pokemon_rows) < BOARDING_SLOTS:
         raise _error(
             409,
-            "在任话事人有变动，请先 3/4 重新开门，"
-            "再重新 4/4 关车门后开始选人",
+            f"车上宝可梦不足 {BOARDING_SLOTS} 人（当前 {len(pokemon_rows)} 人），无法开始选人",
             "state_conflict",
         )
+    # 4 distinct seated captains + 16 distinct eligible pokemon = 20 identities.
+    all_ids = list(seat_ids) + [int(row["player_id"]) for row in pokemon_rows]
+    if len(all_ids) != 20 or len(set(all_ids)) != 20:
+        raise _error(409, "名单身份数量或有效性异常，请刷新后重新确认", "state_conflict")
+    if not all(int(x) in ctx["eligible_ids"] for x in all_ids):
+        raise _error(409, "名单包含无效报名者，请刷新后重新确认", "state_conflict")
+
     epoch = int(period["draft_epoch"])
     inserted = _record_action(conn, period_id, "start_draft", epoch, pid, now_db)
     clicked = set(_action_clickers(conn, period_id, "start_draft", epoch))
     active_clicked = clicked & seat_ids
     changed = inserted
+    completed_now = False
     if len(active_clicked) >= ACTION_REQUIRED["start_draft"]:
         existing_teams = conn.execute(
             text("SELECT 1 FROM period_teams WHERE period_id = :pid LIMIT 1"),
@@ -2693,6 +2903,21 @@ def start_draft(
         ).first()
         if existing_teams is not None or existing_state is not None:
             raise _error(409, "本期选人队伍已存在，状态异常", "state_conflict")
+        # Freeze the 20-player roster exactly once, in the same transaction as
+        # teams, draft_state and the boarding -> drafting transition.
+        _write_roster_snapshot(conn, period_id, seats, pokemon_rows, now_db)
+        for seat in seats:
+            _clear_boarding_row(conn, period_id, int(seat["player_id"]))
+        from app.services import season as season_service
+
+        season_service.resolve_new_participant_relations(
+            conn,
+            season,
+            period,
+            [int(s["player_id"]) for s in seats]
+            + [int(row["player_id"]) for row in pokemon_rows],
+            now_db=now_db,
+        )
         for seat in sorted(seats, key=lambda s: int(s["seed_no"])):
             conn.execute(
                 text(
@@ -2711,11 +2936,9 @@ def start_draft(
                 "UPDATE periods "
                 "   SET status = 'drafting', draft_started_at = :started_at, "
                 "       depart_epoch = depart_epoch + 1, "
-                "       close_epoch = close_epoch + 1, "
-                "       reopen_epoch = reopen_epoch + 1, "
                 "       clear_epoch = clear_epoch + 1, "
                 "       draft_epoch = draft_epoch + 1 "
-                " WHERE id = :pid AND status = 'closed'"
+                " WHERE id = :pid AND status = 'boarding'"
             ),
             {"started_at": now_db, "pid": period_id},
         )
@@ -2723,11 +2946,13 @@ def start_draft(
             raise _error(409, "期次状态已变化，请刷新后重试", "state_conflict")
         changed = True
         completed_now = True
-    else:
-        completed_now = False
 
     fresh = _load_period_fresh(conn, period_id)
-    draft_extra: dict[str, Any] = {"epoch": epoch}
+    draft_extra: dict[str, Any] = {
+        "epoch": epoch,
+        "period_id": period_id,
+        "draft_epoch": epoch,
+    }
     if completed_now:
         draft_extra["valid_clicker_ids"] = sorted(active_clicked)
     _audit_period_action(

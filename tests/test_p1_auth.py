@@ -380,39 +380,65 @@ def test_signup_duplicate_nickname_409(app_client, fixed_clock):
     assert _scalar("SELECT COUNT(*) FROM players") == 1
 
 
-def test_signup_closed_registration_409(app_client, fixed_clock):
+def test_signup_open_all_active_season_and_rejected_after_terminal(app_client, fixed_clock):
     # No season row yet -> not open.
     assert _signup(app_client).status_code == 409
 
     _create_season()
-    _close_registration("score_public")
-    closed = _signup(app_client, headers={"x-forwarded-for": "203.0.113.7"})
-    assert closed.status_code == 409
-    assert closed.json()["code"] == "state_conflict"
-    assert _scalar("SELECT COUNT(*) FROM players") == 0
+    # P9: ordinary registration stays open throughout every non-terminal stage.
+    for idx, status in enumerate(
+        ["signup", "score_public", "score_locked", "captain_vote", "captains_set", "ongoing"]
+    ):
+        with db.write_connect() as conn:
+            conn.execute(
+                text(
+                    "UPDATE seasons SET status = :status, registration_closed_at = :t WHERE id = 1"
+                ),
+                {
+                    "status": status,
+                    "t": "2026-01-01T00:00:00.000000+00:00" if status != "signup" else None,
+                },
+            )
+        resp = _signup(
+            app_client,
+            nickname=f"活跃报名{idx}",
+            steam_friend_code=f"12345678{idx:03d}",
+            headers={"x-forwarded-for": f"203.0.113.{20 + idx}"},
+        )
+        assert resp.status_code == 200, (status, resp.text)
 
-    # registration_closed_at alone also closes signup.
+    # registration_closed_at alone is legacy metadata and does not close signup.
     with db.write_connect() as conn:
         conn.execute(
-            text(
-                "UPDATE seasons SET status = 'signup', registration_closed_at = :t"
-            ),
+            text("UPDATE seasons SET status = 'signup', registration_closed_at = :t"),
             {"t": "2026-01-01T00:00:00.000000+00:00"},
         )
     assert (
-        _signup(app_client, headers={"x-forwarded-for": "203.0.113.8"}).status_code
-        == 409
+        _signup(
+            app_client,
+            nickname="旧时间戳报名",
+            steam_friend_code="12345678099",
+            headers={"x-forwarded-for": "203.0.113.90"},
+        ).status_code
+        == 200
     )
 
-    # Reopening (reopen-registration) makes signup possible again.
-    with db.write_connect() as conn:
-        conn.execute(
-            text(
-                "UPDATE seasons SET status = 'signup', registration_closed_at = NULL"
+    # Only terminal seasons reject new registrations.
+    for idx, status in enumerate(["finished", "ended_early"]):
+        with db.write_connect() as conn:
+            conn.execute(
+                text("UPDATE seasons SET status = :status WHERE id = 1"),
+                {"status": status},
             )
+        closed = _signup(
+            app_client,
+            nickname=f"终态报名{idx}",
+            steam_friend_code=f"12345679{idx:03d}",
+            headers={"x-forwarded-for": f"203.0.113.{100 + idx}"},
         )
-    reopened = _signup(app_client, nickname="重开报名者", headers={"x-forwarded-for": "203.0.113.9"})
-    assert reopened.status_code == 200
+        assert closed.status_code == 409
+        assert closed.json()["code"] == "state_conflict"
+    assert _scalar("SELECT COUNT(*) FROM players WHERE nickname IN ('终态报名0','终态报名1')") == 0
 
 
 def test_relation_changes_write_audit_logs(app_client, fixed_clock):
@@ -1022,26 +1048,48 @@ def test_put_me_updates_relations_password_and_locks_after_close(
     assert short_pw.status_code == 400
     assert "6" in short_pw.json()["detail"]
 
-    # Close registration: reads still work with can_edit False, writes 409.
+    # P9: initial roster lock keeps ordinary registration open and editable
+    # fields open, while MMR / willing_captain lock once public.
     _close_registration("score_public")
     me_after = app_client.get("/api/me")
     assert me_after.status_code == 200
-    assert me_after.json()["can_edit"] is False
+    assert me_after.json()["can_edit"] is True
     assert me_after.json()["season_status"] == "score_public"
     assert me_after.json()["mmr"] == 6400
     locked = app_client.put("/api/me", json={"mmr": 7000})
     assert locked.status_code == 409
     assert locked.json()["code"] == "state_conflict"
-    assert "报名" in locked.json()["detail"]
+    assert "首轮名单已锁定" in locked.json()["detail"]
+    locked_willing = app_client.put("/api/me", json={"willing_captain": False})
+    assert locked_willing.status_code == 409
+    assert locked_willing.json()["code"] == "state_conflict"
     locked_invalid = app_client.put("/api/me", json={"mmr": 0})
-    assert locked_invalid.status_code == 409
+    assert locked_invalid.status_code == 400
     assert _scalar("SELECT mmr FROM players WHERE id = :id", {"id": my_id}) == 6400
+    # Editable profile fields still change; unchanged MMR is accepted (form posts all).
+    editable = app_client.put(
+        "/api/me",
+        json={"mmr": 6400, "willing_captain": True, "positions": [2, 4], "intro": "更新后"},
+    )
+    assert editable.status_code == 200, editable.text
+    me_editable = app_client.get("/api/me").json()
+    assert me_editable["positions"] == [2, 4]
+    assert me_editable["intro"] == "更新后"
 
     new_signup = _signup(
-        app_client, nickname="截止后新用户", headers={"x-forwarded-for": "203.0.113.50"}
+        app_client,
+        nickname="截止后新用户",
+        steam_friend_code="12345678050",
+        headers={"x-forwarded-for": "203.0.113.50"},
     )
-    assert new_signup.status_code == 409
-    assert _scalar("SELECT COUNT(*) FROM players WHERE nickname = '截止后新用户'") == 0
+    assert new_signup.status_code == 200, new_signup.text
+    assert _scalar("SELECT COUNT(*) FROM players WHERE nickname = '截止后新用户'") == 1
+
+    # Terminal seasons reject profile edits too.
+    with db.write_connect() as conn:
+        conn.execute(text("UPDATE seasons SET status = 'finished' WHERE id = 1"))
+    ended_edit = app_client.put("/api/me", json={"intro": "终态"})
+    assert ended_edit.status_code == 409
 
 
 def test_me_session_expiry_and_sliding_renewal(app_client, fixed_clock):
@@ -1208,9 +1256,9 @@ def test_home_empty_schema_and_summary(app_client, fixed_clock, monkeypatch):
         )
     _close_registration("captain_vote")
     body = app_client.get("/api/home").json()
-    assert body["signup_open"] is False
+    assert body["signup_open"] is True
     assert body["my"]["role"] == "captain"
-    assert body["my"]["can_edit"] is False
+    assert body["my"]["can_edit"] is True
     assert [todo["key"] for todo in body["todos"]] == ["me", "vote"]
 
 

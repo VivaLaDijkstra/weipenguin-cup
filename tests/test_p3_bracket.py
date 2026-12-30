@@ -767,7 +767,7 @@ def test_create_matches_repair_and_closed_period_skips(
 
     # Periods outside drafting/drafted are skipped without writing anything.
     closed = _seed_draft_setup(
-        period_status="closed",
+        period_status="boarding",
         period_no=2,
         team_sp=(1, 2, 3, 4),
         with_draft_state=False,

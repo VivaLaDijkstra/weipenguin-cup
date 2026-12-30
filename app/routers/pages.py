@@ -18,8 +18,8 @@ Response shapes
       "invite_required": bool,          # 部署方是否配置了 INVITE_CODE
       "new_feedback_open": bool,        # 公示期内仍可新建异议/举报（顺延期仅处理已有反馈）
       "settled_periods": int,           # 本赛季已结算期次数（首页终态文案区分有无记录）
-      "period": {"id", "period_no", "status", "depart_epoch", "close_epoch",
-                 "reopen_epoch", "clear_epoch", "draft_epoch",
+      "period": {"id", "period_no", "status", "depart_epoch",
+                 "clear_epoch", "draft_epoch",
                  "boarding_count", "roster_count", "captains_present"} | null,
       "my": {"player_id", "nickname", "role": "player"|"captain",
              "willing_captain": bool, "can_edit": bool} | null,
@@ -114,7 +114,7 @@ def _record_rate_event_safely(bucket: str, key_hash: str, now_ms: int) -> None:
 def _require_registration_open(conn) -> dict[str, Any]:
     season = players.latest_season(conn)
     if not players.registration_is_open(season):
-        raise _error(409, "当前不在报名期，报名已截止或尚未开放", "state_conflict")
+        raise _error(409, "赛季已结束或尚未开放，不能报名", "state_conflict")
     return season
 
 
@@ -146,8 +146,8 @@ def _current_period_summary(conn, season_id: int | None) -> dict[str, Any] | Non
         return None
     row = conn.execute(
         text(
-            "SELECT id, period_no, status, depart_epoch, close_epoch, "
-            "       reopen_epoch, clear_epoch, draft_epoch "
+            "SELECT id, period_no, status, depart_epoch, "
+            "       clear_epoch, draft_epoch "
             "  FROM periods WHERE season_id = :season_id "
             " ORDER BY period_no DESC, id DESC LIMIT 1"
         ),
@@ -725,18 +725,50 @@ def _validate_me_update(
     return updates, relation_updates
 
 
+def _enforce_profile_field_locks(
+    season: dict[str, Any] | None,
+    updates: dict[str, Any],
+    player: dict[str, Any],
+) -> None:
+    """P9: registration stays open, but some fields lock at initial roster lock.
+
+    - MMR: editable only before the initial roster lock (score publication).
+    - willing_captain: editable only before the initial roster lock; after the
+      lock the candidate pool is fixed for the initial vote.
+    Sending the unchanged value is allowed (forms post all fields).
+    """
+    if not players.initial_roster_locked(season):
+        return
+    if "mmr" in updates and updates["mmr"] != player.get("mmr"):
+        raise _error(
+            409,
+            "首轮名单已锁定，天梯分不可自行修改（公示期异议请走分数异议流程）",
+            "state_conflict",
+        )
+    if "willing_captain" in updates and bool(updates["willing_captain"]) != bool(
+        player.get("willing_captain")
+    ):
+        raise _error(
+            409,
+            "首轮名单已锁定，不能再修改是否愿意当话事人",
+            "state_conflict",
+        )
+
+
 @router.put("/api/me")
 def put_me(
     request: Request,
     response: Response,
     payload: Any = Body(default=None),
 ) -> dict[str, bool]:
-    """Update own profile before registration closes (409 afterwards).
+    """Update own profile while the season is active.
 
-    Accepts any subset of signup fields; ``nickname`` is immutable, an empty
-    or omitted ``password`` leaves it unchanged, ``allies``/``rivals`` replace
-    the provided kind, and no relation-match status is echoed.  Also performs
-    sliding session renewal when the remaining TTL is < 3 days.
+    P9: registration stays open all season; MMR and willing_captain lock once
+    the initial roster is locked.  Accepts any subset of signup fields;
+    ``nickname`` is immutable, an empty or omitted ``password`` leaves it
+    unchanged, ``allies``/``rivals`` replace the provided kind, and no
+    relation-match status is echoed.  Also performs sliding session renewal
+    when the remaining TTL is < 3 days.
     """
     players.enforce_same_origin(request)
     data = _require_json_object(payload)
@@ -759,7 +791,7 @@ def put_me(
             raise _error(429, "操作过于频繁，请稍后再试", "rate_limited")
         season = players.latest_season(conn)
         if not players.registration_is_open(season):
-            raise _error(409, "当前不在报名期，报名资料已锁定", "state_conflict")
+            raise _error(409, "赛季已结束或尚未开放，报名资料不可修改", "state_conflict")
         current_relations = players.load_player_relations(conn, player["id"])
         try:
             updates, relation_updates = _validate_me_update(
@@ -767,13 +799,25 @@ def put_me(
             )
         except players.PlayerValidationError as exc:
             raise _error(400, str(exc), "validation_error")
+        _enforce_profile_field_locks(season, updates, player)
 
         now_db = clock.db_now()
         renewed = False
         with db.write_tx(conn):
-            # Re-check under the write lock (close-registration may race).
-            if not players.registration_is_open(players.latest_season(conn)):
-                raise _error(409, "当前不在报名期，报名资料已锁定", "state_conflict")
+            # Re-check under the write lock (initial lock may race).
+            locked_season = players.latest_season(conn)
+            if not players.registration_is_open(locked_season):
+                raise _error(409, "赛季已结束或尚未开放，报名资料不可修改", "state_conflict")
+            fresh_row = conn.execute(
+                text(
+                    "SELECT id, nickname, mmr, steam_friend_code, positions, intro, "
+                    "       willing_captain, status, anonymized_at, created_at, updated_at "
+                    "  FROM players WHERE id = :pid"
+                ),
+                {"pid": int(player["id"])},
+            ).mappings().first()
+            if fresh_row is not None:
+                _enforce_profile_field_locks(locked_season, updates, dict(fresh_row))
             if (
                 "steam_friend_code" in updates
                 and players.steam_friend_code_in_use(

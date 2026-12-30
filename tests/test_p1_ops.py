@@ -815,19 +815,16 @@ def test_close_registration_thresholds_reopen_lock_score_correct_and_end(
     assert _audit_payload(ext_audits[0])["minutes"] == 30
     assert _audit_payload(ext_audits[0])["reason"] == "处理举报"
 
-    # reopen-registration before voting -> back to signup and timestamps cleared.
+    # P9.1: reopen-registration is retired; it must reject without rewriting data.
     resp = app_client.post("/api/ops/season/reopen-registration")
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == "signup"
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["code"] == "state_conflict"
     season = _rows("SELECT * FROM seasons WHERE id = :id", {"id": season_id})[0]
-    assert season["status"] == "signup"
-    assert season["registration_closed_at"] is None
-    assert season["score_lock_at"] is None
-    assert len(_audit_rows("season.reopen_registration")) == 1
-    assert app_client.post("/api/ops/season/reopen-registration").status_code == 409
-
-    # Close again, then manually lock the score.
-    assert app_client.post("/api/ops/season/close-registration").status_code == 200
+    assert season["status"] == "score_public"
+    assert season["registration_closed_at"] is not None
+    assert season["score_lock_at"] is not None
+    assert _audit_rows("season.reopen_registration") == []
+    assert app_client.post("/api/ops/season/close-registration").status_code == 409
     resp = app_client.post("/api/ops/season/lock-score")
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "score_locked"

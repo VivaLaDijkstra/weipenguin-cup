@@ -91,3 +91,16 @@ export function tiedCandidateNames(data) {
     return byId.get(id) || `玩家 #${id}`;
   });
 }
+
+
+/** 投票已结束/提前终止时的下一步直达入口。 */
+export function voteNextStep(data) {
+  if (!data || typeof data !== "object") return null;
+  const phase = votePhase(data);
+  if (phase !== "closed" && phase !== "terminated") return null;
+  const status = data.status;
+  if (status === "captains_set" || status === "ongoing") {
+    return { href: "/period", label: "看本期名单" };
+  }
+  return { href: "/", label: "回首页" };
+}

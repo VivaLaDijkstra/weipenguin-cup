@@ -757,6 +757,204 @@ def draft_pick_hints(
     return hints
 
 
+def draft_pick_preview(
+    captain_id: Any,
+    player_id: Any,
+    picked_picks: Any = (),
+    relations: Any = (),
+    *,
+    remaining_count: int | None = None,
+    unpicked_ids: Any = (),
+) -> list[dict[str, Any]]:
+    """Structured preview for the current captain only (FR-5.4 / D6).
+
+    Each entry: ``{other_player_id, kind, state, title_code, delta}``.
+
+    - ``state == "ready"``: selecting this candidate now triggers the title
+      (own relation with captain, pair with an already picked teammate, or
+      ``dajiehe`` on the last card). ``title_code``/``delta`` populated.
+    - ``state == "waiting"``: candidate has an established relation with
+      another still-unpicked candidate (not the captain); it only becomes a
+      future pair possibility, so ``title_code`` and ``delta`` are ``None``.
+    """
+    if captain_id is None or player_id is None:
+        return []
+    captain = int(captain_id)
+    candidate = int(player_id)
+    if captain == candidate:
+        return []
+    grudge_pairs, bond_pairs = _relation_pair_sets(relations)
+    entries_picked: list[tuple[int, int]] = []
+    for order, item in enumerate(picked_picks or ()):
+        if isinstance(item, Mapping):
+            raw_pid = _get(item, "player_id")
+            raw_no = _get(item, "pick_no")
+            if raw_pid is None:
+                continue
+            try:
+                pid = int(raw_pid)
+                pick_no = int(raw_no) if raw_no is not None else order + 1
+            except (TypeError, ValueError):
+                continue
+        else:
+            try:
+                pid = int(item)
+            except (TypeError, ValueError):
+                continue
+            pick_no = order + 1
+        if pid == captain or pid == candidate:
+            continue
+        entries_picked.append((pick_no, pid))
+    entries_picked.sort(key=lambda pair: (pair[0], pair[1]))
+    picked_ids = {pid for _, pid in entries_picked}
+    own_grudge = _normalized_pair(captain, candidate) in grudge_pairs
+    own_bond = _normalized_pair(captain, candidate) in bond_pairs
+    last_one = remaining_count is not None and int(remaining_count) <= 1
+    preview: list[dict[str, Any]] = []
+
+    def add(other: int, kind: str, state: str, code: str | None, delta: int | None) -> None:
+        preview.append(
+            {
+                "other_player_id": other,
+                "kind": kind,
+                "state": state,
+                "title_code": code,
+                "delta": delta,
+            }
+        )
+
+    if own_grudge and not last_one:
+        add(captain, "grudge", "ready", "nuofu", DRAFT_TITLE_POINTS["nuofu"])
+    for _pick_no, other in entries_picked:
+        if _normalized_pair(candidate, other) in grudge_pairs:
+            add(other, "grudge", "ready", "mianzi", DRAFT_TITLE_POINTS["mianzi"])
+    if own_bond:
+        add(captain, "bond", "ready", "tuojiadaikou", DRAFT_TITLE_POINTS["tuojiadaikou"])
+    for _pick_no, other in entries_picked:
+        if _normalized_pair(candidate, other) in bond_pairs:
+            add(other, "bond", "ready", "baobanhunyin", DRAFT_TITLE_POINTS["baobanhunyin"])
+    if own_grudge and last_one:
+        add(captain, "grudge", "ready", "dajiehe", DRAFT_TITLE_POINTS["dajiehe"])
+
+    # Future pair possibilities with other still-unpicked cards.
+    others: list[int] = []
+    for raw in unpicked_ids or ():
+        try:
+            other = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if other in (captain, candidate) or other in picked_ids or other in others:
+            continue
+        others.append(other)
+    for other in sorted(others):
+        pair = _normalized_pair(candidate, other)
+        if pair in grudge_pairs:
+            add(other, "grudge", "waiting", None, None)
+        if pair in bond_pairs:
+            add(other, "bond", "waiting", None, None)
+    return preview
+
+
+def draft_team_pairs(
+    captain_id: Any,
+    picks: Any = (),
+    relations: Any = (),
+    *,
+    last_pick_no: int = 16,
+) -> list[dict[str, Any]]:
+    """Public relationship marks for one team's draft picks (D6/D7).
+
+    Derived from the same rules as :func:`draft_title_events` (excluding
+    ``meiyingguo`` which is team-level and only known at completion). Each row:
+    ``{player_a, player_b, kind, formed_pick_no, title_code, delta}`` where
+    ``player_a`` is the captain / earlier-picked teammate and ``player_b`` is
+    the picked player at ``formed_pick_no``.
+    """
+    if captain_id is None:
+        return []
+    captain = int(captain_id)
+    grudge_pairs, bond_pairs = _relation_pair_sets(relations)
+    normalized: list[dict[str, Any]] = []
+    for order, item in enumerate(picks or ()):
+        if not isinstance(item, Mapping):
+            continue
+        raw_pid = _get(item, "player_id")
+        raw_no = _get(item, "pick_no")
+        if raw_pid is None:
+            continue
+        try:
+            pid = int(raw_pid)
+            pick_no = int(raw_no) if raw_no is not None else order + 1
+        except (TypeError, ValueError):
+            continue
+        normalized.append({"pick_no": pick_no, "player_id": pid})
+    normalized.sort(key=lambda row: (row["pick_no"], row["player_id"]))
+    pairs: list[dict[str, Any]] = []
+
+    def add(
+        a: int, b: int, kind: str, formed_pick_no: int, code: str, delta: int
+    ) -> None:
+        pairs.append(
+            {
+                "player_a": a,
+                "player_b": b,
+                "kind": kind,
+                "formed_pick_no": formed_pick_no,
+                "title_code": code,
+                "delta": delta,
+            }
+        )
+
+    for pick in normalized:
+        pid = pick["player_id"]
+        pick_no = pick["pick_no"]
+        if pid == captain:
+            continue
+        pair = _normalized_pair(captain, pid)
+        if pair in grudge_pairs:
+            if pick_no == int(last_pick_no):
+                add(captain, pid, "grudge", pick_no, "dajiehe", DRAFT_TITLE_POINTS["dajiehe"])
+            else:
+                add(captain, pid, "grudge", pick_no, "nuofu", DRAFT_TITLE_POINTS["nuofu"])
+        if pair in bond_pairs:
+            add(captain, pid, "bond", pick_no, "tuojiadaikou", DRAFT_TITLE_POINTS["tuojiadaikou"])
+    for i in range(len(normalized)):
+        earlier = normalized[i]
+        for j in range(i + 1, len(normalized)):
+            later = normalized[j]
+            pair = _normalized_pair(earlier["player_id"], later["player_id"])
+            if pair is None:
+                continue
+            if pair in grudge_pairs:
+                add(
+                    earlier["player_id"],
+                    later["player_id"],
+                    "grudge",
+                    later["pick_no"],
+                    "mianzi",
+                    DRAFT_TITLE_POINTS["mianzi"],
+                )
+            if pair in bond_pairs:
+                add(
+                    earlier["player_id"],
+                    later["player_id"],
+                    "bond",
+                    later["pick_no"],
+                    "baobanhunyin",
+                    DRAFT_TITLE_POINTS["baobanhunyin"],
+                )
+    order_map = {code: idx for idx, code in enumerate(DRAFT_HINT_ORDER)}
+    pairs.sort(
+        key=lambda r: (
+            r["formed_pick_no"],
+            order_map.get(r["title_code"], 99),
+            r["player_a"],
+            r["player_b"],
+        )
+    )
+    return pairs
+
+
 def _normalize_draft_pick(
     item: Any, sp_by_player: Any = None
 ) -> dict[str, Any]:

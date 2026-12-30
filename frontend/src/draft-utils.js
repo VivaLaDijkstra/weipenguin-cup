@@ -58,6 +58,23 @@ export function hintLabels(codes) {
   return list.map((code) => hintInfo(code).label).filter(Boolean);
 }
 
+/** D2：「连选 1/2」/「连选 2/2」；当前手与前后手同队时显示连选进度。 */
+export function consecutiveTurnLabel(data) {
+  if (!data || typeof data !== "object") return "";
+  const order = Array.isArray(data.pick_order) ? data.pick_order.map(Number) : [];
+  const pickNo = Number(data.pick_no);
+  if (!Number.isFinite(pickNo) || pickNo < 1 || pickNo > order.length) return "";
+  const seed = order[pickNo - 1];
+  if (!Number.isFinite(seed)) return "";
+  let start = pickNo;
+  while (start > 1 && order[start - 2] === seed) start -= 1;
+  let end = pickNo;
+  while (end < order.length && order[end] === seed) end += 1;
+  const total = end - start + 1;
+  if (total <= 1) return "";
+  return `连选 ${pickNo - start + 1}/${total}`;
+}
+
 export function formatTurnProgress(data) {
   if (!data || typeof data !== "object") return "";
   if (data.status === "done") return `${DRAFT_TOTAL_PICKS}/${DRAFT_TOTAL_PICKS} 手已完成`;
@@ -129,12 +146,13 @@ export function countdownState({
     // FR-5.6: now_ms == turn_void_at_ms 仍算按时；严格 > 才触发超时。
     return {
       phase: "deadline",
-      text: "截止时刻 · 仍可点选",
+      text: "截止时刻 · 仍可确认",
       seconds: 0,
       serverNowMs,
       voidInMs: 0,
       remainingMs: 0,
       graceMs: grace,
+      graceRemainingMs: 0,
     };
   }
   const normalEnd = started + turnMs;
@@ -142,12 +160,13 @@ export function countdownState({
     const seconds = Math.max(1, Math.ceil((voidAt - serverNowMs) / 1000));
     return {
       phase: "grace",
-      text: "宽限中 · 仍可点选",
+      text: "宽限 · 仍可确认",
       seconds,
       serverNowMs,
       voidInMs,
       remainingMs: 0,
       graceMs: grace,
+      graceRemainingMs: Math.max(0, voidAt - serverNowMs),
     };
   }
   const deadline = Math.min(normalEnd, voidAt);
@@ -228,7 +247,9 @@ export function sortPool(pool) {
 
 export function teamDisplayName(team) {
   if (!team) return "未知队伍";
-  return `${team.seed_no} 号种子队`;
+  const name = captainNickname(team);
+  if (name) return `${name}队`;
+  return `${team.seed_no ?? "—"} 号队`;
 }
 
 export function captainNickname(teamOrCaptain) {
@@ -284,8 +305,13 @@ export function pickedByLabel(entry, teams) {
   }
   const seed = team ? team.seed_no : entry.picked_by_seed;
   const name = team ? captainNickname(team) : "";
-  const owner = seed !== null && seed !== undefined ? `${seed} 号种子队` : "其他队伍";
-  const ownerText = name ? `${owner}（${name}）` : owner;
+  const owner =
+    name
+      ? `${name}队`
+      : seed !== null && seed !== undefined
+        ? `${seed} 号队`
+        : "其他队伍";
+  const ownerText = owner;
   const pickNo =
     entry.picked_at_pick_no !== null && entry.picked_at_pick_no !== undefined
       ? `第 ${entry.picked_at_pick_no} 手`
@@ -317,4 +343,315 @@ export function pickErrorInfo(err) {
     return { message: `${raw}；状态已刷新，请重新选择`, refresh: true };
   }
   return { message: raw, refresh: false };
+}
+
+
+// ---------------------------------------------------------------------------
+// D1-D8: table sort, snake slots, confirm lock, countdown presentation, viewer state
+// ---------------------------------------------------------------------------
+
+/** 待选名单按 MMR 排序（同分按 slot_no 再 player_id）；默认降序。 */
+export function sortPoolByMmr(pool, order = "desc") {
+  const list = Array.isArray(pool) ? [...pool] : [];
+  const dir = order === "asc" ? 1 : -1;
+  return list.sort((a, b) => {
+    const ma = Number(a && a.mmr);
+    const mb = Number(b && b.mmr);
+    const na = Number.isFinite(ma) ? ma : -Infinity;
+    const nb = Number.isFinite(mb) ? mb : -Infinity;
+    if (na !== nb) return (na - nb) * dir;
+    const sa = Number((a && a.slot_no) || 999);
+    const sb = Number((b && b.slot_no) || 999);
+    if (sa !== sb) return sa - sb;
+    return Number((a && a.player_id) || 0) - Number((b && b.player_id) || 0);
+  });
+}
+
+export function sortPoolForDraft(pool, { sortKey = "slot", sortDir = "asc" } = {}) {
+  if (sortKey === "mmr") return sortPoolByMmr(pool, sortDir);
+  return sortPool(pool);
+}
+
+/** 纯函数：轮次时间对应的展示文案（严格 > 截止才超时）。 */
+export function countdownView(cd) {
+  if (!cd || cd.phase === "none") {
+    return {
+      phase: "none",
+      phaseClass: "",
+      stickyText: "--:--",
+      statusText: "",
+      confirmText: "",
+      canConfirm: false,
+    };
+  }
+  if (cd.phase === "expired") {
+    return {
+      phase: "expired",
+      phaseClass: "countdown-expired",
+      stickyText: "超时",
+      statusText: "超时，等待让位…",
+      confirmText: "已超时，不能确认",
+      canConfirm: false,
+    };
+  }
+  if (cd.phase === "deadline") {
+    return {
+      phase: "deadline",
+      phaseClass: "countdown-grace",
+      stickyText: "00:00",
+      statusText: "截止时刻 · 仍可确认",
+      confirmText: "宽限剩余 0.0s · 仍可确认",
+      canConfirm: true,
+    };
+  }
+  if (cd.phase === "grace") {
+    const remainMs =
+      cd.graceRemainingMs !== undefined && cd.graceRemainingMs !== null
+        ? Math.max(0, Number(cd.graceRemainingMs) || 0)
+        : Math.max(0, Number(cd.voidInMs) || 0);
+    const sec = (remainMs / 1000).toFixed(1);
+    return {
+      phase: "grace",
+      phaseClass: "countdown-grace",
+      stickyText: `${sec}s`,
+      statusText: "宽限 · 仍可确认",
+      confirmText: `宽限剩余 ${sec}s · 仍可确认`,
+      canConfirm: true,
+    };
+  }
+  const sec = Math.max(0, Number(cd.seconds) || 0);
+  const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+  const ss = String(sec % 60).padStart(2, "0");
+  return {
+    phase: "normal",
+    phaseClass: "countdown-normal",
+    stickyText: `${mm}:${ss}`,
+    statusText: `剩余 ${sec} 秒`,
+    confirmText: `本手剩余 ${sec} 秒`,
+    canConfirm: true,
+  };
+}
+
+/**
+ * 四队 × 四格蛇形板：遍历 pick_order，某 seed 第 n 次出现填入该队第 n 格。
+ * 每格带 pick_no / round_no / pick / 当前手 / 我队 / 连续手标记。
+ */
+export function buildDraftSlots(data, myTeamSeed = null) {
+  const teams = sortTeams(data && data.teams ? data.teams : []);
+  const order = Array.isArray(data && data.pick_order)
+    ? data.pick_order.map((x) => Number(x)).filter((x) => Number.isFinite(x))
+    : [];
+  const pickNoNow =
+    data && data.status === "running" && data.pick_no !== null && data.pick_no !== undefined
+      ? Number(data.pick_no)
+      : null;
+  const mySeed =
+    myTeamSeed !== null && myTeamSeed !== undefined
+      ? Number(myTeamSeed)
+      : data && data.my_team_seed !== null && data.my_team_seed !== undefined
+        ? Number(data.my_team_seed)
+        : null;
+  const occurrences = new Map();
+  const bySeed = new Map();
+  for (let i = 0; i < order.length; i += 1) {
+    const seed = order[i];
+    const pickNo = i + 1;
+    const roundNo = Math.ceil(pickNo / 4);
+    const occ = (occurrences.get(seed) || 0) + 1;
+    occurrences.set(seed, occ);
+    const team = teams.find((t) => Number(t.seed_no) === seed) || null;
+    const pick =
+      team && Array.isArray(team.picks)
+        ? team.picks.find((p) => Number(p.pick_no) === pickNo) || null
+        : null;
+    const prevSame = i > 0 && order[i - 1] === seed;
+    const nextSame = i + 1 < order.length && order[i + 1] === seed;
+    const cell = {
+      slot_no: occ,
+      pick_no: pickNo,
+      round_no: roundNo,
+      seed_no: seed,
+      pick: pick || null,
+      filled: Boolean(pick),
+      is_current: pickNoNow !== null && pickNo === pickNoNow,
+      is_mine: mySeed !== null && Number(seed) === mySeed,
+      consecutive_prev: prevSame,
+      consecutive_next: nextSame,
+    };
+    if (!bySeed.has(seed)) bySeed.set(seed, []);
+    bySeed.get(seed).push(cell);
+  }
+  const rows = teams.map((team) => {
+    const seed = Number(team.seed_no);
+    const cells = bySeed.get(seed) || [];
+    for (let i = cells.length; i < 4; i += 1) {
+      cells.push({
+        slot_no: i + 1,
+        pick_no: null,
+        round_no: i + 1,
+        seed_no: seed,
+        pick: null,
+        filled: false,
+        is_current: false,
+        is_mine: mySeed !== null && seed === mySeed,
+        consecutive_prev: false,
+        consecutive_next: false,
+      });
+    }
+    return {
+      team,
+      seed_no: seed,
+      captain_id: Number(team.captain_id),
+      name: teamDisplayName(team),
+      is_mine: mySeed !== null && seed === mySeed,
+      cells,
+    };
+  });
+  const rounds = [1, 2, 3, 4].map((roundNo) => {
+    const slice = order.slice((roundNo - 1) * 4, roundNo * 4);
+    let direction = "";
+    if (slice.length >= 2) {
+      if (slice[0] < slice[slice.length - 1]) direction = "↓";
+      else if (slice[0] > slice[slice.length - 1]) direction = "↑";
+    }
+    return { round_no: roundNo, direction };
+  });
+  return { rows, rounds, total: order.length || 16 };
+}
+
+/** 打开确认面板时锁定的字段（服务端仍按 {pick_no, person_id, version} 校验）。 */
+export function buildPickLock(data, entry) {
+  if (!data || !entry) return null;
+  const pid = Number(entry.player_id);
+  if (!Number.isFinite(pid)) return null;
+  return {
+    period_id: data.period_id !== undefined ? data.period_id : null,
+    pick_no: data.pick_no !== undefined ? data.pick_no : null,
+    version: data.version !== undefined ? data.version : null,
+    player_id: pid,
+    current_captain_id:
+      data.current_captain_id !== undefined ? data.current_captain_id : null,
+  };
+}
+
+export function samePickLock(a, b) {
+  if (!a || !b) return false;
+  return (
+    String(a.period_id) === String(b.period_id) &&
+    String(a.pick_no) === String(b.pick_no) &&
+    String(a.version) === String(b.version) &&
+    String(a.player_id) === String(b.player_id) &&
+    String(a.current_captain_id) === String(b.current_captain_id)
+  );
+}
+
+export function validatePickLock(lock, data, { expired = false } = {}) {
+  if (!lock || !data) return { valid: false, reason: "stale" };
+  if (expired) return { valid: false, reason: "expired" };
+  if (data.status !== "running" || !data.can_pick) {
+    return { valid: false, reason: "not_allowed" };
+  }
+  if (
+    String(lock.period_id) !== String(data.period_id) ||
+    String(lock.pick_no) !== String(data.pick_no) ||
+    String(lock.version) !== String(data.version) ||
+    String(lock.current_captain_id) !== String(data.current_captain_id)
+  ) {
+    return { valid: false, reason: "stale" };
+  }
+  const pool = Array.isArray(data.pool) ? data.pool : [];
+  const entry = pool.find((p) => Number(p.player_id) === Number(lock.player_id));
+  if (!entry || entry.picked) return { valid: false, reason: "unavailable" };
+  return { valid: true, reason: "" };
+}
+
+export function buildPickPayload(lock) {
+  if (!lock) return null;
+  return {
+    pick_no: lock.pick_no,
+    player_id: lock.player_id,
+    version: lock.version,
+  };
+}
+
+/** 当前登录者在选人页的个人视角（队长 / 已被选 / 待选 / 未上车 / 游客）。 */
+export function myDraftViewerStatus(data, myId) {
+  if (!data) return null;
+  if (myId === null || myId === undefined) {
+    return { state: "guest", headline: "围观选人", detail: "" };
+  }
+  const mid = Number(myId);
+  const teams = sortTeams(data.teams || []);
+  for (const team of teams) {
+    const capId = Number(team.captain_id ?? (team.captain && team.captain.player_id));
+    if (capId === mid) {
+      return {
+        state: "captain",
+        team,
+        seed_no: team.seed_no,
+        headline: `你的队伍：${teamDisplayName(team)}`,
+        detail: "",
+      };
+    }
+  }
+  for (const team of teams) {
+    const pick = (team.picks || []).find((p) => Number(p.player_id) === mid);
+    if (pick) {
+      return {
+        state: "picked",
+        team,
+        pick,
+        seed_no: team.seed_no,
+        headline: `${teamDisplayName(team)}在第 ${pick.pick_no} 手选了你`,
+        detail:
+          pick.selection_mode === "auto_timeout"
+            ? "超时自动归队"
+            : `第 ${pick.pick_no} 手 · ${teamDisplayName(team)}`,
+      };
+    }
+  }
+  const pool = Array.isArray(data.pool) ? data.pool : [];
+  const mine = pool.find((p) => Number(p.player_id) === mid);
+  if (mine) {
+    if (mine.picked) {
+      return {
+        state: "picked",
+        team: null,
+        pick: null,
+        headline: "已被选走",
+        detail: "",
+      };
+    }
+    return {
+      state: "waiting",
+      headline: data.status === "running" ? "等待被选" : "本期未入选",
+      detail: data.status === "running" ? "你还在待选名单中" : "",
+    };
+  }
+  return {
+    state: "not_in_pool",
+    headline: "你这期没上车",
+    detail: data.status === "running" ? "可只读围观选人" : "",
+  };
+}
+
+/** 上一手（最大已完成 pick_no）摘要；无抓手时返回 null。 */
+export function previousPickInfo(data) {
+  if (!data) return null;
+  const teams = sortTeams(data.teams || []);
+  const picks = [];
+  for (const team of teams) {
+    for (const pick of team.picks || []) {
+      if (!pick || pick.pick_no === null || pick.pick_no === undefined) continue;
+      picks.push({
+        ...pick,
+        team_seed: team.seed_no,
+        team_name: teamDisplayName(team),
+        captain_name: captainNickname(team),
+      });
+    }
+  }
+  if (!picks.length) return null;
+  picks.sort((a, b) => Number(a.pick_no) - Number(b.pick_no));
+  return picks[picks.length - 1];
 }

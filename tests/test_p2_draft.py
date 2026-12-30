@@ -702,23 +702,45 @@ def test_hints_follow_current_captain_and_relations(
     _add_relation(season_id, c1, p[15], "grudge", origin="mixed")
     _add_relation(season_id, c2, p[8], "grudge")
 
+    # Guests/non-current viewers never receive hints/preview (D6).
     _logout(app_client)
+    anon = _get_draft(app_client)
+    assert anon["current_captain_id"] == c1
+    anon_pool = {row["player_id"]: row for row in anon["pool"]}
+    assert anon_pool[p[0]]["hints"] == []
+    assert anon_pool[p[0]]["preview"] == []
+
+    # Current captain sees codes and structured preview; pair is only a
+    # waiting possibility until the teammate is already picked.
+    _login(app_client, c1)
     body = _get_draft(app_client)
-    assert body["current_captain_id"] == c1
+    assert body["can_pick"] is True
     pool = {row["player_id"]: row for row in body["pool"]}
     assert pool[p[0]]["hints"] == ["nuofu"]
+    assert pool[p[0]]["preview"] == [
+        {"other_player_id": c1, "kind": "grudge", "state": "ready", "title_code": "nuofu", "delta": -3}
+    ]
     assert pool[p[1]]["hints"] == ["tuojiadaikou"]
+    assert pool[p[1]]["preview"] == [
+        {"other_player_id": c1, "kind": "bond", "state": "ready", "title_code": "tuojiadaikou", "delta": 1}
+    ]
     assert pool[p[15]]["hints"] == ["nuofu"]  # mixed counts as grudge
-    assert pool[p[2]]["hints"] == []  # pair not yet completable
-    assert pool[p[3]]["hints"] == []
+    assert pool[p[2]]["hints"] == []
+    assert pool[p[2]]["preview"] == [
+        {"other_player_id": p[3], "kind": "grudge", "state": "waiting", "title_code": None, "delta": None}
+    ]
+    assert pool[p[3]]["preview"] == [
+        {"other_player_id": p[2], "kind": "grudge", "state": "waiting", "title_code": None, "delta": None}
+    ]
     assert pool[p[8]]["hints"] == []  # c2's relation is not c1's
     assert pool[p[9]]["hints"] == []
 
-    # Logged-in non-current captain still sees same public hints, can_pick False.
+    # Logged-in non-current captain gets no predictions, can_pick False.
     _login(app_client, c2)
     body = _get_draft(app_client)
     pool_view = {row["player_id"]: row for row in body["pool"]}
-    assert pool_view[p[0]]["hints"] == ["nuofu"]
+    assert pool_view[p[0]]["hints"] == []
+    assert pool_view[p[0]]["preview"] == []
     assert body["can_pick"] is False
     assert body["my_team_seed"] == 2
 
@@ -744,13 +766,20 @@ def test_hints_follow_current_captain_and_relations(
     # After pick 7, current is hand 8 owned by seed 1 = c1.
     assert body["pick_no"] == 8
     assert body["current_captain_id"] == c1
+    # Response is viewer-specific for the actor (seed 4); c1 must re-read.
+    _login(app_client, c1)
+    body = _get_draft(app_client)
     pool = {row["player_id"]: row for row in body["pool"]}
     # c1 already owns p[3] -> selecting p[2] completes a grudge pair.
     assert pool[p[2]]["hints"] == ["mianzi"]
+    assert pool[p[2]]["preview"] == [
+        {"other_player_id": p[3], "kind": "grudge", "state": "ready", "title_code": "mianzi", "delta": -3}
+    ]
     assert pool[p[0]]["hints"] == ["nuofu"]
     assert pool[p[1]]["hints"] == ["tuojiadaikou"]
     assert pool[p[3]]["picked"] is True
     assert pool[p[3]]["hints"] == []
+    assert pool[p[3]]["preview"] == []
 
     # c1 picks p[4] at hand 8; hand 9 is also seed 1 (snake double turn).
     fixed_clock.set(t)
@@ -797,8 +826,17 @@ def test_hints_last_card_grudge_gives_dajiehe_not_nuofu(
     assert body["current_captain_id"] == captains[0]
     pool = {row["player_id"]: row for row in body["pool"]}
     assert pool[p[15]]["picked"] is False
+    assert pool[p[15]]["hints"] == []
+    assert pool[p[15]]["preview"] == []
+
+    _login(app_client, captains[0])
+    body = _get_draft(app_client)
+    pool = {row["player_id"]: row for row in body["pool"]}
     assert pool[p[15]]["hints"] == ["dajiehe"]
     assert "nuofu" not in pool[p[15]]["hints"]
+    assert pool[p[15]]["preview"] == [
+        {"other_player_id": captains[0], "kind": "grudge", "state": "ready", "title_code": "dajiehe", "delta": 0}
+    ]
     for k in range(15):
         assert pool[p[k]]["picked"] is True
         assert pool[p[k]]["hints"] == []
@@ -812,6 +850,95 @@ def test_hints_last_card_grudge_gives_dajiehe_not_nuofu(
     body = _get_draft(app_client)
     pool = {row["player_id"]: row for row in body["pool"]}
     assert pool[p[15]]["hints"] == []
+    assert pool[p[15]]["preview"] == []
+
+
+def test_preview_pairs_visibility_and_completed_draft_parity(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_draft(current_pick_no=8)
+    season_id = setup["season_id"]
+    setup["captains"]  # ensure seeded
+    captains = setup["captains"]
+    c1, c2, c3, c4 = captains
+    p = setup["pokemon"]
+    teams = setup["teams"]
+    period_id = setup["period_id"]
+
+    # c1 picked p[2] at pick 1; picks 2..7 are arbitrary other pokemon.
+    _insert_pick_row(
+        period_id=period_id,
+        pick_no=1,
+        team_id=teams[1],
+        captain_id=c1,
+        player_id=p[2],
+        sp=setup["pokemon_sp"][2],
+        actor_id=c1,
+    )
+    used = [p[2], p[8], p[9], p[10], p[11], p[12], p[13]]
+    for k in range(2, 8):
+        seed = SNAKE[k - 1]
+        pid = used[k - 1]
+        _insert_pick_row(
+            period_id=period_id,
+            pick_no=k,
+            team_id=teams[seed],
+            captain_id=captains[seed - 1],
+            player_id=pid,
+            sp=setup["pokemon_sp"][p.index(pid)],
+            actor_id=captains[seed - 1],
+        )
+
+    _add_relation(season_id, c1, p[0], "grudge")
+    _add_relation(season_id, c1, p[1], "bond")
+    _add_relation(season_id, p[2], p[0], "grudge")
+    _add_relation(season_id, p[2], p[1], "bond")
+    _add_relation(season_id, p[0], p[3], "bond")
+
+    _login(app_client, c1)
+    body = _get_draft(app_client)
+    assert body["pick_no"] == 8 and body["current_captain_id"] == c1
+    assert body["can_pick"] is True
+    pool = {row["player_id"]: row for row in body["pool"]}
+    assert pool[p[0]]["hints"] == ["nuofu", "mianzi"]
+    assert pool[p[0]]["preview"] == [
+        {"other_player_id": c1, "kind": "grudge", "state": "ready", "title_code": "nuofu", "delta": -3},
+        {"other_player_id": p[2], "kind": "grudge", "state": "ready", "title_code": "mianzi", "delta": -3},
+        {"other_player_id": p[3], "kind": "bond", "state": "waiting", "title_code": None, "delta": None},
+    ]
+    assert pool[p[1]]["hints"] == ["tuojiadaikou", "baobanhunyin"]
+    assert pool[p[1]]["preview"] == [
+        {"other_player_id": c1, "kind": "bond", "state": "ready", "title_code": "tuojiadaikou", "delta": 1},
+        {"other_player_id": p[2], "kind": "bond", "state": "ready", "title_code": "baobanhunyin", "delta": 3},
+    ]
+    # Public pairs are visible to guest/other viewers; predictions are not.
+    _logout(app_client)
+    guest = _get_draft(app_client)
+    assert guest["teams"][0]["pairs"] == []
+    guest_pool = {row["player_id"]: row for row in guest["pool"]}
+    assert guest_pool[p[0]]["preview"] == [] and guest_pool[p[0]]["hints"] == []
+
+    # c1 picks p[0] at hand 8 -> pairs appear publicly on c1's team.
+    fixed_clock.set(FIXED_NOW_MS)
+    body = _pick(app_client, c1, 8, p[0], 0)
+    assert body["pick_no"] == 9 and body["current_captain_id"] == c1
+    c1_team = next(t for t in body["teams"] if t["captain_id"] == c1)
+    assert c1_team["pairs"] == [
+        {"player_a": c1, "player_b": p[0], "kind": "grudge", "formed_pick_no": 8, "title_code": "nuofu", "delta": -3},
+        {"player_a": p[2], "player_b": p[0], "kind": "grudge", "formed_pick_no": 8, "title_code": "mianzi", "delta": -3},
+    ]
+    # After p[0] is picked, p[3]'s waiting bond to p[0] becomes a ready pair.
+    pool = {row["player_id"]: row for row in body["pool"]}
+    assert pool[p[3]]["hints"] == ["baobanhunyin"]
+    assert pool[p[3]]["preview"] == [
+        {"other_player_id": p[0], "kind": "bond", "state": "ready", "title_code": "baobanhunyin", "delta": 3}
+    ]
+    _logout(app_client)
+    guest = _get_draft(app_client)
+    g1 = next(t for t in guest["teams"] if t["captain_id"] == c1)
+    assert g1["pairs"] == c1_team["pairs"]
+    # No ledger rows written while draft is still running.
+    assert _ledger_rows(period_id) == []
 
 
 # ---------------------------------------------------------------------------

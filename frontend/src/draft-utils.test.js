@@ -4,9 +4,14 @@ import assert from "node:assert/strict";
 import {
   DRAFT_GRACE_DEFAULT_MS,
   DRAFT_TURN_MS,
+  buildDraftSlots,
   buildHonorMap,
+  buildPickLock,
+  buildPickPayload,
   captainNickname,
+  consecutiveTurnLabel,
   countdownState,
+  countdownView,
   currentCaptainName,
   currentTeam,
   draftFingerprint,
@@ -18,14 +23,20 @@ import {
   honorBadgeText,
   honorMapFingerprint,
   honorNamesFor,
+  myDraftViewerStatus,
   pickErrorInfo,
+  previousPickInfo,
   pickedByLabel,
   selectionModeLabel,
   serverOffset,
   sortPicks,
+  samePickLock,
   sortPool,
+  sortPoolByMmr,
+  sortPoolForDraft,
   sortTeams,
   teamDisplayName,
+  validatePickLock,
 } from "./draft-utils.js";
 
 function sampleDraft(overrides = {}) {
@@ -85,6 +96,17 @@ test("hintLabels 映射五种选人称号中文标签", () => {
   assert.deepEqual(hintInfo(null), { label: "", desc: "" });
 });
 
+test("consecutiveTurnLabel：连选 1/2、2/2 与普通手次", () => {
+  const snake = { pick_order: [1,2,3,4,4,3,2,1,1,2,3,4,4,3,2,1] };
+  assert.equal(consecutiveTurnLabel({ ...snake, pick_no: 8 }), "连选 1/2");
+  assert.equal(consecutiveTurnLabel({ ...snake, pick_no: 9 }), "连选 2/2");
+  assert.equal(consecutiveTurnLabel({ ...snake, pick_no: 4 }), "连选 1/2");
+  assert.equal(consecutiveTurnLabel({ ...snake, pick_no: 5 }), "连选 2/2");
+  assert.equal(consecutiveTurnLabel({ ...snake, pick_no: 1 }), "");
+  assert.equal(consecutiveTurnLabel({ ...snake, pick_no: 2 }), "");
+  assert.equal(consecutiveTurnLabel(null), "");
+});
+
 test("draftStatusLabel / selectionModeLabel / formatTurnProgress", () => {
   assert.equal(draftStatusLabel("idle"), "选人尚未开始");
   assert.equal(draftStatusLabel("running"), "选人中");
@@ -142,7 +164,7 @@ test("countdownState：普通倒计时、宽限段、超时与 offset 校正", (
     graceMs: grace,
   });
   assert.equal(graceStart.phase, "grace");
-  assert.match(graceStart.text, /宽限中/);
+  assert.match(graceStart.text, /宽限/);
   assert.ok(graceStart.seconds >= 1);
 
   // 宽限最后 0.5 秒
@@ -165,7 +187,7 @@ test("countdownState：普通倒计时、宽限段、超时与 offset 校正", (
     graceMs: grace,
   });
   assert.equal(atDeadline.phase, "deadline");
-  assert.match(atDeadline.text, /仍可点选/);
+  assert.match(atDeadline.text, /仍可确认/);
   assert.equal(atDeadline.seconds, 0);
 
   // 超过 void_at：超时
@@ -278,7 +300,7 @@ test("currentTeam / currentCaptainName / teamDisplayName / captainNickname", () 
   const team = currentTeam(draft);
   assert.equal(team.seed_no, 1);
   assert.equal(currentCaptainName(draft), "一号队长");
-  assert.equal(teamDisplayName(team), "1 号种子队");
+  assert.equal(teamDisplayName(team), "一号队长队");
   assert.equal(captainNickname({ captain_id: 99, captain: null }), "玩家 #99");
 
   const idle = { status: "idle", current_captain_id: null, teams: [] };
@@ -289,13 +311,13 @@ test("currentTeam / currentCaptainName / teamDisplayName / captainNickname", () 
 test("pickedByLabel 显示归属队伍与手次", () => {
   const teams = sampleDraft().teams;
   const picked = sampleDraft().pool[1];
-  assert.equal(pickedByLabel(picked, teams), "已被 1 号种子队（一号队长） · 第 1 手选走");
+  assert.equal(pickedByLabel(picked, teams), "已被 一号队长队 · 第 1 手选走");
   assert.equal(pickedByLabel(sampleDraft().pool[0], teams), "");
   const fallback = pickedByLabel(
     { picked: true, picked_by: 23, picked_by_seed: null, picked_at_pick_no: 7 },
     teams,
   );
-  assert.equal(fallback, "已被 3 号种子队（三号队长） · 第 7 手选走");
+  assert.equal(fallback, "已被 三号队长队 · 第 7 手选走");
 });
 
 test("pickErrorInfo：409 需刷新、429 防连点、403 提示轮次", () => {
@@ -352,4 +374,168 @@ test("draft-utils 复用荣誉标识 helper（与 /period 同口径）", () => {
 
   assert.equal(buildHonorMap({ status: "pending", honors: [{ name: "领头鹅", vacant: false, players: [{ player_id: 101 }] }] }).size, 0);
   assert.equal(buildHonorMap(null).size, 0);
+});
+
+test("sortPoolByMmr / sortPoolForDraft：MMR 排序、同分 slot 兜底、默认稳定", () => {
+  const pool = [
+    { player_id: 1, slot_no: 2, mmr: 5000 },
+    { player_id: 2, slot_no: 1, mmr: 5200 },
+    { player_id: 3, slot_no: 3, mmr: 5000 },
+    { player_id: 4, slot_no: 4 },
+  ];
+  assert.deepEqual(sortPoolByMmr(pool, "desc").map((p) => p.player_id), [2, 1, 3, 4]);
+  assert.deepEqual(sortPoolByMmr(pool, "asc").map((p) => p.player_id), [4, 1, 3, 2]);
+  assert.deepEqual(sortPoolForDraft(pool).map((p) => p.player_id), [2, 1, 3, 4]);
+  assert.deepEqual(sortPoolForDraft(pool, { sortKey: "mmr", sortDir: "desc" }).map((p) => p.player_id), [2, 1, 3, 4]);
+  assert.deepEqual(pool.map((p) => p.player_id), [1, 2, 3, 4]);
+});
+
+test("countdownView：普通/宽限/截止/超时展示并与 canConfirm 一致", () => {
+  const started = 1_000_000;
+  const voidAt = started + DRAFT_TURN_MS + 1500;
+  const normal = countdownView(
+    countdownState({ nowLocalMs: started + 12_000, turnStartedAtMs: started, turnVoidAtMs: voidAt, graceMs: 1500 }),
+  );
+  assert.equal(normal.phase, "normal");
+  assert.equal(normal.stickyText, "00:48");
+  assert.equal(normal.canConfirm, true);
+  assert.equal(countdownView(countdownState({ turnStartedAtMs: null, turnVoidAtMs: null })).canConfirm, false);
+
+  const grace = countdownView(
+    countdownState({ nowLocalMs: started + 61_000, turnStartedAtMs: started, turnVoidAtMs: voidAt, graceMs: 1500 }),
+  );
+  assert.equal(grace.phase, "grace");
+  assert.equal(grace.stickyText, "0.5s");
+  assert.equal(grace.statusText, "宽限 · 仍可确认");
+  assert.equal(grace.canConfirm, true);
+
+  const deadline = countdownView(
+    countdownState({ nowLocalMs: voidAt, turnStartedAtMs: started, turnVoidAtMs: voidAt, graceMs: 1500 }),
+  );
+  assert.equal(deadline.phase, "deadline");
+  assert.equal(deadline.stickyText, "00:00");
+  assert.equal(deadline.canConfirm, true);
+
+  const expired = countdownView(
+    countdownState({ nowLocalMs: voidAt + 1, turnStartedAtMs: started, turnVoidAtMs: voidAt, graceMs: 1500 }),
+  );
+  assert.equal(expired.phase, "expired");
+  assert.equal(expired.canConfirm, false);
+  assert.equal(expired.stickyText, "超时");
+});
+
+test("buildDraftSlots：16 空位/蛇形映射/让位后重算/每队恰好4格", () => {
+  const SNAKE = [1, 2, 3, 4, 4, 3, 2, 1, 1, 2, 3, 4, 4, 3, 2, 1];
+  const teams = [1, 2, 3, 4].map((seed) => ({
+    seed_no: seed,
+    captain_id: seed * 10,
+    captain: { player_id: seed * 10, nickname: `队${seed}` },
+    picks: [],
+  }));
+  const opening = buildDraftSlots({ status: "running", pick_no: 1, pick_order: SNAKE, teams, pool: [] }, 1);
+  assert.equal(opening.rows.length, 4);
+  assert.equal(opening.rows.every((r) => r.cells.length === 4), true);
+  assert.equal(opening.rows.flatMap((r) => r.cells).filter((c) => c.filled).length, 0);
+  assert.equal(opening.rows.flatMap((r) => r.cells).filter((c) => c.pick_no !== null).length, 16);
+  assert.deepEqual(opening.rounds.map((r) => r.direction), ["↓", "↑", "↓", "↑"]);
+  // pick 8/9 both seed 1; consecutive marker on pick 8 next and pick 9 prev
+  const seed1Cells = opening.rows.find((r) => r.seed_no === 1).cells;
+  assert.equal(seed1Cells[1].pick_no, 8);
+  assert.equal(seed1Cells[1].consecutive_next, true);
+  assert.equal(seed1Cells[2].pick_no, 9);
+  assert.equal(seed1Cells[2].consecutive_prev, true);
+
+  // Swap order at 4: seed 3 takes pick4 and seed 4 moves to pick6
+  const swapped = [1, 2, 3, 3, 4, 4, 2, 1, 1, 2, 3, 4, 4, 3, 2, 1];
+  const picks = [
+    { pick_no: 1, player_id: 101, nickname: "阿树" },
+    { pick_no: 2, player_id: 102, nickname: "骑鹅" },
+    { pick_no: 3, player_id: 103, nickname: "睡觉" },
+    { pick_no: 4, player_id: 104, nickname: "可乐" },
+  ];
+  const after = buildDraftSlots(
+    {
+      status: "running",
+      pick_no: 4,
+      pick_order: swapped,
+      teams: teams.map((t) => ({ ...t, picks: picks.filter((p) => Math.ceil(p.pick_no / 4) === 1) })),
+      pool: [],
+    },
+    2,
+  );
+  const seed3 = after.rows.find((r) => r.seed_no === 3);
+  const seed4 = after.rows.find((r) => r.seed_no === 4);
+  // seed3 got picks 3 and 4; seed4's next hands are picks 5 and 6
+  assert.deepEqual(seed3.cells.filter((c) => c.filled).map((c) => c.pick_no), [3, 4]);
+  assert.equal(seed3.cells.some((c) => c.pick_no === 4 && c.is_current), true);
+  assert.deepEqual(seed4.cells.slice(0, 2).map((c) => c.pick_no), [5, 6]);
+  assert.equal(after.rows.find((r) => r.seed_no === 2).is_mine, true);
+});
+
+test("buildPickLock / validatePickLock / buildPickPayload：锁与失效原因", () => {
+  const data = {
+    period_id: 7,
+    pick_no: 8,
+    version: 5,
+    current_captain_id: 21,
+    status: "running",
+    can_pick: true,
+    pool: [{ player_id: 101, picked: false }],
+  };
+  const entry = data.pool[0];
+  const lock = buildPickLock(data, entry);
+  assert.deepEqual(lock, {
+    period_id: 7,
+    pick_no: 8,
+    version: 5,
+    player_id: 101,
+    current_captain_id: 21,
+  });
+  assert.equal(samePickLock(lock, buildPickLock({ ...data }, entry)), true);
+  assert.deepEqual(validatePickLock(lock, data), { valid: true, reason: "" });
+  assert.equal(validatePickLock(lock, data, { expired: true }).reason, "expired");
+  assert.equal(validatePickLock(lock, { ...data, version: 6 }).reason, "stale");
+  assert.equal(validatePickLock(lock, { ...data, can_pick: false }).reason, "not_allowed");
+  assert.equal(validatePickLock(lock, { ...data, pool: [{ player_id: 101, picked: true }] }).reason, "unavailable");
+  assert.deepEqual(buildPickPayload(lock), { pick_no: 8, player_id: 101, version: 5 });
+});
+
+test("myDraftViewerStatus / previousPickInfo：队长/被选/待选/未上车/游客与上一手", () => {
+  const teams = [
+    {
+      seed_no: 1,
+      captain_id: 21,
+      captain: { player_id: 21, nickname: "铅笔" },
+      picks: [{ pick_no: 1, player_id: 101, nickname: "阿树", selection_mode: "manual", sp: 30 }],
+    },
+    {
+      seed_no: 2,
+      captain_id: 22,
+      captain: { player_id: 22, nickname: "蓝胖" },
+      picks: [{ pick_no: 2, player_id: 102, nickname: "小熊猫", selection_mode: "auto_timeout", sp: 40 }],
+    },
+  ];
+  const data = {
+    status: "running",
+    my_team_seed: 1,
+    teams,
+    pool: [
+      { player_id: 101, nickname: "阿树", picked: true },
+      { player_id: 103, nickname: "路人", picked: false },
+    ],
+  };
+  assert.equal(myDraftViewerStatus(data, null).state, "guest");
+  assert.equal(myDraftViewerStatus(data, 21).state, "captain");
+  assert.equal(myDraftViewerStatus(data, 21).headline, "你的队伍：铅笔队");
+  assert.equal(myDraftViewerStatus(data, 101).state, "picked");
+  assert.match(myDraftViewerStatus(data, 101).headline, /铅笔队在第 1 手选了你/);
+  assert.equal(myDraftViewerStatus(data, 103).state, "waiting");
+  assert.equal(myDraftViewerStatus(data, 999).state, "not_in_pool");
+  assert.equal(myDraftViewerStatus(data, 999).headline, "你这期没上车");
+
+  const prev = previousPickInfo(data);
+  assert.equal(prev.pick_no, 2);
+  assert.equal(prev.nickname, "小熊猫");
+  assert.equal(prev.captain_name, "蓝胖");
+  assert.equal(previousPickInfo({ teams: [] }), null);
 });

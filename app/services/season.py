@@ -230,11 +230,11 @@ def _threshold_error(registered_count: int, candidate_count: int) -> HTTPExcepti
     parts: list[str] = []
     if need_players:
         parts.append(
-            f"有效报名者还差 {need_players} 名（需 ≥{MIN_REGISTERED_PLAYERS}）"
+            f"报名人数还差 {need_players} 名（需 ≥{MIN_REGISTERED_PLAYERS}）"
         )
     if need_candidates:
         parts.append(
-            f"有效话事人候选还差 {need_candidates} 位（需 ≥{MIN_CANDIDATES}）"
+            f"愿意当话事人的还差 {need_candidates} 位（需 ≥{MIN_CANDIDATES}）"
         )
     detail = "开赛门槛未满足：" + "；".join(parts) if parts else "开赛门槛未满足"
     return _error(
@@ -1978,7 +1978,7 @@ def submit_vote(
     pid = _coerce_player_id(player_id)
     voter = _fetch_player_row(conn, pid) if pid is not None else None
     if pid is None or not _is_eligible_player_row(voter):
-        raise _error(401, "仅有效报名者可投票", "unauthorized")
+        raise _error(401, "仅报名的选手可投票", "unauthorized")
 
     if not isinstance(candidate_ids, (list, tuple)):
         raise _error(400, "candidate_ids 必须是数组", "validation_error")

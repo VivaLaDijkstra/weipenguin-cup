@@ -1490,7 +1490,7 @@ def test_steam_friend_code_unique_on_signup_and_me_update(app_client, fixed_cloc
     )
     assert dup.status_code == 409
     assert dup.json()["code"] == "state_conflict"
-    assert dup.json()["detail"] == "该 Steam 好友代码已被其他报名者使用"
+    assert dup.json()["detail"] == "该 Steam 好友代码已被其他选手使用"
     assert _scalar("SELECT COUNT(*) FROM players") == 1
 
     # A second player may register with a different code.
@@ -1507,7 +1507,7 @@ def test_steam_friend_code_unique_on_signup_and_me_update(app_client, fixed_cloc
     upd = app_client.put("/api/me", json={"steam_friend_code": "55555666667"})
     assert upd.status_code == 409
     assert upd.json()["code"] == "state_conflict"
-    assert upd.json()["detail"] == "该 Steam 好友代码已被其他报名者使用"
+    assert upd.json()["detail"] == "该 Steam 好友代码已被其他选手使用"
     # Saving one's own current code is allowed (self excluded).
     same = app_client.put("/api/me", json={"steam_friend_code": "55555666668"})
     assert same.status_code == 200, same.text

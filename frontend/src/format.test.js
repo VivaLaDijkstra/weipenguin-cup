@@ -71,9 +71,9 @@ test("中文标签映射", () => {
   assert.equal(seasonStatusLabel(null), "尚未开始");
   assert.equal(seasonStatusLabel("custom"), "custom");
 
-  assert.equal(roleLabel("captain"), "话事人");
-  assert.equal(roleLabel("player"), "报名者（宝可梦）");
-  assert.equal(roleLabel("player", true), "报名者（愿意当话事人）");
+  assert.equal(roleLabel("captain"), "话事人（队长）");
+  assert.equal(roleLabel("player"), "宝可梦（队员）");
+  assert.equal(roleLabel("player", true), "宝可梦（队员）· 愿意当话事人（队长）");
 
   assert.equal(reportKindLabel("smurf"), "疑似小号 / 借号");
   assert.equal(reportKindLabel("impersonation"), "冒充他人");

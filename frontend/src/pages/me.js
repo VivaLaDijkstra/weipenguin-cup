@@ -104,7 +104,6 @@ export async function renderMe(view, ctx) {
     kv("身份", roleLabel(me.role, me.willing_captain)),
     kv("赛季阶段", seasonStatusLabel(me.season_status)),
     kv("天梯分（MMR）", me.mmr !== null && me.mmr !== undefined ? String(me.mmr) : "—"),
-    kv("SP", me.sp !== null && me.sp !== undefined ? String(me.sp) : "—"),
     kv("常打位置", formatPositions(me.positions)),
     kv("自我介绍", me.intro || "未填写"),
     kv(
@@ -138,7 +137,7 @@ export async function renderMe(view, ctx) {
     el(
       "p",
       { class: "meta" },
-      "双方把自己的好友代码发给对方并互填；对方未报名时先只保存代码，不会报错。已报名的好友显示「昵称（Steam 好友代码）」；未报名的仅显示好友代码。截止时统一匹配，未匹配仅存档、不成立、不公开。",
+      "已报名的好友显示「昵称（Steam 好友代码）」；未报名的仅显示好友代码；单向填写仅存档、不公开。",
     ),
   );
 

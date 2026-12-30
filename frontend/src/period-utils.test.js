@@ -18,6 +18,7 @@ import {
   myRoleSummary,
   normalizeActionClickers,
   periodActionEndpoint,
+  periodMyActionInfo,
   periodFingerprint,
   periodStatusLabel,
   seasonBanner,
@@ -27,6 +28,7 @@ import {
   sortOnBoard,
   sortRoster,
   sortSubstitutes,
+  startDraftWaitingInfo,
 } from "./period-utils.js";
 
 function baseState(overrides = {}) {
@@ -161,13 +163,13 @@ test("actionAvailability：closed 下 reopen/clear/start_draft 可点，close �
   state.period.actions.start_draft = { ...state.period.actions.start_draft, allowed: true };
 
   assert.equal(actionAvailability("close", state).disabled, true);
-  assert.equal(actionAvailability("close", state).hint, "本轮已完成");
+  assert.equal(actionAvailability("close", state).hint, "已完成");
   assert.equal(actionAvailability("reopen", state).disabled, false);
   assert.equal(actionAvailability("clear", state).disabled, false);
   assert.equal(actionAvailability("start_draft", state).disabled, false);
 });
 
-test("actionAvailability：已点过展示已点提示，赛季终态/选人中冻结", () => {
+test("actionAvailability：已点过展示已点提示，赛季终态/选人中锁定", () => {
   const state = baseState({ status: "boarding", my: seatedMy() });
   state.period.status = "boarding";
   state.period.actions.clear.allowed = true;
@@ -187,7 +189,7 @@ test("actionAvailability：已点过展示已点提示，赛季终态/选人中�
   drafting.period.status = "drafting";
   const frozen = actionAvailability("clear", drafting);
   assert.equal(frozen.disabled, true);
-  assert.match(frozen.hint, /冻结/);
+  assert.match(frozen.hint, /锁定/);
 });
 
 test("buildActionSummaries 汇总计数、已点击话事人与按钮文案", () => {
@@ -249,6 +251,8 @@ test("departControls：未来/已来的按钮文案、可用性与 closed 提示
   assert.equal(c1.action, "depart");
   assert.equal(c1.label, "发车");
   assert.equal(c1.enabled, true);
+  assert.equal(c1.canDepart, true);
+  assert.equal(c1.canUndepart, false);
   assert.equal(c1.clicked, false);
 
   const present = baseState({
@@ -257,8 +261,10 @@ test("departControls：未来/已来的按钮文案、可用性与 closed 提示
   });
   const c2 = departControls(present);
   assert.equal(c2.action, "undepart");
-  assert.equal(c2.label, "取消来");
+  assert.equal(c2.label, "这期不来");
   assert.equal(c2.enabled, true);
+  assert.equal(c2.canDepart, true);
+  assert.equal(c2.canUndepart, true);
   assert.equal(c2.clicked, true);
 
   present.period.status = "closed";
@@ -281,7 +287,7 @@ test("departControls：未来/已来的按钮文案、可用性与 closed 提示
   assert.equal(departControls(player), null);
 });
 
-test("boardControls：上车/下车、排队、冻结与状态提示", () => {
+test("boardControls：上车/下车、排队、顶班原车位与状态提示", () => {
   const canBoard = baseState({
     status: "boarding",
     my: {
@@ -315,9 +321,10 @@ test("boardControls：上车/下车、排队、冻结与状态提示", () => {
     },
   });
   queued.period.status = "boarding";
+  queued.period.boarding.queue = [{ player_id: 11, seq: 17 }];
   const b2 = boardControls(queued);
   assert.equal(b2.queued, true);
-  assert.equal(b2.stateLabel, "排队中（seq 17）");
+  assert.equal(b2.stateLabel, "排队第 1 位");
   assert.equal(b2.canLeave, true);
 
   const frozen = baseState({
@@ -335,8 +342,8 @@ test("boardControls：上车/下车、排队、冻结与状态提示", () => {
   frozen.period.status = "boarding";
   const b3 = boardControls(frozen);
   assert.equal(b3.frozen, true);
-  assert.match(b3.stateLabel, /车位冻结/);
-  assert.match(b3.hint, /冻结/);
+  assert.equal(b3.stateLabel, "顶班中 · 原车位保留");
+  assert.match(b3.hint, /原车位保留/);
 
   const idle = baseState({
     my: {
@@ -372,7 +379,7 @@ test("myRoleSummary 展示在任/顶班/候补/在车上身份", () => {
   const sub = baseState({
     my: seatedMy({ role: "substitute", seated: false, source: null, seed_no: null, present: false }),
   });
-  assert.equal(myRoleSummary(sub), "候补话事人（未点发车）");
+  assert.equal(myRoleSummary(sub), "候补话事人 · 这期不顶班");
 
   const onBoard = baseState({
     my: {
@@ -385,12 +392,12 @@ test("myRoleSummary 展示在任/顶班/候补/在车上身份", () => {
       board_seq: 5,
     },
   });
-  assert.equal(myRoleSummary(onBoard), "报名者（宝可梦）· 在车上（seq 5）");
+  assert.equal(myRoleSummary(onBoard), "宝可梦 · 在车上");
 });
 
 test("actionResultMessage 映射成功文案与幂等提示，endpoint 映射正确", () => {
-  assert.equal(actionResultMessage("depart"), "已发车");
-  assert.equal(actionResultMessage("undepart"), "已取消来");
+  assert.equal(actionResultMessage("depart"), "已选发车");
+  assert.equal(actionResultMessage("undepart"), "已记录「这期不来」");
   assert.equal(actionResultMessage("close"), "已关车门");
   assert.equal(actionResultMessage("reopen"), "已重新开门");
   assert.equal(actionResultMessage("clear"), "已清车");
@@ -591,4 +598,142 @@ test("honorBadgeText 与 honorMapFingerprint", () => {
     honors: [{ name: "领头鹅", vacant: false, players: [{ player_id: 12 }] }],
   });
   assert.notEqual(honorMapFingerprint(changed), fp);
+});
+
+test("periodMyActionInfo：首屏动作（余位/上车/排队/在车/顶班冻结/话事人）", () => {
+  const boarding = (my, extra = {}) =>
+    baseState({
+      status: "boarding",
+      period: {
+        status: "boarding",
+        boarding: {
+          limit: 16,
+          on_board_count: 15,
+          total_on_count: 16,
+          on_board: Array.from({ length: 15 }, (_, i) => ({
+            player_id: i + 10,
+            nickname: `队员${i + 1}`,
+            slot_no: i + 1,
+            seq: i + 1,
+          })),
+          queue: [],
+          frozen: [],
+          ...extra,
+        },
+      },
+      my: {
+        player_id: 99,
+        nickname: "我",
+        role: "player",
+        seated: false,
+        on_board: false,
+        queued: false,
+        frozen: false,
+        can_board: true,
+        can_leave: false,
+        ...my,
+      },
+    });
+  const spare = periodMyActionInfo(boarding({}));
+  assert.equal(spare.board.state, "can_board");
+  assert.equal(spare.board.headline, "还剩 1 席 · 你未上车");
+  assert.equal(spare.board.primaryLabel, "上车");
+
+  const full = periodMyActionInfo(
+    boarding({}, { on_board_count: 16, on_board: Array.from({ length: 16 }, (_, i) => ({ player_id: i + 10, slot_no: i + 1, seq: i + 1 })), queue: [{ player_id: 50, seq: 17 }] }),
+  );
+  assert.equal(full.board.state, "can_queue");
+  assert.match(full.board.headline, /已满 16\/16 · 排队 1 人/);
+  assert.equal(full.board.primaryLabel, "加入排队");
+
+  const onBoard = periodMyActionInfo(
+    boarding({ player_id: 10, on_board: true, can_board: false, can_leave: true }),
+  );
+  assert.equal(onBoard.board.state, "on_board");
+  assert.equal(onBoard.board.headline, "你在第 1 位");
+  assert.equal(onBoard.board.canLeave, true);
+
+  const queued = periodMyActionInfo(
+    boarding({ on_board: false, queued: true, can_board: false, can_leave: true }, {
+      on_board_count: 16,
+      on_board: Array.from({ length: 16 }, (_, i) => ({ player_id: i + 10, slot_no: i + 1, seq: i + 1 })),
+      queue: [{ player_id: 50, seq: 17 }, { player_id: 99, seq: 18 }],
+    }),
+  );
+  assert.equal(queued.board.state, "queued");
+  assert.equal(queued.board.headline, "排队第 2 位");
+
+  const frozen = periodMyActionInfo(boarding({ frozen: true, on_board: false, queued: false }));
+  assert.equal(frozen.board.state, "frozen");
+  assert.equal(frozen.board.headline, "顶班中 · 原车位保留");
+
+  const captain = periodMyActionInfo(
+    baseState({
+      period: { status: "boarding", boarding: { limit: 16, on_board_count: 15, on_board: [], queue: [], frozen: [] } },
+      my: { player_id: 1, nickname: "队长", role: "captain", seated: true, present: false, can_depart: true, can_board: false },
+      my_actions: { depart: false },
+    }),
+  );
+  assert.equal(captain.board, null);
+  assert.equal(captain.depart.label, "发车");
+  assert.equal(captain.depart.cancelLabel, "这期不来");
+  assert.equal(captain.depart.present, false);
+});
+
+test("startDraftWaitingInfo：3/4 最后一票还差你、已点等待、游客只读", () => {
+  const closed = (my, extra = {}) =>
+    baseState({
+      status: "closed",
+      period: {
+        status: "closed",
+        actions: {
+          start_draft: {
+            key: "start_draft",
+            allowed: true,
+            completed: false,
+            count: 3,
+            required: 4,
+            captains: [
+              { player_id: 1, nickname: "铅笔", clicked: true },
+              { player_id: 2, nickname: "阿树", clicked: true },
+              { player_id: 3, nickname: "三点", clicked: true },
+              { player_id: 4, nickname: "蓝胖", clicked: false },
+            ],
+            ...extra,
+          },
+        },
+      },
+      my,
+      my_actions: { start_draft: false, ...(my && my._my_actions ? my._my_actions : {}) },
+    });
+  const last = startDraftWaitingInfo(
+    closed({ player_id: 4, nickname: "蓝胖", seated: true, can_click_actions: true }),
+  );
+  assert.equal(last.canClick, true);
+  assert.equal(last.headline, "还差你 · 开始选人 3/4");
+  assert.equal(last.missingNames.includes("蓝胖"), true);
+
+  const clicked = startDraftWaitingInfo(
+    closed(
+      { player_id: 1, nickname: "铅笔", seated: true, can_click_actions: true },
+    ),
+  );
+  assert.equal(clicked.myClicked, false);
+  // mark my_actions true via override
+  const clickedState = closed({ player_id: 1, nickname: "铅笔", seated: true, can_click_actions: true });
+  clickedState.my_actions.start_draft = true;
+  const clickedInfo = startDraftWaitingInfo(clickedState);
+  assert.equal(clickedInfo.myClicked, true);
+  assert.equal(clickedInfo.headline, "开始选人 3/4 · 等蓝胖");
+  assert.equal(clickedInfo.hint, "");
+
+  const guest = startDraftWaitingInfo(closed(null));
+  assert.equal(guest.canClick, false);
+  assert.equal(guest.headline, "开始选人 3/4");
+
+  const doneState = closed({ player_id: 4, nickname: "蓝胖", seated: true, can_click_actions: true }, { completed: true });
+  doneState.period.status = "drafting";
+  const done = startDraftWaitingInfo(doneState);
+  assert.equal(done.completed, true);
+  assert.equal(done.canClick, false);
 });

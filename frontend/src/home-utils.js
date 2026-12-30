@@ -150,8 +150,8 @@ export function homeNextAction(payload, my) {
   if (pStatus === "drafting") {
     return {
       eyebrow: `现在 · ${pno}选人中`,
-      title: "选人进行中：查看当前轮次与候选池",
-      text: "仅当前轮次话事人能点卡，每手 60 秒；超时会自动顺位让位。",
+      title: "选人进行中：查看当前轮次与待选名单",
+      text: "只有轮到的队长能选人，每手 60 秒；超时会自动顺位让位。",
       href: "/draft",
       label: "进入选人",
     };
@@ -159,10 +159,10 @@ export function homeNextAction(payload, my) {
   if (pStatus === "closed") {
     return {
       eyebrow: `现在 · ${pno}已关车门`,
-      title: "名单已冻结，等待 4/4 话事人开始选人",
-      text: "选人开始前可在本期出勤页查看已冻结的 20 人名单。",
+      title: "名单已锁定，等待 4/4 话事人开始选人",
+      text: "选人开始前可在名单页查看已锁定的 20 人名单。",
       href: "/period",
-      label: "查看本期出勤",
+      label: "看本期名单",
     };
   }
   if (pStatus === "idle" || pStatus === "boarding") {
@@ -174,7 +174,7 @@ export function homeNextAction(payload, my) {
           : "本期尚未发车，话事人入席后发车",
       text: "发车后先上车的前 16 位进入本期名单；满 16 人后由在任话事人 4/4 关车门。",
       href: "/period",
-      label: "进入本期出勤",
+      label: "看本期名单",
     };
   }
   if (pStatus === "drafted") {
@@ -183,7 +183,7 @@ export function homeNextAction(payload, my) {
       title: "查看对阵与赛果；未结算前可看暂定榜",
       text: "三套配对方案已生成，赛果录入后自动出单局战报。",
       href: "/bracket",
-      label: "查看分组与对阵",
+      label: "看对阵",
     };
   }
   if (pStatus === "settled") {
@@ -199,7 +199,7 @@ export function homeNextAction(payload, my) {
     return {
       eyebrow: "现在 · 话事人已产生",
       title: "4 位话事人已产生，查看投票结果",
-      text: "本期出勤尚未开启；运营开启后即可发车、上车。",
+      text: "本期名单尚未开启；运营开启后即可发车、上车。",
       href: "/vote",
       label: "查看话事人投票结果",
     };
@@ -244,10 +244,16 @@ function finalOfBracket(bracket) {
 }
 
 function teamSeedLabel(info, fallbackId) {
+  const cap = info && info.captain && typeof info.captain === "object" ? info.captain : null;
+  const capName =
+    cap && cap.nickname
+      ? String(cap.nickname)
+      : info && info.captain_nickname
+        ? String(info.captain_nickname)
+        : "";
+  if (capName) return `${capName}队`;
   const seed = info ? Number(info.seed_no) : NaN;
-  if (Number.isFinite(seed) && seed > 0) return `${seed} 号种子队`;
-  const cap = info && info.captain ? info.captain : null;
-  if (cap && cap.nickname) return String(cap.nickname);
+  if (Number.isFinite(seed) && seed > 0) return `${seed} 号队`;
   if (fallbackId !== null && fallbackId !== undefined) return `队 #${fallbackId}`;
   return "未知队伍";
 }
@@ -321,7 +327,7 @@ export function buildHomeShowcase({ bracket, honors, standings, periodNo, season
         value,
         valueText:
           first.value_label ||
-          (value !== null ? `本期积分 ${value} 分` : ""),
+          (value !== null ? `本期 ${value} 分` : ""),
       };
     }
   }
@@ -354,7 +360,7 @@ export function buildHomeShowcase({ bracket, honors, standings, periodNo, season
     : effectivePeriodNo !== null && effectivePeriodNo !== undefined
       ? `/bracket?period=${effectivePeriodNo}`
       : "/bracket";
-  const reportLabel = hasFinalId ? "看决赛战报" : "查看对阵";
+  const reportLabel = hasFinalId ? "看决赛战报" : "看对阵";
   const seasonStatus = season && season.status ? String(season.status) : null;
   return {
     periodNo: effectivePeriodNo,

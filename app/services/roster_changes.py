@@ -430,7 +430,7 @@ def register_roster_change(
             for row in queries.eligible_registered_players(conn, sid)
         }
         if in_id not in eligible:
-            raise _error(400, "替补必须是有效报名者", "validation_error")
+            raise _error(400, "替补必须是报名的选手", "validation_error")
         if _is_season_or_period_captain(conn, sid, period, in_id):
             raise _error(400, "话事人不能作为替补", "validation_error")
         existing_in = conn.execute(

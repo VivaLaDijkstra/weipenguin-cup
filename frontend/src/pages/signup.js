@@ -40,7 +40,7 @@ export async function renderSignup(view, ctx) {
 
   const heading = pageHeading(
     "报名参赛",
-    "报名截止前可修改资料，截止后全部锁定；报名即建立登录会话（换设备可用参赛昵称 + 本站登录密码登录）。",
+    "除参赛昵称外，报名截止前可修改资料，截止后全部锁定；报名即建立登录会话（换设备可用参赛昵称 + 本站登录密码登录）。",
   );
 
   if (!home.signup_open) {
@@ -49,7 +49,7 @@ export async function renderSignup(view, ctx) {
       card(
         "当前不在报名期",
         notice("报名已截止或尚未开放，暂时不能提交新报名。", "warning"),
-        el("p", null, link("/", "返回赛事大厅")),
+        el("p", null, link("/", "回首页")),
         el("p", null, link("/login", "已有账号？登录")),
       ),
     );

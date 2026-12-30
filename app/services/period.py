@@ -355,7 +355,7 @@ def _require_eligible_player(
     else:
         eligible = _is_eligible_row(info)
     if not eligible or info is None:
-        raise _error(401, "仅有效报名者可操作", "unauthorized")
+        raise _error(401, "仅报名的选手可操作", "unauthorized")
     return info
 
 
@@ -2661,7 +2661,7 @@ def start_draft(
         roster_counts.get("captain", 0) != CAPTAIN_SLOTS
         or roster_counts.get("pokemon", 0) != BOARDING_SLOTS
     ):
-        raise _error(409, "关车门快照不存在或不完整，无法开始选人", "state_conflict")
+        raise _error(409, "名单尚未锁定完整，无法开始选人", "state_conflict")
 
     seat_ids = {int(s["player_id"]) for s in seats}
     # FR-4.2/4.5/TC-44: a closed snapshot is valid only while current
@@ -2673,9 +2673,8 @@ def start_draft(
     if len(effective_ids) != CAPTAIN_SLOTS or effective_ids != seat_ids:
         raise _error(
             409,
-            "在任话事人已变化（当前有效出勤 "
-            f"{len(effective_ids)}/{CAPTAIN_SLOTS}），请先 3/4 重新开门，"
-            "重算在任 4 席并 4/4 重新关车门后再开始选人",
+            "在任话事人有变动，请先 3/4 重新开门，"
+            "再重新 4/4 关车门后开始选人",
             "state_conflict",
         )
     epoch = int(period["draft_epoch"])

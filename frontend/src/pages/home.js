@@ -168,7 +168,7 @@ function buildShowcaseView(showcase) {
         : null,
       link(
         showcase.reportHref,
-        showcase.reportLabel || (showcase.hasScore || showcase.isForfeit ? "看决赛战报" : "查看对阵"),
+        showcase.reportLabel || (showcase.hasScore || showcase.isForfeit ? "看决赛战报" : "看对阵"),
         { class: "home-result-report" },
       ),
     ),
@@ -519,7 +519,7 @@ export async function renderHome(view, ctx) {
     const signupOpen = Boolean(payload.signup_open);
     const my = payload.my || null;
     const periodsTotal = Number(season && season.periods_total) > 0 ? Number(season.periods_total) : 4;
-    const nodes = [el("h2", { class: "sr-only" }, "赛事大厅")];
+    const nodes = [el("h2", { class: "sr-only" }, "首页")];
 
     if (!season) {
       nodes.push(
@@ -647,7 +647,7 @@ export async function renderHome(view, ctx) {
         el(
           "p",
           { class: "meta" },
-          `赛制：4 位话事人 + 16 位宝可梦，${periodsTotal} 期单败淘汰；SP = (MMR + 50) // 100。开赛门槛：有效报名者 ≥ 20 人，且愿意当话事人 ≥ 4 位；达标后由运营关闭报名并进入 24 小时分数公示。`,
+          `赛制：4 位话事人 + 16 位宝可梦，${periodsTotal} 期单败淘汰。开赛门槛：报名 ≥ 20 人，且愿意当话事人 ≥ 4 位；达标后由运营关闭报名并进入 24 小时分数公示。`,
         ),
       ),
     );

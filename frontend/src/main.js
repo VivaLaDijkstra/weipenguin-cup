@@ -205,7 +205,7 @@ function showNotFound(view) {
   view.replaceChildren(
     el("h2", null, "页面不存在"),
     el("p", null, "你访问的页面不存在。"),
-    el("p", null, el("a", { href: "/" }, "返回赛事大厅")),
+    el("p", null, el("a", { href: "/" }, "回首页")),
   );
 }
 
@@ -213,7 +213,7 @@ function showPlaceholder(view, title) {
   view.replaceChildren(
     el("h2", null, title),
     el("p", { class: "loading" }, "页面建设中，请稍后再来。"),
-    el("p", null, el("a", { href: "/" }, "返回赛事大厅")),
+    el("p", null, el("a", { href: "/" }, "回首页")),
   );
 }
 

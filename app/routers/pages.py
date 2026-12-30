@@ -220,7 +220,7 @@ def _build_todos(
     if status == "captain_vote":
         todos.append({"key": "vote", "label": "投票选话事人", "href": "/vote"})
     if status in ("captains_set", "ongoing"):
-        todos.append({"key": "period", "label": "本期出勤", "href": "/period"})
+        todos.append({"key": "period", "label": "本期名单", "href": "/period"})
     return todos
 
 
@@ -401,7 +401,7 @@ def post_signup(
                 ):
                     raise _error(
                         409,
-                        "该 Steam 好友代码已被其他报名者使用",
+                        "该 Steam 好友代码已被其他选手使用",
                         "state_conflict",
                     )
                 player_id = int(
@@ -784,7 +784,7 @@ def put_me(
             ):
                 raise _error(
                     409,
-                    "该 Steam 好友代码已被其他报名者使用",
+                    "该 Steam 好友代码已被其他选手使用",
                     "state_conflict",
                 )
             players.record_rate_limit_event(

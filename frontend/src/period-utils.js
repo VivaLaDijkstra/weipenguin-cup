@@ -1,4 +1,4 @@
-// 本期出勤页 `/period` 纯函数：状态/动作文案、按钮可用性与条件提示、名单排序、
+// 本期名单页 `/period` 纯函数：状态/动作文案、按钮可用性与条件提示、名单排序、
 // 状态指纹与写操作反馈。不依赖 DOM，可在 node --test 中直接导入。
 
 export const PERIOD_STATUS_LABELS = {
@@ -54,8 +54,8 @@ export function periodActionEndpoint(action) {
 export const PERIOD_ACTION_MESSAGES = Object.freeze({
   board: "已上车",
   leave: "已下车",
-  depart: "已发车",
-  undepart: "已取消来",
+  depart: "已选发车",
+  undepart: "已记录不来",
   close: "已关车门",
   reopen: "已重新开门",
   clear: "已清车",
@@ -74,6 +74,30 @@ export function actionResultMessage(action, changed = true, state = null) {
   if (changed === false) return "已记录（状态未变化）";
   const key = action === "start-draft" ? "start_draft" : action;
   const base = PERIOD_ACTION_MESSAGES[key] || PERIOD_ACTION_MESSAGES[action] || "操作成功";
+  if (key === "undepart") {
+    const role = state && state.my ? state.my.role : null;
+    return role === "substitute" ? "已记录「这期不顶班」" : "已记录「这期不来」";
+  }
+  if (key === "depart") {
+    if (!state) return "已选发车";
+    const status = state.status;
+    const info = (state.period && state.period.actions && state.period.actions.depart) || {};
+    const count = Number.isFinite(Number(info.count)) ? Number(info.count) : 0;
+    const required = Number.isFinite(Number(info.required)) ? Number(info.required) : 0;
+    if (status === "closed") {
+      return "已记录发车；换人需重新开门。";
+    }
+    if (status === "boarding") {
+      if (required > 0 && !info.completed) {
+        return `已记录发车（${count}/${required}），等待其他话事人`;
+      }
+      return "4/4 齐，已发车";
+    }
+    if (required > 0 && count < required) {
+      return `已记录发车（${count}/${required}），等待其他话事人`;
+    }
+    return "已选发车";
+  }
   if (state && COUNTED_ACTIONS.has(key)) {
     const status = state.status;
     const periodActions = (state.period && state.period.actions) || {};
@@ -88,10 +112,6 @@ export function actionResultMessage(action, changed = true, state = null) {
       (key === "depart" && status === "boarding" && info.completed === true) ||
       info.completed === true;
     if (completedNow) return base;
-    if (key === "depart" && status === "closed") {
-      return "已记录（来）；当前已关车门，需先 3/4 重新开门后才会重算在任 4 席。";
-    }
-    if (key === "depart" && status === "boarding") return base;
     if (required > 0) {
       return `已记录${actionLabel(key)}（${count}/${required}），等待其他话事人`;
     }
@@ -160,19 +180,19 @@ export function actionAvailability(actionKey, data) {
   if (!my) return { disabled: true, hint: "登录后由在任话事人操作" };
   if (!my.can_click_actions) {
     if (my.is_seated_captain && (status === "drafting" || status === "drafted")) {
-      return { disabled: true, hint: "选人已开始，出勤操作已冻结" };
+      return { disabled: true, hint: "选人已开始，名单已锁定" };
     }
     return { disabled: true, hint: "仅当前在任话事人可操作" };
   }
   const actions = (period && period.actions) || {};
   const actionState = actions[actionKey] || {};
-  if (actionState.completed) return { disabled: true, hint: "本轮已完成" };
+  if (actionState.completed) return { disabled: true, hint: "已完成" };
   if (data.my_actions && data.my_actions[actionKey]) {
     return { disabled: true, hint: "你已点过，等待其他话事人" };
   }
   if (actionKey === "close") {
     if (status !== "boarding") {
-      return { disabled: true, hint: "需「已发车」状态才能关车门（4/4 话事人同意）" };
+      return { disabled: true, hint: "需「已发车」才能关车门（4/4 话事人同意）" };
     }
     const boarding = period.boarding || {};
     const limit = toPositiveInt(boarding.limit, 16);
@@ -180,30 +200,30 @@ export function actionAvailability(actionKey, data) {
     if (onBoard < limit) {
       return {
         disabled: true,
-        hint: `需「已发车」且车上满 ${limit} 位宝可梦（4/4 同意；当前 ${onBoard}/${limit}）`,
+        hint: `需已发车且车上满 ${limit} 位宝可梦（4/4 同意；当前 ${onBoard}/${limit}）`,
       };
     }
   } else if (actionKey === "reopen") {
     if (status !== "closed") {
-      return { disabled: true, hint: "需「已关车门」状态才能重新开门（3/4 话事人同意）" };
+      return { disabled: true, hint: "需「已关车门」才能重新开门（3/4 话事人同意）" };
     }
   } else if (actionKey === "clear") {
     if (status !== "boarding" && status !== "closed") {
       return {
         disabled: true,
-        hint: "仅「已发车 / 已关车门」状态可清车（2/4 话事人同意；选人开始后不可清车）",
+        hint: "仅「已发车 / 已关车门」可清车（2/4 话事人同意；选人开始后不可清车）",
       };
     }
   } else if (actionKey === "start_draft") {
     if (status !== "closed") {
       return {
         disabled: true,
-        hint: "需 4/4 关车门（已关车门状态）后才能开始选人（4/4 话事人同意）",
+        hint: "需先 4/4 关车门，再 4/4 开始选人",
       };
     }
   } else if (actionKey === "depart") {
     if (status !== "idle" && status !== "boarding" && status !== "closed") {
-      return { disabled: true, hint: "当前状态不可发车" };
+      return { disabled: true, hint: "当前阶段不可发车" };
     }
   }
   if (!actionState.allowed) {
@@ -290,13 +310,14 @@ export function departControls(data) {
   const seasonStatus = data && data.season ? data.season.status : null;
   const present = Boolean(my.present);
   const action = present ? "undepart" : "depart";
-  const label = present ? "取消来" : "发车";
+  const withdrawLabel = my.role === "substitute" ? "这期不顶班" : "这期不来";
+  const label = present ? withdrawLabel : "发车";
   const enabled = present ? Boolean(my.can_undepart) : Boolean(my.can_depart);
   const closedNote =
     status === "closed"
       ? present
-        ? "已关车门：取消来不会直接改快照，需 3/4 重新开门 → 重算在任 4 席 → 4/4 重新关车门。"
-        : "已关车门：补点发车只记录到场，不直接改快照；需 3/4 重新开门并重新关车门后才生效。"
+        ? "已关车门：换人需重新开门，再重新关车门。"
+        : "已关车门：点「发车」只记下来到场；换人需重新开门。"
       : "";
   let hint = "";
   if (!enabled) {
@@ -305,7 +326,7 @@ export function departControls(data) {
     } else if (status === "settled") {
       hint = "本期已结算，不可操作";
     } else if (status === "drafting" || status === "drafted") {
-      hint = "选人开始后不能再发车 / 取消来";
+      hint = "选人开始后不能再改个人来/不来";
     } else {
       hint = "当前状态不可操作";
     }
@@ -315,7 +336,10 @@ export function departControls(data) {
   return {
     action,
     label,
+    withdrawLabel,
     enabled,
+    canDepart: Boolean(my.can_depart),
+    canUndepart: Boolean(my.can_undepart),
     present,
     clicked: Boolean(data && data.my_actions && data.my_actions.depart),
     seated: Boolean(my.seated),
@@ -334,13 +358,22 @@ export function boardControls(data) {
   if (my.role === "captain" || my.seated) return null;
   const status = data && data.period ? data.period.status : null;
   const seasonStatus = data && data.season ? data.season.status : null;
+  const myPid = Number(my.player_id);
+  const boarding = (data && data.period && data.period.boarding) || {};
+  const onBoard = sortOnBoard(boarding.on_board || []);
+  const queue = sortBySeq(boarding.queue || []);
+  const boardIdx = onBoard.findIndex((row) => row && Number(row.player_id) === myPid);
+  const queueIdx = queue.findIndex((row) => row && Number(row.player_id) === myPid);
   let stateLabel = "";
   if (my.frozen) {
-    stateLabel = `车位冻结中（顶班话事人；原 seq ${my.board_seq ?? "—"}）`;
+    stateLabel = "顶班中 · 原车位保留";
   } else if (my.on_board) {
-    stateLabel = `我在车上（seq ${my.board_seq ?? "—"}）`;
+    stateLabel =
+      boardIdx >= 0
+        ? `你在第 ${onBoard[boardIdx].slot_no ?? boardIdx + 1} 位`
+        : "在车上";
   } else if (my.queued) {
-    stateLabel = `排队中（seq ${my.board_seq ?? "—"}）`;
+    stateLabel = queueIdx >= 0 ? `排队第 ${queueIdx + 1} 位` : "排队中";
   }
   const canBoard = Boolean(my.can_board);
   const canLeave = Boolean(my.can_leave);
@@ -351,15 +384,15 @@ export function boardControls(data) {
     } else if (status === "settled") {
       hint = "本期已结算";
     } else if (status === "idle") {
-      hint = "尚未发车，发车后可上车";
+      hint = "尚未发车";
     } else if (status === "closed") {
-      hint = "已关车门，名单已冻结，不能上下车";
+      hint = "已关车门，名单已锁定";
     } else if (status === "drafting" || status === "drafted") {
-      hint = "选人开始后名单已冻结";
+      hint = "名单已锁定";
     } else if (my.frozen) {
-      hint = "顶班期间车位冻结，不能上下车";
+      hint = "顶班中 · 原车位保留，暂不能上下车";
     } else if (my.on_board || my.queued) {
-      hint = "当前位置不可上下车";
+      hint = "当前阶段不可上下车";
     }
   }
   return {
@@ -397,15 +430,15 @@ export function myRoleSummary(data) {
     return `在任话事人${seed ? ` · ${seed} 号种子` : ""}`;
   }
   if (my.role === "captain") {
-    return my.present ? "正式话事人（已发车，未在任）" : "正式话事人（未点发车）";
+    return my.present ? "正式话事人 · 我来（未在任）" : "正式话事人 · 这期不来";
   }
   if (my.role === "substitute") {
-    return my.present ? "候补话事人（已发车，未在任）" : "候补话事人（未点发车）";
+    return my.present ? "候补话事人 · 我来（未在任）" : "候补话事人 · 这期不顶班";
   }
-  if (my.frozen) return "报名者（宝可梦）· 车位冻结";
-  if (my.on_board) return `报名者（宝可梦）· 在车上（seq ${my.board_seq ?? "—"}）`;
-  if (my.queued) return `报名者（宝可梦）· 排队中（seq ${my.board_seq ?? "—"}）`;
-  return "报名者（宝可梦）";
+  if (my.frozen) return "宝可梦 · 顶班中 · 原车位保留";
+  if (my.on_board) return "宝可梦 · 在车上";
+  if (my.queued) return "宝可梦 · 排队中";
+  return "宝可梦";
 }
 
 /** 赛季终态提示（ended_early / finished）；其他返回 null。 */
@@ -542,4 +575,192 @@ export function periodFingerprint(data) {
   if (!data || typeof data !== "object") return "";
   const { now_ms: _ignoredNow, ok: _ignoredOk, action: _ignoredAction, changed: _ignoredChanged, ...rest } = data;
   return JSON.stringify(rest);
+}
+
+/**
+ * 当前关注动作摘要（A1 首屏）：根据服务端 payload 计算本人最该做的一件事。
+ * 不写入状态；只用于渲染 headline / 主按钮类型。
+ */
+export function periodMyActionInfo(data) {
+  const period = data && data.period;
+  const my = data && data.my;
+  if (!period || !my) return null;
+  const status = period.status;
+  const boarding = period.boarding || {};
+  const limit = toPositiveInt(boarding.limit, 16);
+  const onBoard = sortOnBoard(boarding.on_board || []);
+  const queue = sortBySeq(boarding.queue || []);
+  const onBoardCount = toNonNegInt(boarding.on_board_count, onBoard.length);
+  const queueCount = queue.length;
+  const frozenCount = Array.isArray(boarding.frozen) ? boarding.frozen.length : 0;
+  const myPid = Number(my.player_id);
+  const myOnIndex = onBoard.findIndex(
+    (row) => row && (row.is_me || Number(row.player_id) === myPid),
+  );
+  const myQueueIndex = queue.findIndex(
+    (row) => row && (row.is_me || Number(row.player_id) === myPid),
+  );
+  const seated = Boolean(my.seated);
+  const isSubstitute = my.role === "substitute";
+  let board = null;
+  if (my.role !== "captain" && !seated) {
+    if (my.frozen) {
+      board = {
+        state: "frozen",
+        headline: "顶班中 · 原车位保留",
+        detail: "原车位保留，暂不占 16 个名额；被挤出后按原位置恢复。",
+        primary: null,
+        canLeave: false,
+      };
+    } else if (status === "boarding") {
+      if (myOnIndex >= 0) {
+        const slot = onBoard[myOnIndex].slot_no ?? myOnIndex + 1;
+        board = {
+          state: "on_board",
+          headline: `你在第 ${slot} 位`,
+          detail: `车上 ${onBoardCount}/${limit}`,
+          primary: null,
+          canLeave: Boolean(my.can_leave),
+        };
+      } else if (myQueueIndex >= 0) {
+        board = {
+          state: "queued",
+          headline: `排队第 ${myQueueIndex + 1} 位`,
+          detail: `车上 ${onBoardCount}/${limit} · 排队 ${queueCount} 人`,
+          primary: null,
+          canLeave: Boolean(my.can_leave),
+        };
+      } else if (onBoardCount < limit) {
+        board = {
+          state: "can_board",
+          headline: `还剩 ${limit - onBoardCount} 席 · 你未上车`,
+          detail: `车上 ${onBoardCount}/${limit} · 前 ${limit} 位在车上`,
+          primary: "board",
+          primaryLabel: "上车",
+          canLeave: false,
+        };
+      } else {
+        board = {
+          state: "can_queue",
+          headline: `已满 ${onBoardCount}/${limit} · 排队 ${queueCount} 人`,
+          detail: "你未上车；加入排队，有人下车后按顺序前移。",
+          primary: "board",
+          primaryLabel: "加入排队",
+          canLeave: false,
+        };
+      }
+    } else if (status === "idle") {
+      board = {
+        state: "waiting",
+        headline: "尚未发车 · 等话事人发车",
+        detail: "发车后可上车，前 16 位在车上，满员后排队。",
+        primary: null,
+        canLeave: false,
+      };
+    } else if (status === "closed") {
+      board = {
+        state: "locked",
+        headline:
+          myOnIndex >= 0
+            ? `你在第 ${onBoard[myOnIndex].slot_no ?? myOnIndex + 1} 位 · 名单已锁定`
+            : "名单已锁定 · 你不在本期车上",
+        detail: "已关车门，名单不可再改。",
+        primary: null,
+        canLeave: false,
+      };
+    } else {
+      board = {
+        state: "locked",
+        headline: "名单已锁定",
+        detail: boardControls(data)?.hint || "当前阶段不可上下车。",
+        primary: null,
+        canLeave: false,
+      };
+    }
+  }
+  let depart = null;
+  if (my.role === "captain" || isSubstitute) {
+    const present = Boolean(my.present);
+    depart = {
+      present,
+      canDepart: Boolean(my.can_depart),
+      canUndepart: Boolean(my.can_undepart),
+      action: present ? "undepart" : "depart",
+      label: "发车",
+      cancelLabel: isSubstitute ? "这期不顶班" : "这期不来",
+    };
+  }
+  return {
+    status,
+    limit,
+    onBoardCount,
+    queueCount,
+    frozenCount,
+    board,
+    depart,
+    seated,
+    isSubstitute,
+    myOnIndex,
+    myQueueIndex,
+  };
+}
+
+/** 开始选人 3/4 等待状态（period.js 与 draft.js 空态复用）。 */
+export function startDraftWaitingInfo(data) {
+  const period = data && data.period;
+  const actions = (period && period.actions) || {};
+  const action = actions.start_draft;
+  if (!period || !action) return null;
+  const required = toPositiveInt(action.required, 4);
+  const count = toNonNegInt(action.count, 0);
+  const captains = normalizeActionClickers(action);
+  const clicked = captains.filter((c) => c.clicked);
+  const missing = captains.filter((c) => !c.clicked);
+  const my = data && data.my;
+  const myClicked = Boolean(data && data.my_actions && data.my_actions.start_draft);
+  const completed = Boolean(action.completed) || period.status === "drafting";
+  const canClick = Boolean(
+    my &&
+      my.can_click_actions &&
+      action.allowed &&
+      !completed &&
+      !myClicked &&
+      period.status === "closed",
+  );
+  let headline = `开始选人 ${count}/${required}`;
+  let hint = "";
+  if (completed) {
+    headline = "已进入选人";
+  } else if (myClicked) {
+    const waitingNames = missing.map((c) => c.nickname);
+    headline = waitingNames.length
+      ? `开始选人 ${count}/${required} · 等${waitingNames.join("、")}`
+      : `开始选人 ${count}/${required} · 等待进入选人`;
+  } else if (canClick && count === required - 1) {
+    headline = `还差你 · 开始选人 ${count}/${required}`;
+    hint = "确认后进入选人，名单锁定、不能再改。";
+  } else if (canClick) {
+    headline = `还差 ${Math.max(0, required - count)} 位 · 开始选人 ${count}/${required}`;
+    hint = missing.length
+      ? `等${missing.map((c) => c.nickname).join("、")}`
+      : "";
+  } else if (period.status === "closed") {
+    hint = missing.length
+      ? `等${missing.map((c) => c.nickname).join("、")}`
+      : "";
+  }
+  return {
+    count,
+    required,
+    completed,
+    allowed: Boolean(action.allowed),
+    myClicked,
+    canClick,
+    clicked,
+    missing,
+    clickedNames: clicked.map((c) => c.nickname),
+    missingNames: missing.map((c) => c.nickname),
+    headline,
+    hint,
+  };
 }

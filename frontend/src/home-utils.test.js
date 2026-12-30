@@ -97,7 +97,7 @@ test("drafting and idle CTAs do not infer current-period rights from season role
     const a = homeNextAction(payload("ongoing", { period }), captainMe);
     const b = homeNextAction(payload("ongoing", { period }), me);
     assert.equal(a.href, "/period");
-    assert.equal(a.label, "进入本期出勤");
+    assert.equal(a.label, "看本期名单");
     assert.equal(a.title, b.title);
     assert.equal(a.label, b.label);
     assert.doesNotMatch(a.title, /点「来」/);
@@ -107,10 +107,10 @@ test("drafting and idle CTAs do not infer current-period rights from season role
 test("closed, drafted and settled non-terminal period states", () => {
   const closed = homeNextAction(payload("ongoing", { period: { period_no: 1, status: "closed" } }), me);
   assert.equal(closed.href, "/period");
-  assert.equal(closed.label, "查看本期出勤");
+  assert.equal(closed.label, "看本期名单");
   const drafted = homeNextAction(payload("ongoing", { period: { period_no: 1, status: "drafted" } }), me);
   assert.equal(drafted.href, "/bracket");
-  assert.equal(drafted.label, "查看分组与对阵");
+  assert.equal(drafted.label, "看对阵");
   const settled = homeNextAction(payload("ongoing", { period: { period_no: 1, status: "settled" } }), me);
   assert.equal(settled.href, "/standings");
   assert.equal(settled.label, "查看排行榜");
@@ -206,8 +206,8 @@ test("赛后首屏：正常决赛比分、MVP 与总榜亮点", () => {
     season: { periods_total: 2 },
   });
   assert.equal(showcase.periodNo, 1);
-  assert.equal(showcase.championLabel, "1 号种子队");
-  assert.equal(showcase.loserLabel, "3 号种子队");
+  assert.equal(showcase.championLabel, "甲队");
+  assert.equal(showcase.loserLabel, "乙队");
   assert.equal(showcase.scoreWinner, 2);
   assert.equal(showcase.scoreLoser, 1);
   assert.equal(showcase.hasScore, true);
@@ -239,7 +239,7 @@ test("赛后首屏：无比分只写胜者；判负照实标识；胜者在 b �
     standings,
     periodNo: 2,
   });
-  assert.equal(noScore.championLabel, "4 号种子队");
+  assert.equal(noScore.championLabel, "4 号队");
   assert.equal(noScore.hasScore, false);
   assert.equal(noScore.hasOpponent, true);
   assert.equal(noScore.reportHref, "/report/10");
@@ -253,7 +253,7 @@ test("赛后首屏：无比分只写胜者；判负照实标识；胜者在 b �
     periodNo: 2,
   });
   assert.equal(forfeit.isForfeit, true);
-  assert.equal(forfeit.championLabel, "4 号种子队");
+  assert.equal(forfeit.championLabel, "4 号队");
 
   const bWinner = buildHomeShowcase({
     bracket: { final: { ...base, status: "done", score_a: 1, score_b: 2 } },
@@ -263,7 +263,7 @@ test("赛后首屏：无比分只写胜者；判负照实标识；胜者在 b �
   });
   assert.equal(bWinner.scoreWinner, 2);
   assert.equal(bWinner.scoreLoser, 1);
-  assert.equal(bWinner.loserLabel, "2 号种子队");
+  assert.equal(bWinner.loserLabel, "2 号队");
 
   const noId = buildHomeShowcase({
     bracket: { final: { ...base, id: null, status: "done", score_a: null, score_b: null } },
@@ -272,7 +272,7 @@ test("赛后首屏：无比分只写胜者；判负照实标识；胜者在 b �
     periodNo: 2,
   });
   assert.equal(noId.reportHref, "/bracket?period=2");
-  assert.equal(noId.reportLabel, "查看对阵");
+  assert.equal(noId.reportLabel, "看对阵");
 });
 
 test("赛后首屏：并列 MVP 保留多人；最终/总榜缺失退回 null", () => {
@@ -351,7 +351,7 @@ test("赛后首屏：正常 finished 标记赛季已结束，保留决赛与比�
   });
   assert.equal(showcase.seasonFinished, true);
   assert.equal(showcase.seasonStatus, "finished");
-  assert.equal(showcase.championLabel, "1 号种子队");
+  assert.equal(showcase.championLabel, "1 号队");
   assert.equal(showcase.hasScore, true);
   assert.equal(showcase.scoreWinner, 2);
   assert.equal(showcase.scoreLoser, 1);

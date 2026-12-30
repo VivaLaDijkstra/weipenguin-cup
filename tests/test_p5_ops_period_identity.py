@@ -545,7 +545,7 @@ def test_closed_withdraw_then_undepart_still_blocks_start_draft(
         assert resp.status_code == 409, resp.text
         body = resp.json()
         assert body["code"] == "state_conflict"
-        assert "在任话事人已变化" in body["detail"]
+        assert "在任话事人有变动" in body["detail"]
     assert _get_period(app_client)["period"]["status"] == "closed"
     assert _scalar("SELECT COUNT(*) FROM period_teams WHERE period_id = :pid", {"pid": period_id}) == 0
     assert _scalar("SELECT COUNT(*) FROM draft_state WHERE period_id = :pid", {"pid": period_id}) == 0

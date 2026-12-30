@@ -98,9 +98,9 @@ export function seasonStatusLabel(status) {
 }
 
 export function roleLabel(role, willingCaptain = false) {
-  if (role === "captain") return "话事人";
-  if (willingCaptain) return "报名者（愿意当话事人）";
-  return "报名者（宝可梦）";
+  if (role === "captain") return "话事人（队长）";
+  if (willingCaptain) return "宝可梦（队员）· 愿意当话事人（队长）";
+  return "宝可梦（队员）";
 }
 
 export const REPORT_KINDS = [

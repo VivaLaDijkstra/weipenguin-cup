@@ -61,8 +61,8 @@ test("track 规范化与中文标签", () => {
   assert.equal(normalizeTrack(null), "");
   assert.equal(normalizeTrack("other"), "");
   assert.equal(trackLabel(null), "总分");
-  assert.equal(trackLabel("captain"), "话事人");
-  assert.equal(trackLabel("pokemon"), "宝可梦");
+  assert.equal(trackLabel("captain"), "话事人得分");
+  assert.equal(trackLabel("pokemon"), "宝可梦得分");
   assert.equal(TRACK_OPTIONS.length, 3);
   assert.deepEqual(
     TRACK_OPTIONS.map((item) => item.value),
@@ -215,7 +215,7 @@ test("榜状态：暂定榜/正式榜提示文案", () => {
   const official = standingsStatusInfo(makeData());
   assert.equal(official.kind, "official");
   assert.equal(official.label, "正式榜");
-  assert.ok(official.notice.includes("正式积分流水"));
+  assert.ok(official.notice.includes("正式榜"));
   assert.equal(isProvisionalStandings(makeData()), false);
 
   const provData = makeData({
@@ -230,7 +230,7 @@ test("榜状态：暂定榜/正式榜提示文案", () => {
   assert.equal(prov.label, "暂定榜");
   assert.ok(prov.notice.includes("第 2 期"));
   assert.ok(prov.notice.includes("2 场对局"));
-  assert.ok(prov.notice.includes("17 条事件"));
+  assert.ok(prov.notice.includes("尚未结算"));
   assert.equal(isProvisionalStandings(provData), true);
   assert.equal(isProvisionalStandings(makeData({ has_provisional: true })), true);
 });

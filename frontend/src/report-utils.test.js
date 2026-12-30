@@ -270,15 +270,15 @@ test("状态徽章/提示与判负标识", () => {
 });
 
 test("双方展示名、胜/负标记与成员列表", () => {
-  assert.equal(reportSideLabel({ seed_no: 1, captain_nickname: "甲" }, 1), "1 号种子队（甲）");
-  assert.equal(reportSideLabel({ seed_no: 2, captain_nickname: null }, 2), "2 号种子队");
-  assert.equal(reportSideLabel({ seed_no: null, captain_nickname: "甲" }, 1), "甲");
+  assert.equal(reportSideLabel({ seed_no: 1, captain_nickname: "甲" }, 1), "甲队");
+  assert.equal(reportSideLabel({ seed_no: 2, captain_nickname: null }, 2), "2 号队");
+  assert.equal(reportSideLabel({ seed_no: null, captain_nickname: "甲" }, 1), "甲队");
   assert.equal(reportSideLabel(null, 5), "队 #5");
   assert.equal(reportSideLabel(null, null), "待定");
 
   const sides = reportSides(makeReport());
-  assert.equal(sides.a.label, "1 号种子队（甲话事人）");
-  assert.equal(sides.b.label, "2 号种子队（乙话事人）");
+  assert.equal(sides.a.label, "甲话事人队");
+  assert.equal(sides.b.label, "乙话事人队");
   assert.equal(sides.a.isWinner, false);
   assert.equal(sides.b.isWinner, true);
   assert.equal(sides.a.isLoser, true);
@@ -342,15 +342,15 @@ test("称号汇总与事件明细片段（含 0 分与对手/手选次）", () =
   const [arrive, stab, zero] = reportEvents(data);
   assert.equal(reportEventTitle(arrive), "到阵");
   assert.equal(reportEventName(stab), "乙话事人");
-  assert.deepEqual(reportEventDetailParts(arrive), ["话事人 track", "半决赛 A首次出场"]);
+  assert.deepEqual(reportEventDetailParts(arrive), ["话事人得分", "半决赛 A首次出场"]);
   assert.deepEqual(reportEventDetailParts(stab), [
-    "话事人 track",
+    "话事人得分",
     "对手：甲话事人",
     "半决赛 A手刃宿敌",
   ]);
-  assert.deepEqual(reportEventDetailParts(zero), ["宝可梦 track", "第 3 手"]);
+  assert.deepEqual(reportEventDetailParts(zero), ["宝可梦得分", "第 3 手"]);
   assert.deepEqual(reportEventDetailParts({ counterpart_id: 9, board: "pokemon", note: "  " }), [
-    "宝可梦 track",
+    "宝可梦得分",
     "对手：#9",
   ]);
   assert.equal(boardLabel("captain"), "话事人");
@@ -442,9 +442,9 @@ test("名次变化文案：新上榜 / 反超登顶 / 负数 / 零分 / 未上�
 test("下一场已确定对阵：标题、双方与成员", () => {
   const info = nextMatchInfo(makeReport().next_match);
   assert.equal(info.title, "半决赛 B");
-  assert.equal(info.sideA, "3 号种子队（丙话事人）");
-  assert.equal(info.sideB, "4 号种子队（丁话事人）");
-  assert.equal(info.text, "半决赛 B：3 号种子队（丙话事人） vs 4 号种子队（丁话事人）");
+  assert.equal(info.sideA, "丙话事人队");
+  assert.equal(info.sideB, "丁话事人队");
+  assert.equal(info.text, "半决赛 B：丙话事人队 vs 丁话事人队");
   assert.deepEqual(info.membersA.map((m) => m.nickname), ["丙话事人"]);
   assert.deepEqual(info.membersB.map((m) => m.nickname), ["丁话事人"]);
   assert.equal(info.matchId, 13);
@@ -467,21 +467,21 @@ test("战报错误：404 pending/void/incomplete/not_found、400、网络错误"
   assert.equal(pending.kind, "pending");
   assert.equal(pending.canPoll, true);
   assert.ok(pending.title.includes("尚未录入"));
-  assert.ok(pending.text.includes("自动刷新"));
+  assert.ok(pending.text.includes("可查看战报"));
 
   const voidErr = {
     status: 404,
-    message: "该场已作废（void），暂无战报",
-    body: { detail: { detail: "该场已作废（void），暂无战报", code: "not_found", match_status: "void" } },
+    message: "本场作废 · 不计分，暂无战报",
+    body: { detail: { detail: "本场作废 · 不计分，暂无战报", code: "not_found", match_status: "void" } },
   };
   const voidInfo = reportErrorInfo(voidErr);
   assert.equal(voidInfo.kind, "void");
   assert.equal(voidInfo.canPoll, true);
-  assert.ok(voidInfo.title.includes("作废"));
-  assert.ok(voidInfo.text.includes("void"));
+  assert.equal(voidInfo.title, "本场作废 · 不计分");
+  assert.equal(voidInfo.text, "本场作废 · 不计分，暂无战报。");
 
   // body 缺失时从 message 推断。
-  assert.equal(extractReportMatchStatus({ status: 404, message: "该场已作废（void），暂无战报" }), "void");
+  assert.equal(extractReportMatchStatus({ status: 404, message: "本场作废 · 不计分，暂无战报" }), "void");
   assert.equal(extractReportMatchStatus({ status: 404, message: "该场尚未录入结果，暂无战报" }), "pending");
 
   const incomplete = reportErrorInfo({ status: 404, message: "该场结果数据不完整，暂无战报" });
@@ -529,7 +529,7 @@ test("nextMatchInfo 对已结束的下一场给胜者/比分/判负信息", () =
   });
   assert.equal(info.finished, true);
   assert.equal(info.isForfeit, true);
-  assert.equal(info.winnerLabel, "1 号种子队（正式01）");
+  assert.equal(info.winnerLabel, "正式01队");
   assert.equal(info.matchId, 3);
   const pending = nextMatchInfo({
     id: 3, stage: "final", team_a: 1, team_b: 4, status: "pending",

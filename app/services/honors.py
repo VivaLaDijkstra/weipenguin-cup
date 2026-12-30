@@ -59,7 +59,7 @@ HONOR_DEFS: tuple[dict[str, Any], ...] = (
         "scope": "cumulative",
         "metric": "captain_track",
         "value_unit": "分",
-        "description": "截至本期的赛季累计话事人 track 最高",
+        "description": "截至本期的赛季累计话事人得分最高",
     },
     {
         "code": "strongest_pokemon",
@@ -67,7 +67,7 @@ HONOR_DEFS: tuple[dict[str, Any], ...] = (
         "scope": "cumulative",
         "metric": "pokemon_track",
         "value_unit": "分",
-        "description": "截至本期的赛季累计宝可梦 track 最高",
+        "description": "截至本期的赛季累计宝可梦得分最高",
     },
     {
         "code": "defending_champion",
@@ -105,7 +105,7 @@ HALL_OF_FAME_DEFS: tuple[dict[str, Any], ...] = (
         "scope": "season",
         "metric": "captain_track",
         "value_unit": "分",
-        "description": "赛季累计话事人 track 第一",
+        "description": "赛季累计话事人得分第一",
     },
     {
         "code": "pokemon_master",
@@ -113,7 +113,7 @@ HALL_OF_FAME_DEFS: tuple[dict[str, Any], ...] = (
         "scope": "season",
         "metric": "pokemon_track",
         "value_unit": "分",
-        "description": "赛季累计宝可梦 track 第一",
+        "description": "赛季累计宝可梦得分第一",
     },
     {
         "code": "champion_harvester",
@@ -186,9 +186,9 @@ def _value_label(code: str, value: int) -> str:
     if code == "leader_goose":
         return f"总分 {value} 分"
     if code in ("captain_king", "legend_captain"):
-        return f"话事人 track {value} 分"
+        return f"话事人得分 {value} 分"
     if code in ("strongest_pokemon", "pokemon_master"):
-        return f"宝可梦 track {value} 分"
+        return f"宝可梦得分 {value} 分"
     if code == "period_mvp":
         return f"本期积分 {value} 分"
     if code == "defending_champion":

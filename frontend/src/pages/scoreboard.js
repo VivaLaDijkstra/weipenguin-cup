@@ -122,8 +122,8 @@ export async function renderScoreboard(view, ctx) {
   );
   const heading = hubPageHeader({
     title: "分数公示与异议",
-    subtitle: "公开昵称 / MMR / SP / 位置 / 简介；Steam 好友代码永不公开",
-    rule: "报名截止后公示 24 小时：公开昵称 / MMR / SP / 常打位置 / 自我介绍；Steam 好友代码永不公开。公示期内可提分数异议/举报，到期自动锁定。",
+    subtitle: "公开昵称 / MMR / 位置 / 简介；Steam 好友代码永不公开",
+    rule: "报名截止后公示 24 小时：公开昵称 / MMR / 常打位置 / 自我介绍；Steam 好友代码永不公开。公示期内可提分数异议/举报，到期自动锁定。",
     nav: hub,
   });
   const noticesHost = el("div");
@@ -204,7 +204,7 @@ export async function renderScoreboard(view, ctx) {
       if (payload.new_feedback_open === true) {
         summary.append(
           notice(
-            "公示期内，报名者可对任一报名者提交分数异议（需上传天梯分截图，运营确认后才更正）或举报违规（疑似小号 / 借号、冒充他人等，转运营人工核实）。分数异议与举报分别计算：各自每人每天最多 3 条，同一目标每天只受理第一条；不能对自己提交。",
+            "公示期内，报名的选手可对任一选手提交分数异议（需上传天梯分截图，运营确认后才更正）或举报违规（疑似小号 / 借号、冒充他人等，转运营人工核实）。分数异议与举报分别计算：各自每人每天最多 3 条，同一目标每天只受理第一条；不能对自己提交。",
             "info",
           ),
         );
@@ -433,13 +433,13 @@ export async function renderScoreboard(view, ctx) {
           el(
             "span",
             { class: "badge badge-strong" },
-            `SP ${p.sp !== null && p.sp !== undefined ? p.sp : "—"}`,
+            `MMR ${p.mmr !== null && p.mmr !== undefined ? p.mmr : "—"}`,
           ),
         ),
         el(
           "div",
           { class: "meta" },
-          `MMR ${p.mmr !== null && p.mmr !== undefined ? p.mmr : "—"} · 常打位置：${formatPositions(p.positions)}`,
+          `常打位置：${formatPositions(p.positions)}`,
         ),
       );
       if (p.intro) row.append(el("p", { class: "intro" }, p.intro));
@@ -468,7 +468,7 @@ export async function renderScoreboard(view, ctx) {
     } else {
       node.append(
         notice(
-          "报名截止后进入 24 小时分数公示，届时在此公开昵称 / MMR / SP / 常打位置 / 自我介绍；公示期内开放分数异议与举报。报名阶段不公开任何人 MMR。",
+          "报名截止后进入 24 小时分数公示，届时在此公开昵称 / MMR / 常打位置 / 自我介绍；公示期内开放分数异议与举报。报名阶段不公开任何人 MMR。",
           "info",
         ),
       );
@@ -480,7 +480,7 @@ export async function renderScoreboard(view, ctx) {
       link(step.href, step.label, { class: "btn btn-primary" }),
     );
     if (step.href !== "/") {
-      actions.append(link("/", "返回赛事大厅", { class: "btn btn-ghost" }));
+      actions.append(link("/", "回首页", { class: "btn btn-ghost" }));
     }
     node.append(actions);
     contentHost.replaceChildren(node);

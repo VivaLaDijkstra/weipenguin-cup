@@ -678,9 +678,11 @@ def _build_team_payloads(
         captain_id = int(team["captain_id"])
         captain_roster = roster.get(captain_id) or {}
         captain_sp_raw = captain_roster.get("sp")
+        captain_mmr_raw = captain_roster.get("mmr")
         captain_info = {
             "player_id": captain_id,
             "nickname": captain_roster.get("nickname") or team["captain_nickname"],
+            "mmr": int(captain_mmr_raw) if captain_mmr_raw is not None else None,
             "sp": int(captain_sp_raw) if captain_sp_raw is not None else None,
             "positions": players.parse_positions_csv(
                 captain_roster.get("positions") or team["captain_positions"]
@@ -692,6 +694,7 @@ def _build_team_payloads(
                 "nickname": captain_info["nickname"],
                 "role": "captain",
                 "is_captain": True,
+                "mmr": captain_info["mmr"],
                 "sp": captain_info["sp"],
                 "positions": captain_info["positions"],
             }
@@ -702,12 +705,14 @@ def _build_team_payloads(
             sp_raw = roster_row.get("sp")
             if sp_raw is None:
                 sp_raw = pick.get("pick_sp")
+            mmr_raw = roster_row.get("mmr")
             members.append(
                 {
                     "player_id": player_id,
                     "nickname": pick.get("nickname") or roster_row.get("nickname"),
                     "role": "pokemon",
                     "is_captain": False,
+                    "mmr": int(mmr_raw) if mmr_raw is not None else None,
                     "sp": int(sp_raw) if sp_raw is not None else None,
                     "positions": players.parse_positions_csv(
                         roster_row.get("positions") or pick.get("positions")

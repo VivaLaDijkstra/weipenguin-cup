@@ -10,13 +10,13 @@ export const STANDINGS_IDLE_MS = 8000;
 
 export const TRACK_OPTIONS = Object.freeze([
   { value: "", label: "总分" },
-  { value: "captain", label: "话事人" },
-  { value: "pokemon", label: "宝可梦" },
+  { value: "captain", label: "话事人得分" },
+  { value: "pokemon", label: "宝可梦得分" },
 ]);
 
 export const TRACK_LABELS = Object.freeze({
-  captain: "话事人",
-  pokemon: "宝可梦",
+  captain: "话事人得分",
+  pokemon: "宝可梦得分",
 });
 
 /** 规范化 track 筛选值：仅 captain / pokemon，其余一律视为总榜 ""。 */
@@ -27,6 +27,12 @@ export function normalizeTrack(track) {
 export function trackLabel(track) {
   const key = normalizeTrack(track);
   return key ? TRACK_LABELS[key] : "总分";
+}
+
+/** 空态/短标签用的短名（不带「得分」）。 */
+export function trackShortLabel(track) {
+  const key = normalizeTrack(track);
+  return key === "captain" ? "话事人" : key === "pokemon" ? "宝可梦" : "";
 }
 
 /** 规范化期次筛选：正整数或 "all"。 */
@@ -196,14 +202,14 @@ export function standingsStatusInfo(data) {
       kind: "provisional",
       label: "暂定榜",
       className: "badge badge-warn",
-      notice: `暂定榜：含${pnoText}尚未结算的临时增量（${matchIds.length} 场对局 / ${count} 条事件），未写入正式流水；正式结算后自动转为正式榜。`,
+      notice: `暂定榜：含${pnoText}尚未结算的结果（${matchIds.length} 场对局）；正式结算后转为正式榜。`,
     };
   }
   return {
     kind: "official",
     label: "正式榜",
     className: "badge badge-mine",
-    notice: "正式榜：仅统计已结算期次的正式积分流水。",
+    notice: "正式榜：仅统计已结算期次的积分。",
   };
 }
 
@@ -238,8 +244,8 @@ export function standingsEmptyInfo(data) {
   if (track) {
     return {
       empty: true,
-      title: `暂无${trackLabel(track)}上榜选手`,
-      text: `${periodFilterLabel(periodValue)} · ${trackLabel(track)}暂无上榜选手；可切回总分查看。`,
+      title: `暂无${trackShortLabel(track)}上榜选手`,
+      text: `${periodFilterLabel(periodValue)} · ${trackShortLabel(track)}暂无上榜选手；可切回总分查看。`,
     };
   }
   if (periodValue !== "all") {
@@ -281,9 +287,9 @@ export function standingsEmptyInfo(data) {
 export function standingsTrackNote(track) {
   const t = normalizeTrack(track);
   if (!t) {
-    return "总分 = 话事人分 + 宝可梦分；同分并列同名次，后续名次顺延。";
+    return "总分 = 话事人得分 + 宝可梦得分；同分并列同名次，后续名次顺延。";
   }
-  return `当前按「${trackLabel(t)}」分排序；右列为该列排名分，展开可见两项分与全部称号。`;
+  return `当前按「${trackLabel(t)}」排序；右列为该列排名分，展开可见两项得分与全部称号。`;
 }
 
 const HONOR_HIGHLIGHT_ORDER = [

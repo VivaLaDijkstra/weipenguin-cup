@@ -16,6 +16,7 @@ import {
   effectiveChosenSchemeNo,
   emptyStateInfo,
   expectedInfo,
+  findMyTeam,
   formatPairingPair,
   formatPairingPairs,
   hasBracketContent,
@@ -25,15 +26,20 @@ import {
   isRandomLot,
   isSchemeChosen,
   latestBracketPeriod,
+  matchAnchorId,
   matchDetailLines,
+  matchInvolvesTeam,
   matchScoreText,
   matchSideLabel,
   matchStatusClass,
   matchStatusInfo,
   matchStatusLabel,
+  matchSideForTeam,
   matchTitle,
   memberName,
   memberRoleLabel,
+  myTeamCta,
+  myTeamNextMatch,
   nextMatchText,
   normalizeBracketPeriod,
   orderedMatches,
@@ -196,19 +202,19 @@ test("seedTeamLabel / formatPairingPairs 把 seed 格式化为队名", () => {
     makeTeam(3, 13, 23, "话事人丙"),
     makeTeam(4, 14, 24, "话事人丁"),
   ];
-  assert.equal(seedTeamLabel(1), "1 号种子队");
-  assert.equal(seedTeamLabel(1, teams), "1 号种子队（话事人甲）");
+  assert.equal(seedTeamLabel(1), "1 号队");
+  assert.equal(seedTeamLabel(1, teams), "话事人甲队");
   assert.equal(seedTeamLabel(null), "待定");
-  assert.equal(formatPairingPair([1, 2], teams), "1 号种子队（话事人甲） vs 2 号种子队（话事人乙）");
+  assert.equal(formatPairingPair([1, 2], teams), "话事人甲队 vs 话事人乙队");
   assert.equal(
     formatPairingPairs([[1, 2], [3, 4]], teams),
-    "1 号种子队（话事人甲） vs 2 号种子队（话事人乙） · 3 号种子队（话事人丙） vs 4 号种子队（话事人丁）",
+    "话事人甲队 vs 话事人乙队 · 话事人丙队 vs 话事人丁队",
   );
   assert.equal(
     formatPairingPairs([[1, 2], [3, 4]]),
-    "1 号种子队 vs 2 号种子队 · 3 号种子队 vs 4 号种子队",
+    "1 号队 vs 2 号队 · 3 号队 vs 4 号队",
   );
-  assert.equal(formatPairingPairs([[1, null], [], null]), "1 号种子队 vs 待定");
+  assert.equal(formatPairingPairs([[1, null], [], null]), "1 号队 vs 待定");
   assert.equal(formatPairingPairs([[1]]), "");
   assert.equal(formatPairingPairs(null), "");
 });
@@ -281,7 +287,7 @@ test("matchStatusLabel / matchStatusClass / matchStatusInfo 四态文案与样�
   assert.equal(matchStatusLabel("pending"), "待进行");
   assert.equal(matchStatusLabel("done"), "已完成");
   assert.equal(matchStatusLabel("forfeit"), "判负");
-  assert.equal(matchStatusLabel("void"), "重赛占位（不计分）");
+  assert.equal(matchStatusLabel("void"), "本场作废 · 不计分");
   assert.equal(matchStatusLabel("weird"), "weird");
   assert.equal(matchStatusLabel(null), "未知状态");
 
@@ -295,7 +301,7 @@ test("matchStatusLabel / matchStatusClass / matchStatusInfo 四态文案与样�
 
   assert.deepEqual(matchStatusInfo("void"), {
     kind: "void",
-    label: "重赛占位（不计分）",
+    label: "本场作废 · 不计分",
     className: "badge match-status-void",
   });
   assert.equal(matchStatusInfo(null).kind, "unknown");
@@ -311,8 +317,8 @@ test("matchTitle：半决赛 A/B 与决赛", () => {
 
 test("matchSideLabel：已回填队伍 / 待半决赛结果 / 队 #id 兜底", () => {
   const semi = makeMatch();
-  assert.equal(matchSideLabel(semi, "a"), "1 号种子队（话事人甲）");
-  assert.equal(matchSideLabel(semi, "b"), "2 号种子队（话事人乙）");
+  assert.equal(matchSideLabel(semi, "a"), "话事人甲队");
+  assert.equal(matchSideLabel(semi, "b"), "话事人乙队");
 
   const semiPending = makeMatch({ team_a: null, team_a_info: null });
   assert.equal(matchSideLabel(semiPending, "a"), "待定");
@@ -335,7 +341,7 @@ test("matchSideLabel：已回填队伍 / 待半决赛结果 / 队 #id 兜底", (
     team_b: null,
     team_b_info: null,
   });
-  assert.equal(matchSideLabel(finalBackfilled, "a"), "3 号种子队（话事人丙）");
+  assert.equal(matchSideLabel(finalBackfilled, "a"), "话事人丙队");
   assert.equal(matchSideLabel(finalBackfilled, "b"), "待半决赛结果");
 
   const idOnly = makeMatch({ team_a: 99, team_a_info: null });
@@ -346,11 +352,11 @@ test("matchSideLabel：已回填队伍 / 待半决赛结果 / 队 #id 兜底", (
 test("winnerSide / winnerTeamLabel 解析 winner_team 对应队", () => {
   const match = makeMatch({ status: "done", winner_team: 11, score_a: 2, score_b: 1 });
   assert.equal(winnerSide(match), "a");
-  assert.equal(winnerTeamLabel(match), "1 号种子队（话事人甲）");
+  assert.equal(winnerTeamLabel(match), "话事人甲队");
 
   const matchB = makeMatch({ status: "forfeit", winner_team: 12 });
   assert.equal(winnerSide(matchB), "b");
-  assert.equal(winnerTeamLabel(matchB), "2 号种子队（话事人乙）");
+  assert.equal(winnerTeamLabel(matchB), "话事人乙队");
 
   assert.equal(winnerSide(makeMatch({ winner_team: null })), null);
   assert.equal(winnerTeamLabel(makeMatch({ winner_team: null })), "");
@@ -358,7 +364,7 @@ test("winnerSide / winnerTeamLabel 解析 winner_team 对应队", () => {
   // 无 info 时从 teams 列表解析
   const noInfo = makeMatch({ team_a: 11, team_a_info: null, winner_team: 11 });
   assert.equal(winnerSide(noInfo), "a");
-  assert.equal(winnerTeamLabel(noInfo, [makeTeam(1, 11, 21, "话事人甲")]), "1 号种子队（话事人甲）");
+  assert.equal(winnerTeamLabel(noInfo, [makeTeam(1, 11, 21, "话事人甲")]), "话事人甲队");
   assert.equal(winnerTeamLabel(noInfo, []), "队 #11");
 
   // winner_team 不在双方 id 中时仍按 id 兜底
@@ -393,7 +399,7 @@ test("matchScoreText 与 matchDetailLines", () => {
   const forfeit = matchDetailLines(makeMatch({ status: "forfeit", note: "弃权" }));
   assert.ok(forfeit.some((line) => line.includes("判负")));
   const voidLines = matchDetailLines(makeMatch({ status: "void" }));
-  assert.ok(voidLines.some((line) => line.includes("重赛占位（不计分）")));
+  assert.ok(voidLines.some((line) => line.includes("本场作废 · 不计分")));
   assert.deepEqual(matchDetailLines(makeMatch({ status: "pending" })), [
     "比赛时间：待定（以群内通知为准）",
   ]);
@@ -404,7 +410,7 @@ test("nextMatchText 展示下一场已确定对阵", () => {
   const semi = makeMatch({ stage: "semi", slot: 1 });
   assert.equal(
     nextMatchText(semi),
-    "半决赛 A：1 号种子队（话事人甲） vs 2 号种子队（话事人乙）",
+    "半决赛 A：话事人甲队 vs 话事人乙队",
   );
   const finalMatch = makeMatch({
     stage: "final",
@@ -416,7 +422,7 @@ test("nextMatchText 展示下一场已确定对阵", () => {
   });
   assert.equal(
     nextMatchText(finalMatch),
-    "决赛：3 号种子队（话事人丙） vs 4 号种子队（话事人丁）",
+    "决赛：话事人丙队 vs 话事人丁队",
   );
   assert.equal(nextMatchText(null), "");
 });
@@ -676,16 +682,16 @@ test("isBracketArchived / shouldPollBracket / bracketPollNote 归档判定与轮
     false,
   );
 
-  assert.ok(bracketPollNote(archivedDrafted).includes("往期归档不自动刷新"));
+  assert.ok(bracketPollNote(archivedDrafted).includes("本页只读"));
   assert.ok(bracketPollNote(archivedDrafted).includes("本页只读"));
   assert.ok(
     bracketPollNote({
       season: { status: "ongoing" },
       period: { status: "settled" },
       archived: false,
-    }).includes("不再自动刷新"),
+    }).includes("本页只读"),
   );
-  assert.ok(bracketPollNote(currentDrafted).includes("每 5 秒自动刷新"));
+  assert.ok(bracketPollNote(currentDrafted).includes("本页只读"));
 });
 
 test("归档期次空态与期次错误文案", () => {
@@ -723,4 +729,59 @@ test("归档期次空态与期次错误文案", () => {
   assert.ok(bracketPeriodErrorMessage("abc", 400).includes("abc"));
   assert.ok(bracketPeriodErrorMessage("", 400).includes("空值"));
   assert.ok(bracketPeriodErrorMessage(1, 500).includes("查看当前期"));
+});
+
+test("findMyTeam / matchHighlight / myTeamCta：我队、对手与游客回落", () => {
+  const data = {
+    teams: [
+      {
+        team_id: 10,
+        seed_no: 1,
+        captain: { player_id: 1, nickname: "铅笔" },
+        members: [
+          { player_id: 1, nickname: "铅笔", role: "captain" },
+          { player_id: 21, nickname: "阿树", role: "pokemon" },
+        ],
+      },
+      {
+        team_id: 11,
+        seed_no: 2,
+        captain: { player_id: 2, nickname: "蓝胖" },
+        members: [{ player_id: 2, nickname: "蓝胖", role: "captain" }],
+      },
+    ],
+    matches: [
+      { id: 31, stage: "semi", slot: 1, status: "done", team_a: 10, team_b: 11, winner_team: 10 },
+      { id: 32, stage: "semi", slot: 2, status: "done", team_a: 12, team_b: 13, winner_team: 12 },
+      { id: 33, stage: "final", slot: 1, status: "pending", team_a: 12, team_b: 10 },
+    ],
+    next_match: { id: 33, stage: "final", slot: 1, status: "pending", team_a: 12, team_b: 10 },
+  };
+  assert.equal(findMyTeam(data, 21).seed_no, 1);
+  assert.equal(findMyTeam(data, 21).role, "member");
+  assert.equal(findMyTeam(data, 2).role, "captain");
+  assert.equal(findMyTeam(data, null), null);
+  assert.equal(findMyTeam(data, 99), null);
+
+  const myTeam = findMyTeam(data, 21);
+  assert.equal(matchInvolvesTeam(data.matches[2], myTeam), true);
+  assert.equal(matchSideForTeam(data.matches[2], myTeam), "b");
+  assert.equal(matchInvolvesTeam(data.matches[1], myTeam), false);
+  assert.equal(myTeamNextMatch(data, 21).id, 33);
+  assert.equal(myTeamNextMatch(data, 99), null);
+  assert.equal(matchAnchorId(data.matches[2]), "match-33");
+
+  const mine = myTeamCta(data, 21);
+  assert.equal(mine.label, "看我队对阵");
+  assert.equal(mine.anchor, "match-33");
+  const guest = myTeamCta(data, null);
+  assert.equal(guest.label, "看对阵");
+  assert.equal(guest.target, "matches");
+
+  const other = {
+    ...data,
+    next_match: { id: 32, stage: "semi", slot: 2, status: "pending", team_a: 12, team_b: 13 },
+  };
+  // 全局 next_match 是另一场，但我队下一场仍定位到决赛
+  assert.equal(myTeamNextMatch(other, 21).id, 33);
 });

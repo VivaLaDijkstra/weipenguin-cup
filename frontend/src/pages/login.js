@@ -80,7 +80,7 @@ export function renderLogin(view, ctx) {
     msg.node,
     form,
     el("p", { class: "meta" }, "还没报名？", link("/signup", "去报名")),
-    el("p", { class: "meta" }, link("/", "返回赛事大厅")),
+    el("p", { class: "meta" }, link("/", "回首页")),
   );
 
   view.replaceChildren(heading, cardNode);

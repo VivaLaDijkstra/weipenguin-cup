@@ -264,7 +264,7 @@ def get_match_report(conn: Connection, match_id: int) -> dict[str, Any]:
     if status == "void":
         raise _error(
             404,
-            "该场已作废（void），暂无战报",
+            "本场作废 · 不计分，暂无战报",
             "not_found",
             match_id=mid,
             match_status="void",

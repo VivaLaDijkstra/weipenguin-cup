@@ -61,9 +61,9 @@ _SEASON_COLUMNS = (
     "ended_at, ended_reason, league_url, created_at"
 )
 _PERIOD_COLUMNS = (
-    "id, season_id, period_no, status, depart_epoch, close_epoch, "
-    "reopen_epoch, clear_epoch, draft_epoch, boarding_seq, departed_at, "
-    "closed_at, draft_started_at, drafted_at, settled_at, created_at"
+    "id, season_id, period_no, status, depart_epoch, clear_epoch, "
+    "draft_epoch, boarding_seq, departed_at, draft_started_at, drafted_at, "
+    "settled_at, created_at"
 )
 _TEAM_COLUMNS = "id, period_id, seed_no, captain_id, team_sp"
 _PICK_COLUMNS = (

@@ -14,6 +14,30 @@ export function homeSignupFacts(season) {
   return { deadlineText: closedAt, startText: startAt };
 }
 
+/** 首页报名名单：仅昵称/是否愿意当话事人；话事人候选排前，最多默认展示 20 人。 */
+export function buildSignupRoster(players, limit = 20) {
+  const list = (Array.isArray(players) ? players : [])
+    .filter((p) => p && typeof p === "object" && typeof p.nickname === "string" && p.nickname.trim())
+    .map((p) => ({
+      nickname: p.nickname.trim(),
+      willing_captain: Boolean(p.willing_captain),
+    }));
+  const captains = list.filter((p) => p.willing_captain);
+  const others = list.filter((p) => !p.willing_captain);
+  const sorted = [...captains, ...others];
+  const safeLimit = Math.max(0, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : 20);
+  const visible = sorted.slice(0, safeLimit);
+  const rest = sorted.slice(safeLimit);
+  return {
+    total: sorted.length,
+    captainCount: captains.length,
+    sorted,
+    visible,
+    rest,
+    hasMore: rest.length > 0,
+  };
+}
+
 /** 首页报名链接：使用当前站内 origin，不写死任何内部地址。 */
 export function signupInviteUrl(origin) {
   const base = typeof origin === "string" && origin.trim() ? origin.trim().replace(/\/+$/, "") : "";
@@ -21,6 +45,12 @@ export function signupInviteUrl(origin) {
 }
 
 /** 首页阶段化「下一步」主行动：只突出当前最该做的一件事。 */
+/** Human hint for registrants who joined after the initial roster lock. */
+export function lateSignupNotice(my) {
+  if (!my || my.in_initial_roster !== false) return "";
+  return "你是在首轮名单锁定后报名的：可正常参赛和上车，但不参加本轮话事人投票，也不会成为话事人候选。";
+}
+
 export function homeNextAction(payload, my) {
   const season = payload && payload.season ? payload.season : null;
   const status = season ? season.status : null;
@@ -126,19 +156,10 @@ export function homeNextAction(payload, my) {
   if (pStatus === "drafting") {
     return {
       eyebrow: `现在 · ${pno}选人中`,
-      title: "选人进行中：查看当前轮次与候选池",
-      text: "仅当前轮次话事人能点卡，每手 60 秒；超时会自动顺位让位。",
+      title: "选人进行中：查看当前轮次与待选名单",
+      text: "只有轮到的队长能选人，每手 60 秒；超时会自动顺位让位。",
       href: "/draft",
       label: "进入选人",
-    };
-  }
-  if (pStatus === "closed") {
-    return {
-      eyebrow: `现在 · ${pno}已关车门`,
-      title: "名单已冻结，等待 4/4 话事人开始选人",
-      text: "选人开始前可在本期出勤页查看已冻结的 20 人名单。",
-      href: "/period",
-      label: "查看本期出勤",
     };
   }
   if (pStatus === "idle" || pStatus === "boarding") {
@@ -146,11 +167,14 @@ export function homeNextAction(payload, my) {
       eyebrow: `现在 · ${pno}${pStatus === "boarding" ? "已发车" : "未发车"}`,
       title:
         pStatus === "boarding"
-          ? "本期已发车，上车与关车门进行中"
+          ? "本期已发车，上车、排队与跳车进行中"
           : "本期尚未发车，话事人入席后发车",
-      text: "发车后先上车的前 16 位进入本期名单；满 16 人后由在任话事人 4/4 关车门。",
+      text:
+        pStatus === "boarding"
+          ? "前 16 位在车上，满员可继续排队；在任 4 席同版确认「锁定名单并开始选人」后冻结名单并开始计时。"
+          : "4 位话事人发车后可上车；前 16 位在车上，满员后排队。",
       href: "/period",
-      label: "进入本期出勤",
+      label: "看本期名单",
     };
   }
   if (pStatus === "drafted") {
@@ -159,7 +183,7 @@ export function homeNextAction(payload, my) {
       title: "查看对阵与赛果；未结算前可看暂定榜",
       text: "三套配对方案已生成，赛果录入后自动出单局战报。",
       href: "/bracket",
-      label: "查看分组与对阵",
+      label: "看对阵",
     };
   }
   if (pStatus === "settled") {
@@ -175,7 +199,7 @@ export function homeNextAction(payload, my) {
     return {
       eyebrow: "现在 · 话事人已产生",
       title: "4 位话事人已产生，查看投票结果",
-      text: "本期出勤尚未开启；运营开启后即可发车、上车。",
+      text: "本期名单尚未开启；运营开启后即可发车、上车。",
       href: "/vote",
       label: "查看话事人投票结果",
     };
@@ -220,10 +244,16 @@ function finalOfBracket(bracket) {
 }
 
 function teamSeedLabel(info, fallbackId) {
+  const cap = info && info.captain && typeof info.captain === "object" ? info.captain : null;
+  const capName =
+    cap && cap.nickname
+      ? String(cap.nickname)
+      : info && info.captain_nickname
+        ? String(info.captain_nickname)
+        : "";
+  if (capName) return `${capName}队`;
   const seed = info ? Number(info.seed_no) : NaN;
-  if (Number.isFinite(seed) && seed > 0) return `${seed} 号种子队`;
-  const cap = info && info.captain ? info.captain : null;
-  if (cap && cap.nickname) return String(cap.nickname);
+  if (Number.isFinite(seed) && seed > 0) return `${seed} 号队`;
   if (fallbackId !== null && fallbackId !== undefined) return `队 #${fallbackId}`;
   return "未知队伍";
 }
@@ -297,7 +327,7 @@ export function buildHomeShowcase({ bracket, honors, standings, periodNo, season
         value,
         valueText:
           first.value_label ||
-          (value !== null ? `本期积分 ${value} 分` : ""),
+          (value !== null ? `本期 ${value} 分` : ""),
       };
     }
   }
@@ -330,7 +360,7 @@ export function buildHomeShowcase({ bracket, honors, standings, periodNo, season
     : effectivePeriodNo !== null && effectivePeriodNo !== undefined
       ? `/bracket?period=${effectivePeriodNo}`
       : "/bracket";
-  const reportLabel = hasFinalId ? "看决赛战报" : "查看对阵";
+  const reportLabel = hasFinalId ? "看决赛战报" : "看对阵";
   const seasonStatus = season && season.status ? String(season.status) : null;
   return {
     periodNo: effectivePeriodNo,

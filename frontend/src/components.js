@@ -3,7 +3,6 @@
 import { el } from "./dom.js";
 import { errorMessage } from "./api.js";
 import { clean, charLength, INTRO_MAX_LEN, PASSWORD_MIN_LEN, PASSWORD_MAX_LEN } from "./validation.js";
-import { spFromMmr } from "./format.js";
 
 export function notice(text, kind = "info") {
   return el(
@@ -293,7 +292,7 @@ export function relationKindInputs(label, values = [], hint = "") {
   const inputs = [0, 1].map((idx) =>
     el("input", {
       type: "text",
-      placeholder: "对方 Steam 好友代码（5–20 位数字，可留空）",
+      placeholder: "对方 Steam 好友代码（可留空）",
       inputmode: "numeric",
       maxlength: "20",
       autocomplete: "off",
@@ -474,18 +473,9 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
     placeholder: "例如 4850",
     value: v.mmr !== null && v.mmr !== undefined ? String(v.mmr) : "",
   });
-  const spPreview = el("span", { class: "field-hint sp-preview" });
-  const updateSp = () => {
-    const raw = mmrInput.value.trim();
-    const sp = /^[0-9]+$/.test(raw) ? spFromMmr(Number(raw)) : null;
-    spPreview.textContent = sp === null ? "" : `对应 SP：${sp}（天梯分 ÷ 100，四舍五入）`;
-  };
-  mmrInput.addEventListener("input", updateSp);
-  updateSp();
-  const mmrField = field("当前天梯分（MMR）", mmrInput, {
-    hint: "必填整数；须为本人主账号（大号）当前天梯分，必须已出分（不接受小号 / 借号）。SP＝实力点，供选人参考（天梯分 ÷ 100，四舍五入）。",
+  const mmrField = field("天梯分（MMR）", mmrInput, {
+    hint: "必填整数；须为本人主账号（大号）当前天梯分，必须已出分（不接受小号 / 借号）。",
   });
-  mmrField.append(spPreview);
   errorMap.mmr = mmrField;
   container.append(mmrField);
 
@@ -518,7 +508,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   const rivals = relationKindInputs(
     "宿敌（最多 2 位，可选）",
     v.rivals || [],
-    "填对方的 Steam 好友代码，5–20 位数字；双方把自己的好友代码发给对方并互填；对方未报名时先只保存代码，不会报错。同一人不能同时填为战友和宿敌。",
+    "规则同战友；同一人不能同时填为战友和宿敌。",
   );
   errorMap.rivals = rivals.node;
   container.append(rivals.node);
@@ -552,7 +542,7 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
     el(
       "span",
       { class: "field-hint" },
-      "话事人＝队长（负责选队员）；宝可梦＝普通队员。勾选后进入话事人候选池；不勾只当宝可梦，不会被选上。报名截止前可改。",
+      "默认当宝可梦（队员）。想当话事人（队长）就勾选，报名截止前可改。",
     ),
     el("div", { class: "field-error", hidden: true }),
   );

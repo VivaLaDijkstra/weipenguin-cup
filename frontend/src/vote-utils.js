@@ -91,3 +91,28 @@ export function tiedCandidateNames(data) {
     return byId.get(id) || `玩家 #${id}`;
   });
 }
+
+
+/** 投票已结束/提前终止时的下一步直达入口。 */
+export function voteNextStep(data) {
+  if (!data || typeof data !== "object") return null;
+  const phase = votePhase(data);
+  if (phase !== "closed" && phase !== "terminated") return null;
+  const status = data.status;
+  if (status === "captains_set" || status === "ongoing") {
+    return { href: "/period", label: "看本期名单" };
+  }
+  return { href: "/", label: "回首页" };
+}
+
+/**
+ * Human eligibility hint for the voting page. No internal terms such as
+ * "snapshot"; guests and logged-in-but-ineligible viewers get plain wording.
+ */
+export function voteEligibilityNotice({ canVote = false, loggedIn = false } = {}) {
+  if (canVote) return "";
+  if (!loggedIn) {
+    return "只有首轮名单内的报名者可投票；后来报名的玩家可围观实时票数。";
+  }
+  return "你不在首轮名单内（首轮名单锁定后才报名，或报名身份已失效），不能参与本次话事人投票；可围观实时票数。";
+}

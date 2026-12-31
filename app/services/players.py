@@ -437,6 +437,7 @@ def serialize_me(
     role: str = "player",
     season_status: str | None = None,
     relation_details: Mapping[str, list[Mapping[str, Any]]] | None = None,
+    in_initial_roster: bool = True,
 ) -> dict[str, Any]:
     """``GET /api/me`` payload: own private fields (incl. steam code) + relations."""
     mmr_raw = player.get("mmr")
@@ -471,6 +472,7 @@ def serialize_me(
         "role": role,
         "season_status": season_status,
         "can_edit": bool(can_edit),
+        "in_initial_roster": bool(in_initial_roster),
         "created_at": player.get("created_at"),
         "updated_at": player.get("updated_at"),
     }
@@ -493,13 +495,30 @@ def latest_season(conn: Connection) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
+TERMINAL_SEASON_STATUSES = frozenset({"finished", "ended_early"})
+
+
 def registration_is_open(season: Mapping[str, Any] | None) -> bool:
-    """True only while a season exists in ``signup`` with no close timestamp."""
-    return bool(
-        season is not None
-        and season.get("status") == "signup"
-        and not season.get("registration_closed_at")
-    )
+    """P9: registration stays open for the whole active season.
+
+    A season exists and is not in a terminal state (``finished`` /
+    ``ended_early``).  Locking the initial roster for score publication /
+    captain voting does not close later registrations.
+    """
+    if season is None:
+        return False
+    status = season.get("status")
+    return bool(status) and status not in TERMINAL_SEASON_STATUSES
+
+
+def initial_roster_locked(season: Mapping[str, Any] | None) -> bool:
+    """True once the initial public/vote roster has been locked."""
+    if season is None:
+        return False
+    status = season.get("status")
+    if status and status != "signup":
+        return True
+    return bool(season.get("registration_closed_at"))
 
 
 def player_role(

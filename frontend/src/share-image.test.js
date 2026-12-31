@@ -641,7 +641,7 @@ test("buildPosterViewModel：冠军阵容、MVP、累计榜首、名次变化与
 
   const champion = model.sections[0];
   const championText = sectionText(champion);
-  assert.ok(championText.includes("第 1 号种子队 · 总 SP 101"));
+  assert.ok(championText.includes("甲队长队"));
   assert.ok(championText.includes("话事人：甲队长"));
   assert.ok(championText.includes("队员：乙宝可梦、丙宝可梦"));
   assert.ok(!championText.includes("甲队长（话事人）"));
@@ -945,12 +945,12 @@ test("buildReportViewModel：正式战报含阶段/双方/比分/称号/名次�
 
   const matchText = sectionText(model.sections[0]);
   assert.ok(matchText.includes("场次编号 #12"));
-  assert.ok(matchText.includes("A 方：1 号种子队（甲话事人）"));
-  assert.ok(matchText.includes("B 方：2 号种子队（乙话事人）（胜者）"));
-  assert.ok(matchText.includes("队伍总 SP：101"));
+  assert.ok(matchText.includes("A 方：甲话事人队"));
+  assert.ok(matchText.includes("B 方：乙话事人队（胜者）"));
+  assert.ok(!matchText.includes("队伍总 SP"));
   assert.ok(matchText.includes("成员：甲话事人（话事人）、甲宝可梦"));
   assert.ok(matchText.includes("比分：1 : 2"));
-  assert.ok(matchText.includes("胜方：2 号种子队（乙话事人）"));
+  assert.ok(matchText.includes("胜方：乙话事人队"));
   assert.ok(matchText.includes("比赛时间：2026年12月23日 20:30"));
   assert.ok(!matchText.includes("暂定战报"));
 
@@ -959,8 +959,8 @@ test("buildReportViewModel：正式战报含阶段/双方/比分/称号/名次�
   assert.ok(eventsText.includes("1. 到阵 +1 · 甲话事人"));
   assert.ok(eventsText.includes("2. 手刃 +7 · 乙话事人"));
   assert.ok(eventsText.includes("3. 没赢过？ 0 · 甲宝可梦"));
-  assert.ok(eventsText.includes("话事人 track · 对手：甲话事人 · 半决赛 A手刃宿敌"));
-  assert.ok(eventsText.includes("宝可梦 track · 第 3 手"));
+  assert.ok(eventsText.includes("话事人得分 · 对手：甲话事人 · 半决赛 A手刃宿敌"));
+  assert.ok(eventsText.includes("宝可梦得分 · 第 3 手"));
 
   const rankText = sectionText(model.sections[2]);
   assert.ok(rankText.includes("1. 乙话事人【反超登顶】"));
@@ -971,7 +971,7 @@ test("buildReportViewModel：正式战报含阶段/双方/比分/称号/名次�
   assert.ok(rankText.includes("名次不变"));
 
   const nextText = sectionText(model.sections[3]);
-  assert.ok(nextText.includes("半决赛 B：3 号种子队（丙话事人） vs 4 号种子队（丁话事人）"));
+  assert.ok(nextText.includes("半决赛 B：丙话事人队 vs 丁话事人队"));
   assert.ok(nextText.includes("下一场已确定双方的对阵；比赛时间待定"));
   assert.ok(nextText.includes("场次编号 #13"));
   assert.ok(nextText.includes("A 方成员：丙话事人（话事人）"));
@@ -1006,7 +1006,7 @@ test("buildReportViewModel：暂定战报加提示、无下一场省略该节；
   const forfeitText = sectionText(forfeit.sections[0]);
   assert.ok(forfeitText.includes("判负/弃权"));
   assert.ok(forfeitText.includes("判负场次：本场按判负/弃权处理"));
-  assert.ok(forfeitText.includes("A 方：1 号种子队（甲话事人）（判负/弃权）"));
+  assert.ok(forfeitText.includes("A 方：甲话事人队（判负/弃权）"));
 });
 
 test("buildReportViewModel：无称号事件/无排名变化显示空态；数据缺失抛错", () => {

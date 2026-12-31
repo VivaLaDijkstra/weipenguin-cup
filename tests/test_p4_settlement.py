@@ -956,7 +956,7 @@ def test_settle_preconditions_pending_void_teams_and_state_guards(
     # Non-drafted period -> 409.
     with db.write_connect() as conn:
         conn.execute(
-            text("UPDATE periods SET status = 'closed' WHERE id = :p"), {"p": pid}
+            text("UPDATE periods SET status = 'boarding' WHERE id = :p"), {"p": pid}
         )
     resp = app_client.post(f"/api/ops/periods/{pid}/settle")
     assert resp.status_code == 409

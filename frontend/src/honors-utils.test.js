@@ -62,7 +62,7 @@ function scalarHonor(overrides = {}) {
   return {
     code: "captain_king",
     name: "话事之王",
-    description: "截至本期的赛季累计话事人 track 最高",
+    description: "截至本期的赛季累计话事人得分 最高",
     scope: "cumulative",
     metric: "captain_track",
     value_unit: "分",
@@ -72,14 +72,14 @@ function scalarHonor(overrides = {}) {
     tied: true,
     shared_rank: 1,
     players: [
-      { player_id: 1, nickname: "甲", rank: 1, value: 11, value_label: "话事人 track 11 分", tied: true },
-      { player_id: 2, nickname: "乙", rank: 1, value: 11, value_label: "话事人 track 11 分", tied: true },
+      { player_id: 1, nickname: "甲", rank: 1, value: 11, value_label: "话事人得分 11 分", tied: true },
+      { player_id: 2, nickname: "乙", rank: 1, value: 11, value_label: "话事人得分 11 分", tied: true },
     ],
     pairs: [],
     ranking: [
-      { player_id: 1, nickname: "甲", rank: 1, value: 11, value_label: "话事人 track 11 分", tied: true },
-      { player_id: 2, nickname: "乙", rank: 1, value: 11, value_label: "话事人 track 11 分", tied: true },
-      { player_id: 3, nickname: "丙", rank: 3, value: 8, value_label: "话事人 track 8 分", tied: false },
+      { player_id: 1, nickname: "甲", rank: 1, value: 11, value_label: "话事人得分 11 分", tied: true },
+      { player_id: 2, nickname: "乙", rank: 1, value: 11, value_label: "话事人得分 11 分", tied: true },
+      { player_id: 3, nickname: "丙", rank: 3, value: 8, value_label: "话事人得分 8 分", tied: false },
     ],
     note: null,
     ...overrides,
@@ -206,13 +206,13 @@ test("数值格式化与各 honor 中文值文案（负分照实）", () => {
   assert.equal(formatHonorNumber("abc"), "—");
   assert.equal(honorValueText("leader_goose", 16), "总分 16 分");
   assert.equal(honorValueText("leader_goose", -5), "总分 -5 分");
-  assert.equal(honorValueText("captain_king", 11), "话事人 track 11 分");
-  assert.equal(honorValueText("strongest_pokemon", 13), "宝可梦 track 13 分");
+  assert.equal(honorValueText("captain_king", 11), "话事人得分 11 分");
+  assert.equal(honorValueText("strongest_pokemon", 13), "宝可梦得分 13 分");
   assert.equal(honorValueText("defending_champion", 1), "夺冠 ×1");
   assert.equal(honorValueText("period_mvp", 4), "本期积分 4 分");
   assert.equal(honorValueText("avenger", 2), "手刃 2 次");
-  assert.equal(honorValueText("legend_captain", 16), "话事人 track 16 分");
-  assert.equal(honorValueText("pokemon_master", 15), "宝可梦 track 15 分");
+  assert.equal(honorValueText("legend_captain", 16), "话事人得分 16 分");
+  assert.equal(honorValueText("pokemon_master", 15), "宝可梦得分 15 分");
   assert.equal(honorValueText("champion_harvester", 2), "夺冠 2 次");
   assert.equal(honorValueText("nemesis_finisher", 2), "手刃 2 次");
   assert.equal(honorValueText("best_bond", 2), "共同获胜 2 局");
@@ -358,13 +358,13 @@ test("并列共享与跳位文案（honorRankNote / honorTieNote）", () => {
 test("完整名次行与获奖者文本", () => {
   const tied = normalizeHonorEntry(scalarHonor());
   assert.deepEqual(honorRankingLines(tied), [
-    "#1 甲 · 话事人 track 11 分",
-    "#1 乙 · 话事人 track 11 分",
-    "#3 丙 · 话事人 track 8 分",
+    "#1 甲 · 话事人得分 11 分",
+    "#1 乙 · 话事人得分 11 分",
+    "#3 丙 · 话事人得分 8 分",
   ]);
   assert.deepEqual(honorRankingLines(tied, { limit: 2 }), [
-    "#1 甲 · 话事人 track 11 分",
-    "#1 乙 · 话事人 track 11 分",
+    "#1 甲 · 话事人得分 11 分",
+    "#1 乙 · 话事人得分 11 分",
   ]);
   assert.equal(honorWinnerNames(tied), "甲、乙");
   assert.equal(honorSummaryLine(tied), "话事之王：甲、乙");

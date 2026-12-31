@@ -131,7 +131,7 @@ function buildAuth(path) {
   return box;
 }
 
-/** 顶部「本期」优先落点：选人中直达选人，选人完成/赛后直达对阵与战报，其余回出勤页。 */
+/** 顶部「本期」优先落点：选人中直达选人，选人完成/赛后直达对阵与战报，其余回本期名单页。 */
 export function periodNavHref(seasonState) {
   const seasonStatus = seasonState ? seasonState.status : null;
   if (seasonStatus === "finished" || seasonStatus === "ended_early") return "/bracket";
@@ -162,7 +162,7 @@ function buildHeader(path, preferredPeriodHref = "/period") {
   inner.append(buildAuth(path));
 
   const nav = el("nav", { "aria-label": "主导航" });
-  // 一级导航按用户任务分组：本期承载出勤/选人/对阵/战报，榜单承载公示/排行，荣誉承载荣誉/恩怨。
+  // 一级导航按用户任务分组：本期承载名单/选人/对阵/战报，榜单承载公示/排行，荣誉承载荣誉/恩怨。
   const navActiveFor = (href) => {
     if (href === "/") return path === "/";
     if (href === "/period") {
@@ -205,7 +205,7 @@ function showNotFound(view) {
   view.replaceChildren(
     el("h2", null, "页面不存在"),
     el("p", null, "你访问的页面不存在。"),
-    el("p", null, el("a", { href: "/" }, "返回赛事大厅")),
+    el("p", null, el("a", { href: "/" }, "回首页")),
   );
 }
 
@@ -213,7 +213,7 @@ function showPlaceholder(view, title) {
   view.replaceChildren(
     el("h2", null, title),
     el("p", { class: "loading" }, "页面建设中，请稍后再来。"),
-    el("p", null, el("a", { href: "/" }, "返回赛事大厅")),
+    el("p", null, el("a", { href: "/" }, "回首页")),
   );
 }
 

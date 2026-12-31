@@ -162,7 +162,7 @@ def test_report_404_pending_unknown_and_void(app_client, fixed_clock, db_path):
     assert _get_report(app_client, semi_a)["status"] == "provisional"
     post_result(app_client, semi_a, None, status="void")
     void_body = _get_report(app_client, semi_a, expect=404)
-    assert "void" in void_body["detail"]
+    assert "作废" in void_body["detail"] and "不计分" in void_body["detail"]
     assert void_body["match_status"] == "void"
 
 
@@ -693,7 +693,7 @@ def test_report_roster_change_result_correction_void_and_privacy(
     # Void the final -> report withdrawn (404); other reports unaffected.
     post_result(app_client, final_id, None, status="void")
     void_body = _get_report(app_client, final_id, expect=404)
-    assert "void" in void_body["detail"]
+    assert "作废" in void_body["detail"] and "不计分" in void_body["detail"]
     assert _get_report(app_client, semi_a)["status"] == "provisional"
     assert _get_report(app_client, semi_b)["status"] == "provisional"
     _expect_ledger_unchanged(sid, ledger_before)

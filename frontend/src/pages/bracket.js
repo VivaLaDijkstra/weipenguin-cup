@@ -34,15 +34,22 @@ import {
   effectiveChosenSchemeNo,
   emptyStateInfo,
   expectedInfo,
+  findMyTeam,
   formatPairingPairs,
   isBracketArchived,
+  isMeRow,
   isRandomLot,
+  matchAnchorId,
+  matchInvolvesTeam,
   isSchemeChosen,
   matchDetailLines,
   matchScoreText,
   matchSideLabel,
+  matchSideForTeam,
   matchStatusInfo,
   matchTitle,
+  myTeamCta,
+  myTeamNextMatch,
   memberName,
   memberRoleLabel,
   nextMatchText,
@@ -65,16 +72,6 @@ function normalizeMyId(ctx) {
   if (!player || player.player_id === null || player.player_id === undefined) return null;
   const id = Number(player.player_id);
   return Number.isFinite(id) ? id : null;
-}
-
-function isMeRow(row, myId) {
-  return (
-    myId !== null &&
-    row &&
-    row.player_id !== undefined &&
-    row.player_id !== null &&
-    Number(row.player_id) === myId
-  );
 }
 
 function periodErrorCard(period, err) {
@@ -103,9 +100,9 @@ export async function renderBracket(view, ctx) {
 
   const hub = hubNav("period", "bracket");
   const heading = hubPageHeader({
-    title: "分组与对阵",
+    title: "对阵",
     subtitle: "4 队单败 · 半决赛 ×2 → 决赛 · 点击场次看单局战报",
-    rule: "4 队单败：半决赛 ×2 → 决赛；配对按成立恩怨期望手刃次数取最大，完全并列时随机抽签并公示可复核记录。开打前公示三套方案。",
+    rule: "4 队单败：半决赛 ×2 → 决赛；配对按宿敌相遇的期望次数取最大，完全并列时随机抽签并公示。开打前公示三套方案。",
     nav: hub,
   });
 
@@ -222,7 +219,7 @@ export async function renderBracket(view, ctx) {
 
   function updatePollError() {
     pollHost.textContent = pollError
-      ? `状态刷新中…（网络异常，将自动重试：${pollError}）`
+      ? "更新失败 · 重试"
       : "";
   }
 
@@ -245,7 +242,7 @@ export async function renderBracket(view, ctx) {
     wrap.append(line);
     wrap.append(
       notice(
-        `${ARCHIVED_BRACKET_LABEL}：当前查看的是历史期次，内容只读且不自动刷新；可在上方期次下拉框切回「当前期」。`,
+        `${ARCHIVED_BRACKET_LABEL}：当前查看的是历史期次，内容只读；可在上方期次下拉框切回「当前期」。`,
         "info",
       ),
     );
@@ -302,10 +299,10 @@ export async function renderBracket(view, ctx) {
     const season = data && data.season ? data.season : null;
     const period = data && data.period ? data.period : null;
     let step = stageNextStep(season, { isPlayer: myId !== null });
-    if (period && (period.status === "closed" || period.status === "drafting")) {
-      step = { href: "/draft", label: "前往选人页" };
+    if (period && period.status === "drafting") {
+      step = { href: "/draft", label: "看选人" };
     } else if (period && (period.status === "idle" || period.status === "boarding")) {
-      step = { href: "/period", label: "前往本期出勤" };
+      step = { href: "/period", label: "看本期名单" };
     }
     const wrap = card(info.title || "暂无对阵");
     wrap.append(
@@ -322,37 +319,49 @@ export async function renderBracket(view, ctx) {
   // ---------- 下一场已确定对阵 ----------
   function renderNext() {
     nextHost.replaceChildren();
-    const next = data && data.next_match ? data.next_match : null;
+    const globalNext = data && data.next_match ? data.next_match : null;
+    const myNext = myTeamNextMatch(data, myId);
+    const next = myNext || globalNext;
     if (!next) return;
-    const wrap = card("下一场已确定对阵");
+    const mine = Boolean(myNext && next === myNext);
+    const wrap = card(mine ? "我队的下一场" : "下一场已确定对阵");
+    if (mine) wrap.classList.add("bracket-next-mine");
+    wrap.append(el("p", { class: "bracket-next" }, nextMatchText(next)));
+    if (mine && globalNext && globalNext.id !== myNext.id) {
+      wrap.append(el("p", { class: "meta" }, `全局下一场：${nextMatchText(globalNext)}`));
+    }
     wrap.append(
-      el("p", { class: "bracket-next" }, nextMatchText(next)),
       el(
         "p",
         { class: "meta" },
-        "已确定双方的下一个待进行场次；半决赛胜者会自动回填到决赛。比赛时间待定（以群内通知为准）。",
+        mine
+          ? "你所在队伍的下一个待进行场次；比赛时间待定（以群内通知为准）。"
+          : "已确定双方的下一个待进行场次；半决赛胜者会自动回填到决赛。比赛时间待定（以群内通知为准）。",
       ),
     );
+    if (mine) {
+      wrap.append(
+        el(
+          "p",
+          { class: "actions-row" },
+          link(`#${matchAnchorId(next)}`, "看我队对阵", { class: "btn btn-primary btn-small" }),
+        ),
+      );
+    }
     nextHost.append(wrap);
   }
 
-  // ---------- 四队名单与 SP ----------
+  // ---------- 四队阵容 ----------
   function renderTeams() {
     teamsHost.replaceChildren();
     const teams = sortTeams(data && data.teams);
     if (!teams.length) {
-      teamsHost.append(card("四队名单与 SP", el("p", { class: "muted" }, "暂无队伍名单。")));
+      teamsHost.append(card("四队阵容", el("p", { class: "muted" }, "暂无阵容。")));
       return;
     }
-    const wrap = card("四队名单与 SP");
-    wrap.append(
-      el(
-        "p",
-        { class: "meta" },
-        "按种子排序；队伍总 SP 为选人完成时冻结值，下方列出每位成员与各自 SP。",
-      ),
-    );
+    const wrap = card("四队阵容");
     const grid = el("div", { class: "bracket-teams" });
+    const myTeam = findMyTeam(data, myId);
     for (const team of teams) {
       const seedNo = team && team.seed_no !== null && team.seed_no !== undefined ? team.seed_no : "?";
       const teamNode = el("div", {
@@ -360,44 +369,16 @@ export async function renderBracket(view, ctx) {
         "data-team-seed": String(seedNo),
       });
       const capName = teamCaptainName(team);
+      const teamIsMine = Boolean(myTeam && myTeam.team === team);
       teamNode.append(
         el(
           "div",
-          { class: "status-line" },
-          el("strong", null, `${seedNo} 号种子队`),
+          { class: `status-line${teamIsMine ? " is-my-team" : ""}` },
+          el("strong", null, capName ? `${capName}队` : `${seedNo} 号队`),
+          teamIsMine ? el("span", { class: "badge badge-mine" }, "我") : null,
           capName ? el("span", { class: "meta" }, `话事人：${capName}`) : null,
         ),
       );
-
-      const sp = teamSpInfo(team);
-      const spLine = el("p", { class: "bracket-team-sp" });
-      if (sp.pending) {
-        spLine.append("队伍总 SP：待选人完成");
-      } else {
-        spLine.append(`队伍总 SP：${sp.total}`);
-        if (sp.consistent) {
-          spLine.append(
-            el("span", { class: "meta" }, `（成员 SP 合计一致：${sp.memberSum}）`),
-          );
-        } else if (sp.allKnown) {
-          spLine.append(
-            el(
-              "span",
-              { class: "badge badge-warn" },
-              `成员明细合计 ${sp.memberSum}（暂以队伍总 SP 为准）`,
-            ),
-          );
-        } else if (sp.memberCount > 0) {
-          spLine.append(
-            el(
-              "span",
-              { class: "badge badge-muted" },
-              `成员 SP 明细 ${sp.knownMembers}/${sp.memberCount}`,
-            ),
-          );
-        }
-      }
-      teamNode.append(spLine);
 
       const members = team && Array.isArray(team.members) ? team.members : [];
       if (!members.length) {
@@ -407,8 +388,7 @@ export async function renderBracket(view, ctx) {
         for (const member of members) {
           const mine = isMeRow(member, myId);
           const isCaptain = Boolean(member && (member.role === "captain" || member.is_captain));
-          const rawSp = member ? member.sp : null;
-          const spText = rawSp === null || rawSp === undefined || rawSp === "" ? "—" : String(rawSp);
+          const mmr = member && member.mmr !== null && member.mmr !== undefined ? String(member.mmr) : "—";
           const row = el(
             "li",
             { class: `bracket-member${mine ? " is-mine" : ""}` },
@@ -419,7 +399,7 @@ export async function renderBracket(view, ctx) {
             ),
             el("span", { class: "bracket-member-name" }, memberName(member)),
             mine ? el("span", { class: "badge badge-mine" }, "我") : null,
-            el("span", { class: "meta" }, `SP ${spText}`),
+            el("span", { class: "meta" }, `MMR ${mmr}`),
             el("span", { class: "meta" }, `位置 ${formatPositions(member ? member.positions : null)}`),
           );
           list.append(row);
@@ -512,24 +492,31 @@ export async function renderBracket(view, ctx) {
   }
 
   // ---------- 半决赛与决赛 ----------
-  function sideRow(match, side, winSide) {
+  function sideRow(match, side, winSide, myTeam = null) {
     const isWinner = winSide === side;
     const isForfeitLoser =
       match && match.status === "forfeit" && winSide !== null && !isWinner;
+    const isMySide = Boolean(myTeam && matchSideForTeam(match, myTeam) === side);
     return el(
       "div",
-      { class: `bracket-side${isWinner ? " winner" : ""}`, "data-side": side },
+      {
+        class: `bracket-side${isWinner ? " winner" : ""}${isMySide ? " is-my-side" : ""}`,
+        "data-side": side,
+      },
       el("span", { class: "bracket-side-label" }, matchSideLabel(match, side)),
       isWinner ? el("span", { class: "badge badge-mine" }, "胜者") : null,
       isForfeitLoser ? el("span", { class: "badge badge-warn" }, "负方（判负/弃权）") : null,
     );
   }
 
-  function renderMatchNode(match) {
+  function renderMatchNode(match, myTeam = null) {
     const status = match ? match.status : null;
     const st = matchStatusInfo(status);
+    const isMine = Boolean(myTeam && matchInvolvesTeam(match, myTeam));
     const node = el("div", {
-      class: `bracket-match match-status-${status || "unknown"}`,
+      id: matchAnchorId(match),
+      class: `bracket-match match-status-${status || "unknown"}${isMine ? " is-mine" : ""}`,
+      "data-match-id": String(match && match.id !== undefined && match.id !== null ? match.id : ""),
       "data-match-stage": String(match && match.stage ? match.stage : ""),
       "data-match-slot": String(
         match && match.slot !== undefined && match.slot !== null ? match.slot : "",
@@ -548,8 +535,8 @@ export async function renderBracket(view, ctx) {
       el(
         "div",
         { class: "bracket-match-board" },
-        sideRow(match, "a", winSide),
-        sideRow(match, "b", winSide),
+        sideRow(match, "a", winSide, myTeam),
+        sideRow(match, "b", winSide, myTeam),
       ),
     );
     const score = matchScoreText(match);
@@ -574,6 +561,7 @@ export async function renderBracket(view, ctx) {
     matchesHost.replaceChildren();
     const matches = orderedMatches(data);
     const wrap = card("半决赛与决赛");
+    wrap.id = "bracket-matches";
     if (!matches.length) {
       wrap.append(notice("比赛对阵尚未生成。", "info"));
       matchesHost.append(wrap);
@@ -583,11 +571,12 @@ export async function renderBracket(view, ctx) {
       el(
         "p",
         { class: "meta" },
-        "4 队单败：半决赛 BO1 ×2 → 决赛 BO1；半决赛胜者自动进入决赛；判负/弃权按记录结果处理，重赛占位场次不计分。",
+        "4 队单败：半决赛 BO1 ×2 → 决赛 BO1；半决赛胜者自动进入决赛；判负/弃权按记录结果处理，作废场次不计分。",
       ),
     );
     const list = el("div", { class: "bracket-matches" });
-    for (const match of matches) list.append(renderMatchNode(match));
+    const myTeam = findMyTeam(data, myId);
+    for (const match of matches) list.append(renderMatchNode(match, myTeam));
     wrap.append(list);
     matchesHost.append(wrap);
   }

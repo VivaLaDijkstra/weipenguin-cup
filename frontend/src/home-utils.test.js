@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildHomeShowcase, homeNextAction, homeScoreSubText, homeSignupFacts, signupInviteUrl } from "./home-utils.js";
+import { buildHomeShowcase, buildSignupRoster, homeNextAction, homeScoreSubText, homeSignupFacts, lateSignupNotice, signupInviteUrl } from "./home-utils.js";
 
 function season(status, extra = {}) {
   return {
@@ -97,20 +97,17 @@ test("drafting and idle CTAs do not infer current-period rights from season role
     const a = homeNextAction(payload("ongoing", { period }), captainMe);
     const b = homeNextAction(payload("ongoing", { period }), me);
     assert.equal(a.href, "/period");
-    assert.equal(a.label, "进入本期出勤");
+    assert.equal(a.label, "看本期名单");
     assert.equal(a.title, b.title);
     assert.equal(a.label, b.label);
     assert.doesNotMatch(a.title, /点「来」/);
   }
 });
 
-test("closed, drafted and settled non-terminal period states", () => {
-  const closed = homeNextAction(payload("ongoing", { period: { period_no: 1, status: "closed" } }), me);
-  assert.equal(closed.href, "/period");
-  assert.equal(closed.label, "查看本期出勤");
+test("drafted and settled non-terminal period states", () => {
   const drafted = homeNextAction(payload("ongoing", { period: { period_no: 1, status: "drafted" } }), me);
   assert.equal(drafted.href, "/bracket");
-  assert.equal(drafted.label, "查看分组与对阵");
+  assert.equal(drafted.label, "看对阵");
   const settled = homeNextAction(payload("ongoing", { period: { period_no: 1, status: "settled" } }), me);
   assert.equal(settled.href, "/standings");
   assert.equal(settled.label, "查看排行榜");
@@ -118,7 +115,7 @@ test("closed, drafted and settled non-terminal period states", () => {
 });
 
 test("terminal season status wins over any period status", () => {
-  for (const pStatus of ["idle", "boarding", "closed", "drafting", "drafted", "settled"]) {
+  for (const pStatus of ["idle", "boarding", "drafting", "drafted", "settled"]) {
     const finished = homeNextAction(
       payload("finished", { period: { period_no: 2, status: pStatus }, settled_periods: 2 }),
       me,
@@ -206,8 +203,8 @@ test("赛后首屏：正常决赛比分、MVP 与总榜亮点", () => {
     season: { periods_total: 2 },
   });
   assert.equal(showcase.periodNo, 1);
-  assert.equal(showcase.championLabel, "1 号种子队");
-  assert.equal(showcase.loserLabel, "3 号种子队");
+  assert.equal(showcase.championLabel, "甲队");
+  assert.equal(showcase.loserLabel, "乙队");
   assert.equal(showcase.scoreWinner, 2);
   assert.equal(showcase.scoreLoser, 1);
   assert.equal(showcase.hasScore, true);
@@ -239,7 +236,7 @@ test("赛后首屏：无比分只写胜者；判负照实标识；胜者在 b �
     standings,
     periodNo: 2,
   });
-  assert.equal(noScore.championLabel, "4 号种子队");
+  assert.equal(noScore.championLabel, "4 号队");
   assert.equal(noScore.hasScore, false);
   assert.equal(noScore.hasOpponent, true);
   assert.equal(noScore.reportHref, "/report/10");
@@ -253,7 +250,7 @@ test("赛后首屏：无比分只写胜者；判负照实标识；胜者在 b �
     periodNo: 2,
   });
   assert.equal(forfeit.isForfeit, true);
-  assert.equal(forfeit.championLabel, "4 号种子队");
+  assert.equal(forfeit.championLabel, "4 号队");
 
   const bWinner = buildHomeShowcase({
     bracket: { final: { ...base, status: "done", score_a: 1, score_b: 2 } },
@@ -263,7 +260,7 @@ test("赛后首屏：无比分只写胜者；判负照实标识；胜者在 b �
   });
   assert.equal(bWinner.scoreWinner, 2);
   assert.equal(bWinner.scoreLoser, 1);
-  assert.equal(bWinner.loserLabel, "2 号种子队");
+  assert.equal(bWinner.loserLabel, "2 号队");
 
   const noId = buildHomeShowcase({
     bracket: { final: { ...base, id: null, status: "done", score_a: null, score_b: null } },
@@ -272,7 +269,7 @@ test("赛后首屏：无比分只写胜者；判负照实标识；胜者在 b �
     periodNo: 2,
   });
   assert.equal(noId.reportHref, "/bracket?period=2");
-  assert.equal(noId.reportLabel, "查看对阵");
+  assert.equal(noId.reportLabel, "看对阵");
 });
 
 test("赛后首屏：并列 MVP 保留多人；最终/总榜缺失退回 null", () => {
@@ -351,7 +348,7 @@ test("赛后首屏：正常 finished 标记赛季已结束，保留决赛与比�
   });
   assert.equal(showcase.seasonFinished, true);
   assert.equal(showcase.seasonStatus, "finished");
-  assert.equal(showcase.championLabel, "1 号种子队");
+  assert.equal(showcase.championLabel, "1 号队");
   assert.equal(showcase.hasScore, true);
   assert.equal(showcase.scoreWinner, 2);
   assert.equal(showcase.scoreLoser, 1);
@@ -385,4 +382,58 @@ test("signupInviteUrl：使用当前站内 origin", () => {
   assert.equal(signupInviteUrl("http://127.0.0.1:8000/"), "http://127.0.0.1:8000/signup");
   assert.equal(signupInviteUrl(""), "/signup");
   assert.equal(signupInviteUrl(null), "/signup");
+});
+
+test("buildSignupRoster：话事人候选排前，20 人内全展示、超出折叠", () => {
+  const empty = buildSignupRoster([]);
+  assert.deepEqual(
+    { total: empty.total, captainCount: empty.captainCount, visible: empty.visible, rest: empty.rest, hasMore: empty.hasMore },
+    { total: 0, captainCount: 0, visible: [], rest: [], hasMore: false },
+  );
+  assert.deepEqual(buildSignupRoster(null).total, 0);
+
+  const few = buildSignupRoster([
+    { nickname: "路人甲", willing_captain: false },
+    { nickname: "队长乙", willing_captain: true },
+    { nickname: "路人丙", willing_captain: false },
+    { nickname: "队长丁", willing_captain: true },
+  ]);
+  assert.equal(few.total, 4);
+  assert.equal(few.captainCount, 2);
+  assert.deepEqual(
+    few.visible.map((p) => p.nickname),
+    ["队长乙", "队长丁", "路人甲", "路人丙"],
+  );
+  assert.equal(few.hasMore, false);
+  assert.deepEqual(few.rest, []);
+
+  const many = buildSignupRoster(
+    Array.from({ length: 25 }, (_, i) => ({
+      nickname: `选手${i + 1}`,
+      willing_captain: i % 5 === 0,
+    })),
+  );
+  assert.equal(many.total, 25);
+  assert.equal(many.captainCount, 5);
+  assert.equal(many.visible.length, 20);
+  assert.equal(many.rest.length, 5);
+  assert.equal(many.hasMore, true);
+  // 5 位话事人候选全部在前 5 位，且组内保持原始报名顺序
+  assert.deepEqual(
+    many.visible.slice(0, 5).map((p) => p.nickname),
+    ["选手1", "选手6", "选手11", "选手16", "选手21"],
+  );
+  assert.ok(many.rest.every((p) => !p.willing_captain));
+  assert.equal(buildSignupRoster(Array.from({ length: 20 }, (_, i) => ({ nickname: `x${i}` }))).hasMore, false);
+  assert.equal(buildSignupRoster(Array.from({ length: 21 }, (_, i) => ({ nickname: `x${i}` }))).hasMore, true);
+});
+
+test("lateSignupNotice uses plain human wording without snapshot jargon", () => {
+  assert.equal(lateSignupNotice(null), "");
+  assert.equal(lateSignupNotice({ in_initial_roster: true }), "");
+  const text = lateSignupNotice({ in_initial_roster: false });
+  assert.match(text, /首轮名单锁定后报名/);
+  assert.match(text, /正常参赛和上车/);
+  assert.match(text, /不参加本轮话事人投票/);
+  assert.ok(!text.includes("快照"));
 });

@@ -56,7 +56,7 @@ function provisionalInlineText(data) {
   const countRaw = Number(data ? data.provisional_events_count : 0);
   const count = Number.isFinite(countRaw) ? countRaw : 0;
   const matchIds = data && Array.isArray(data.provisional_match_ids) ? data.provisional_match_ids : [];
-  return `暂定榜：含${pnoText}未结算临时增量（${matchIds.length} 场 / ${count} 条事件），正式结算后转为正式榜。`;
+  return `暂定榜：含${pnoText}尚未结算的结果（${matchIds.length} 场对局），正式结算后转为正式榜。`;
 }
 
 export async function renderStandings(view, ctx) {
@@ -138,7 +138,7 @@ export async function renderStandings(view, ctx) {
     el(
       "p",
       { class: "meta" },
-      "总分 = 话事人分 + 宝可梦分（含替补与候补话事人）；默认赛季累计，可按期筛选。同分并列同名次、后续名次顺延；点选手可展开两项分与全部称号次数（含 0 分与负分）。",
+      "总分 = 话事人得分 + 宝可梦得分（含替补与候补话事人）；默认赛季累计，可按期筛选。同分并列同名次、后续名次顺延；点选手可展开两项得分与全部称号次数（含 0 分与负分）。",
     ),
   );
   const footerActions = el(
@@ -146,7 +146,7 @@ export async function renderStandings(view, ctx) {
     { class: "actions-row std-footer-links" },
     link("/honors", "荣誉与名人堂 →", { class: "btn btn-ghost btn-small" }),
     link("/grudges", "恩怨板 →", { class: "btn btn-ghost btn-small" }),
-    link("/bracket", "分组与对阵 →", { class: "btn btn-ghost btn-small" }),
+    link("/bracket", "对阵 →", { class: "btn btn-ghost btn-small" }),
   );
   const footnote = el("p", { class: "footnote" });
   const pollHost = el("div", { class: "poll-status", "aria-live": "polite" });
@@ -271,7 +271,7 @@ export async function renderStandings(view, ctx) {
         el(
           "span",
           null,
-          `榜单有更新；已保留当前筛选、展开与滚动位置，操作结束约 ${Math.round(STANDINGS_IDLE_MS / 1000)} 秒后自动刷新。`,
+          "榜单有更新；已保留当前筛选、展开与滚动位置，可点「立即刷新」获取最新结果。",
         ),
         button("立即刷新", {
           class: "btn btn-small btn-primary",
@@ -357,18 +357,14 @@ export async function renderStandings(view, ctx) {
 
   function updatePollNote() {
     if (refreshGate && refreshGate.hasPending()) {
-      footnote.textContent = `本页只读 · 榜单有更新；已保留当前操作，操作结束约 ${Math.round(STANDINGS_IDLE_MS / 1000)} 秒后自动刷新，或点「立即刷新」。`;
+      footnote.textContent = "本页只读 · 榜单有更新，可点「立即刷新」获取最新结果。";
       return;
     }
-    footnote.textContent = isStandingsTerminal(data)
-      ? "本页只读；赛季已结束，不再自动刷新。"
-      : `本页只读 · 每 ${Math.round(STANDINGS_POLL_MS / 1000)} 秒自动刷新（后台暂停）。`;
+    footnote.textContent = "本页只读。";
   }
 
   function updatePollError() {
-    pollHost.textContent = pollError
-      ? `状态刷新中…（网络异常，将自动重试：${pollError}）`
-      : "";
+    pollHost.textContent = pollError ? "更新失败 · 重试" : "";
   }
 
   function renderHeader() {
@@ -401,12 +397,12 @@ export async function renderStandings(view, ctx) {
       el(
         "span",
         { class: `std-track-pill${trackView === "captain" ? " is-active" : ""}` },
-        `话事人分 ${formatPoints(row.track_captain)}`,
+        `话事人得分 ${formatPoints(row.track_captain)}`,
       ),
       el(
         "span",
         { class: `std-track-pill${trackView === "pokemon" ? " is-active" : ""}` },
-        `宝可梦分 ${formatPoints(row.track_pokemon)}`,
+        `宝可梦得分 ${formatPoints(row.track_pokemon)}`,
       ),
     );
     detail.append(tracks);

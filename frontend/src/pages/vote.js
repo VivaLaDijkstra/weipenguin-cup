@@ -32,6 +32,8 @@ import {
   sameBallot,
   tiedCandidateNames,
   toggleBallot,
+  voteEligibilityNotice,
+  voteNextStep,
   votePhase,
 } from "../vote-utils.js";
 
@@ -61,6 +63,7 @@ export async function renderVote(view, ctx) {
   let pollError = "";
   let pollHostSig = "";
   let saveBlocked = false;
+  let pointerActive = false;
   let ballotEls = null;
   let isScrolling = false;
   let scrollEndTimer = null;
@@ -114,7 +117,7 @@ export async function renderVote(view, ctx) {
     wrap.append(el("p", { class: "meta" }, bits.join(" · ")));
 
     if (phase === "signup") {
-      wrap.append(notice("报名阶段，候选人名单暂不公开；报名截止并完成分数公示后，由运营开启投票。", "info"));
+      wrap.append(notice("报名阶段，候选人名单暂不公开；锁定首轮名单并完成分数公示后，由运营开启投票。", "info"));
     } else if (phase === "pending") {
       if (data.status === "score_public") {
         wrap.append(notice("分数公示中，投票尚未开启（公示结束后由运营手动开启）。", "info"));
@@ -123,13 +126,13 @@ export async function renderVote(view, ctx) {
       } else {
         wrap.append(notice(`当前阶段：${seasonStatusLabel(data.status)}；投票尚未开启。`, "info"));
       }
-      wrap.append(el("p", { class: "meta" }, "票数、排名始终公开；投票开启后本页每 2 秒自动刷新。"));
+      wrap.append(el("p", { class: "meta" }, "票数、排名始终公开。"));
     } else if (phase === "open") {
       if (data.tied) {
         const names = tiedCandidateNames(data);
         wrap.append(
           notice(
-            `当前第 4 名出现边界并列${names.length ? `（${names.join("、")}）` : ""}：关闭投票时将按「成立恩怨对数（宿敌） → 成立羁绊对数（战友） → 抽签」自动裁决，不加投轮（不会加赛）。`,
+            `当前第 4 名出现边界并列${names.length ? `（${names.join("、")}）` : ""}：关闭投票时将按「成立宿敌对数 → 成立羁绊对数 → 抽签」自动裁决，不加投轮（不会加赛）。`,
             "warning",
           ),
         );
@@ -161,7 +164,7 @@ export async function renderVote(view, ctx) {
     node.append(head);
 
     const metaBits = [];
-    if (c.sp !== null && c.sp !== undefined) metaBits.push(`SP ${c.sp}`);
+    if (c.mmr !== null && c.mmr !== undefined) metaBits.push(`MMR ${c.mmr}`);
     metaBits.push(`位置 ${formatPositions(c.positions)}`);
     node.append(el("div", { class: "meta" }, metaBits.join(" · ")));
     if (c.intro) node.append(el("p", { class: "intro" }, c.intro));
@@ -170,7 +173,7 @@ export async function renderVote(view, ctx) {
       const badges = el("div", { class: "badge-row" });
       if (c.elected) {
         badges.append(
-          el("span", { class: "badge badge-elected" }, `话事人${c.seed_no ? ` · ${c.seed_no} 号种子` : ""}`),
+          el("span", { class: "badge badge-elected" }, "话事人"),
         );
         if (c.elected_via) badges.append(el("span", { class: "badge" }, electedViaLabel(c.elected_via)));
       } else if (c.substitute) {
@@ -264,7 +267,7 @@ export async function renderVote(view, ctx) {
           el(
             "p",
             { class: "meta" },
-            `边界票数：${boundary.votes ?? "—"} 票 · 待决胜席位：${boundary.slots ?? "—"} 个 · 规则：成立恩怨对数（宿敌） → 成立羁绊对数（战友） → 抽签`,
+            `边界票数：${boundary.votes ?? "—"} 票 · 待决胜席位：${boundary.slots ?? "—"} 个 · 规则：成立宿敌对数 → 成立羁绊对数 → 抽签`,
           ),
           el("ul", { class: "tie-list" }, ...items),
         ),
@@ -289,7 +292,13 @@ export async function renderVote(view, ctx) {
       "div",
       { class: "card ballot-bar" },
       el("div", { class: "ballot-info" }, countEl, dirtyEl),
-      el("div", { class: "ballot-actions" }, saveBtn, clearBtn),
+      el(
+        "div",
+        { class: "ballot-actions" },
+        saveBtn,
+        clearBtn,
+        link("/", "回首页", { class: "btn btn-ghost btn-small" }),
+      ),
     );
     ballotEls = { bar, countEl, dirtyEl, saveBtn, clearBtn };
     return bar;
@@ -304,6 +313,16 @@ export async function renderVote(view, ctx) {
     if (phase === "closed") {
       // 只有已经结票且后端给出完整 ranking 才渲染最终名次。
       if (Array.isArray(data.ranking) && data.ranking.length) renderClosed(candidates);
+      const step = voteNextStep(data);
+      if (step) {
+        bodyHost.append(
+          el(
+            "p",
+            { class: "actions-row ballot-next-step" },
+            link(step.href, step.label, { class: "btn btn-primary" }),
+          ),
+        );
+      }
       return;
     }
     if (phase === "terminated") {
@@ -317,6 +336,16 @@ export async function renderVote(view, ctx) {
               { class: "candidate-list" },
               candidates.map((c) => candidateCard(c, { mode: "open", canVote: false })),
             ),
+          ),
+        );
+      }
+      const step = voteNextStep(data);
+      if (step) {
+        bodyHost.append(
+          el(
+            "p",
+            { class: "actions-row ballot-next-step" },
+            link(step.href, step.label, { class: "btn btn-primary" }),
           ),
         );
       }
@@ -367,12 +396,14 @@ export async function renderVote(view, ctx) {
       bodyHost.append(
         card(
           null,
-          notice("仅报名者可投票；游客可围观实时票数。", "info"),
+          notice(voteEligibilityNotice({ canVote: false, loggedIn: false }), "info"),
           el("p", null, link("/login?next=/vote", "登录后投票")),
         ),
       );
     } else {
-      bodyHost.append(notice("你当前没有投票资格（仅有效报名者可投票）；可围观实时票数。", "info"));
+      bodyHost.append(
+        notice(voteEligibilityNotice({ canVote: false, loggedIn: true }), "info"),
+      );
     }
 
     if (!candidates.length) {
@@ -381,7 +412,7 @@ export async function renderVote(view, ctx) {
         el(
           "p",
           { class: "actions-row" },
-          link("/", "返回赛事大厅", { class: "btn btn-primary" }),
+          link("/", "回首页", { class: "btn btn-primary" }),
         ),
       );
       return;
@@ -645,7 +676,7 @@ export async function renderVote(view, ctx) {
   }
 
   function hasProtectedState() {
-    if (dirty || submitting || isScrolling) return true;
+    if (dirty || submitting || isScrolling || pointerActive) return true;
     try {
       if (typeof window !== "undefined" && typeof window.getSelection === "function") {
         const sel = window.getSelection();
@@ -691,7 +722,7 @@ export async function renderVote(view, ctx) {
           el(
             "span",
             null,
-            `票数/状态有更新；已保留当前勾选与草稿，操作结束约 ${Math.round(POLL_IDLE_MS / 1000)} 秒后自动刷新，或点「立即刷新」。`,
+            "票数/状态有更新；已保留当前勾选与草稿，可点「立即刷新」获取最新结果。",
           ),
           button("立即刷新", {
             class: "btn btn-small btn-ghost",
@@ -778,6 +809,16 @@ export async function renderVote(view, ctx) {
     if (refreshGate) refreshGate.touch();
   }
 
+  function handlePointerDown() {
+    pointerActive = true;
+    handleInteraction();
+  }
+
+  function handlePointerEnd() {
+    pointerActive = false;
+    handleInteraction();
+  }
+
   function handleScroll() {
     if (Date.now() < suppressScrollUntil) return;
     isScrolling = true;
@@ -800,8 +841,11 @@ export async function renderVote(view, ctx) {
   for (const eventName of interactionEvents) {
     view.addEventListener(eventName, handleInteraction, true);
   }
+  view.addEventListener("pointerdown", handlePointerDown, true);
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener("pointerup", handlePointerEnd, true);
+    window.addEventListener("pointercancel", handlePointerEnd, true);
   }
 
   if (typeof document !== "undefined") {
@@ -831,8 +875,11 @@ export async function renderVote(view, ctx) {
     for (const eventName of interactionEvents) {
       view.removeEventListener(eventName, handleInteraction, true);
     }
+    view.removeEventListener("pointerdown", handlePointerDown, true);
     if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
       window.removeEventListener("scroll", handleScroll, { passive: true });
+      window.removeEventListener("pointerup", handlePointerEnd, true);
+      window.removeEventListener("pointercancel", handlePointerEnd, true);
     }
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);

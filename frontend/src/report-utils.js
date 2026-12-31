@@ -9,9 +9,9 @@ import { formatPoints, formatSignedDelta, normalizeTitles } from "./standings-ut
 export const REPORT_POLL_MS = 5000;
 
 export const REPORT_LINKS = Object.freeze([
-  { href: "/bracket", label: "返回分组与对阵" },
-  { href: "/standings", label: "查看排行榜" },
-  { href: "/honors", label: "查看荣誉与名人堂" },
+  { href: "/bracket", label: "看对阵" },
+  { href: "/standings", label: "看排行榜" },
+  { href: "/honors", label: "看荣誉" },
 ]);
 
 /** 解析 `/report/:match_id` 的 rest 段：仅接受正整数。 */
@@ -95,9 +95,9 @@ export function reportStatusBadges(data) {
 
 export function reportStatusNotice(data) {
   if (isOfficialReport(data)) {
-    return "正式战报：本期已结算，称号与名次变化来自正式积分流水。";
+    return "正式战报：本期已结算。";
   }
-  return "暂定战报：本期尚未结算，称号与名次变化为只读预览（未写入正式积分流水）；正式结算后自动转为正式战报。";
+  return "暂定战报：本期尚未结算，称号与名次变化为暂定预览；正式结算后转为正式战报。";
 }
 
 export function reportForfeitNotice(data) {
@@ -106,7 +106,7 @@ export function reportForfeitNotice(data) {
 }
 
 /**
- * 对阵一方展示名：`N 号种子队（话事人昵称）` / 昵称 / `队 #id` / 待定。
+ * 对阵一方展示名：`话事人队` / 话事人昵称 / `N 号队` / `队 #id` / 待定。
  */
 export function reportSideLabel(sideInfo, fallbackTeamId = null) {
   if (sideInfo && typeof sideInfo === "object") {
@@ -119,10 +119,8 @@ export function reportSideLabel(sideInfo, fallbackTeamId = null) {
       sideInfo.captain_nickname !== null && sideInfo.captain_nickname !== undefined
         ? String(sideInfo.captain_nickname).trim()
         : "";
-    if (seedNo !== null && Number.isFinite(seedNo)) {
-      return cap ? `${seedNo} 号种子队（${cap}）` : `${seedNo} 号种子队`;
-    }
-    if (cap) return cap;
+    if (cap) return `${cap}队`;
+    if (seedNo !== null && Number.isFinite(seedNo)) return `${seedNo} 号队`;
   }
   if (fallbackTeamId !== null && fallbackTeamId !== undefined && fallbackTeamId !== "") {
     return `队 #${fallbackTeamId}`;
@@ -246,7 +244,7 @@ export function reportEventDetailParts(event) {
   if (!event || typeof event !== "object") return [];
   const parts = [];
   const board = boardLabel(event.board);
-  if (board) parts.push(`${board} track`);
+  if (board) parts.push(`${board}得分`);
   if (event.counterpart_nickname) {
     parts.push(`对手：${event.counterpart_nickname}`);
   } else if (event.counterpart_id !== null && event.counterpart_id !== undefined) {
@@ -447,7 +445,7 @@ export function reportErrorInfo(err) {
     return {
       kind: "invalid",
       title: "场次编号不合法",
-      text: "战报链接中的场次编号不合法，请从分组与对阵页重新进入。",
+      text: "战报链接中的场次编号不合法，请从对阵页重新进入。",
       detail: message,
       canPoll: false,
     };
@@ -457,8 +455,8 @@ export function reportErrorInfo(err) {
     if (matchStatus === "void") {
       return {
         kind: "void",
-        title: "该场已作废（void）",
-        text: "该场已作废（void），暂无战报；作废/重赛占位场次不计分，也不会生成战报。",
+        title: "本场作废 · 不计分",
+        text: "本场作废 · 不计分，暂无战报。",
         detail: message,
         canPoll: true,
       };
@@ -467,7 +465,7 @@ export function reportErrorInfo(err) {
       return {
         kind: "pending",
         title: "该场尚未录入结果",
-        text: "该场尚未录入结果，暂无战报；运营录入赛果后本页会自动刷新为暂定战报。",
+        text: "该场尚未录入结果，暂无战报；运营录入赛果后可查看战报。",
         detail: message,
         canPoll: true,
       };
@@ -484,7 +482,7 @@ export function reportErrorInfo(err) {
     return {
       kind: "not_found",
       title: "暂无战报",
-      text: "该场尚未录入结果或已作废，暂无战报；请返回分组与对阵页查看最新赛果。",
+      text: "该场尚未录入结果或已作废，暂无战报；请返回对阵页查看最新赛果。",
       detail: message,
       canPoll: true,
     };

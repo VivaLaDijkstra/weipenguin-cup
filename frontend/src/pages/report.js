@@ -74,7 +74,7 @@ function renderInvalidMatchId(view, raw) {
     raw === undefined || raw === null || raw === ""
       ? "缺少场次编号"
       : `场次编号「${String(raw).slice(0, 40)}」不合法`;
-  wrap.append(notice(`${reason}；请从分组与对阵页点击比赛进入单局战报。`, "error"));
+  wrap.append(notice(`${reason}；请从对阵页点击比赛进入单局战报。`, "error"));
   const actions = el("p", { class: "actions-row" });
   for (const item of REPORT_LINKS) {
     actions.append(link(item.href, item.label, { class: "btn btn-ghost" }));
@@ -159,13 +159,13 @@ export async function renderReport(view, ctx) {
 
   function updatePollNote() {
     footnote.textContent = errorInfo
-      ? `本页只读 · 每 ${Math.round(REPORT_POLL_MS / 1000)} 秒自动刷新（后台暂停）；结果录入/作废后自动更新。`
-      : `本页只读 · 每 ${Math.round(REPORT_POLL_MS / 1000)} 秒自动刷新（后台暂停）；结果更正或作废后自动更新。`;
+      ? "本页只读 · 结果录入或作废后会自动更新。"
+      : "本页只读 · 结果更正后会自动更新。";
   }
 
   function updatePollError() {
     pollHost.textContent = pollError
-      ? `状态刷新中…（网络异常，将自动重试：${pollError}）`
+      ? "更新失败 · 重试"
       : "";
   }
 
@@ -218,7 +218,6 @@ export async function renderReport(view, ctx) {
       node.append(head);
 
       const bits = [];
-      if (side.sp !== null) bits.push(`队伍总 SP：${side.sp}`);
       if (side.captainNickname && !side.label.includes(side.captainNickname)) {
         bits.push(`话事人：${side.captainNickname}`);
       }
@@ -323,7 +322,7 @@ export async function renderReport(view, ctx) {
       el(
         "p",
         { class: "meta" },
-        "本场前后累计总榜对比（含此前已录入场次的正式/暂定增量）；「新上榜」「反超登顶」以服务端判定为准。",
+        "本场前后累计总榜对比；「新上榜」「反超登顶」以最终结算为准。",
       ),
     );
     const changes = reportRankChanges(data);
@@ -517,13 +516,7 @@ export async function renderReport(view, ctx) {
       errorInfo.kind === "not_found";
     wrap.append(notice(errorInfo.text, errorKind ? "error" : "warning"));
     wrap.append(
-      el(
-        "p",
-        { class: "meta" },
-        `场次编号 #${matchId} · 本页只读；每 ${Math.round(
-          REPORT_POLL_MS / 1000,
-        )} 秒自动刷新（后台暂停）。`,
-      ),
+      el("p", { class: "meta" }, `场次编号 #${matchId} · 本页只读。`),
     );
     const actions = el("p", { class: "actions-row" });
     actions.append(

@@ -74,7 +74,7 @@ export async function renderGrudges(view, ctx) {
     { class: "actions-row" },
     link("/standings", "查看排行榜 →", { class: "btn btn-ghost" }),
     link("/honors", "查看荣誉与名人堂 →", { class: "btn btn-ghost" }),
-    link("/bracket", "查看分组与对阵 →", { class: "btn btn-ghost" }),
+    link("/bracket", "看对阵 →", { class: "btn btn-ghost" }),
   );
   const footnote = el("p", { class: "footnote" });
   const pollHost = el("div", { class: "poll-status", "aria-live": "polite" });
@@ -89,15 +89,11 @@ export async function renderGrudges(view, ctx) {
   );
 
   function updatePollNote() {
-    footnote.textContent = isGrudgesTerminal(data)
-      ? "本页只读；赛季已结束，不再自动刷新。"
-      : `本页只读 · 每 ${Math.round(GRUDGES_POLL_MS / 1000)} 秒自动刷新（后台暂停）。`;
+    footnote.textContent = "本页只读。";
   }
 
   function updatePollError() {
-    pollHost.textContent = pollError
-      ? `状态刷新中…（网络异常，将自动重试：${pollError}）`
-      : "";
+    pollHost.textContent = pollError ? "更新失败 · 重试" : "";
   }
 
   function renderEmpty(emptyInfo) {

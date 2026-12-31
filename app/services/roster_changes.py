@@ -49,9 +49,9 @@ _SEASON_COLUMNS = (
     "ended_at, ended_reason, league_url, created_at"
 )
 _PERIOD_COLUMNS = (
-    "id, season_id, period_no, status, depart_epoch, close_epoch, "
-    "reopen_epoch, clear_epoch, draft_epoch, boarding_seq, departed_at, "
-    "closed_at, draft_started_at, drafted_at, settled_at, created_at"
+    "id, season_id, period_no, status, depart_epoch, clear_epoch, "
+    "draft_epoch, boarding_seq, departed_at, draft_started_at, drafted_at, "
+    "settled_at, created_at"
 )
 
 
@@ -430,7 +430,7 @@ def register_roster_change(
             for row in queries.eligible_registered_players(conn, sid)
         }
         if in_id not in eligible:
-            raise _error(400, "替补必须是有效报名者", "validation_error")
+            raise _error(400, "替补必须是报名的选手", "validation_error")
         if _is_season_or_period_captain(conn, sid, period, in_id):
             raise _error(400, "话事人不能作为替补", "validation_error")
         existing_in = conn.execute(

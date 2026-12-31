@@ -253,15 +253,12 @@ CREATE TABLE IF NOT EXISTS periods (
   season_id        INTEGER NOT NULL REFERENCES seasons(id),
   period_no        INTEGER NOT NULL CHECK (period_no >= 1),
   status           TEXT    NOT NULL DEFAULT 'idle'
-                   CHECK (status IN ('idle','boarding','closed','drafting','drafted','settled')),
+                   CHECK (status IN ('idle','boarding','drafting','drafted','settled')),
   depart_epoch     INTEGER NOT NULL DEFAULT 0,
-  close_epoch      INTEGER NOT NULL DEFAULT 0,
-  reopen_epoch     INTEGER NOT NULL DEFAULT 0,
   clear_epoch      INTEGER NOT NULL DEFAULT 0,        -- 当前清车计票 epoch
   draft_epoch      INTEGER NOT NULL DEFAULT 0,
-  boarding_seq     INTEGER NOT NULL DEFAULT 0,        -- 上车序号单调递增（清车/重新开门不清零）
+  boarding_seq     INTEGER NOT NULL DEFAULT 0,        -- 上车序号单调递增（清车不清零）
   departed_at      TEXT,
-  closed_at        TEXT,
   draft_started_at TEXT,
   drafted_at       TEXT,
   settled_at       TEXT,
@@ -273,7 +270,7 @@ CREATE TABLE IF NOT EXISTS period_actions (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   period_id  INTEGER NOT NULL REFERENCES periods(id),
   epoch      INTEGER NOT NULL DEFAULT 0,
-  action     TEXT    NOT NULL CHECK (action IN ('depart','close','reopen','clear','start_draft')),
+  action     TEXT    NOT NULL CHECK (action IN ('depart','clear','start_draft','close','reopen')), -- close/reopen 仅保留历史，API 已退役
   captain_id INTEGER NOT NULL REFERENCES players(id),
   created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00','now')),
   UNIQUE (period_id, action, epoch, captain_id)
@@ -311,7 +308,7 @@ CREATE TABLE IF NOT EXISTS period_acting_captains (
 );
 CREATE INDEX IF NOT EXISTS idx_period_acting_captains_period ON period_acting_captains(period_id);
 
--- 当前上下车状态（有序；按 seq 升序取 status='on' 前 16 位）
+-- 当前上下车状态（有序；按 seq 升序取 status='on' 前 16 位；仅 boarding 开放）
 CREATE TABLE IF NOT EXISTS boardings (
   period_id  INTEGER NOT NULL REFERENCES periods(id),
   player_id  INTEGER NOT NULL REFERENCES players(id),
@@ -327,13 +324,13 @@ CREATE TABLE IF NOT EXISTS boarding_events (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   period_id  INTEGER NOT NULL REFERENCES periods(id),
   player_id  INTEGER NOT NULL REFERENCES players(id),
-  action     TEXT    NOT NULL CHECK (action IN ('board','leave')),
+  action     TEXT    NOT NULL CHECK (action IN ('board','leave','jump')),
   seq        BIGINT  NOT NULL,
   created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_boarding_events_period_seq ON boarding_events(period_id, seq);
 
--- 关车门 20 人快照：role='captain' 的 4 行与 period_captains 当期在任 4 席一一对应
+-- 开始选人时写入的 20 人快照：role='captain' 的 4 行与 period_captains 当期在任 4 席一一对应
 CREATE TABLE IF NOT EXISTS period_roster (
   period_id INTEGER NOT NULL REFERENCES periods(id),
   player_id INTEGER NOT NULL REFERENCES players(id),

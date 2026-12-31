@@ -484,9 +484,12 @@ test("玩家搜索按昵称/ID 过滤，空查询返回全部", () => {
 test("候选/排除候选派生与 captS 排序", () => {
   const state = {
     players: [
-      { player_id: 1, willing_captain: true, excluded: false },
-      { player_id: 2, willing_captain: true, excluded: true },
-      { player_id: 3, willing_captain: false, excluded: false },
+      { player_id: 1, willing_captain: true, excluded: false, candidate: true },
+      { player_id: 2, willing_captain: true, excluded: true, candidate: false },
+      { player_id: 3, willing_captain: false, excluded: false, candidate: false },
+      // Late willing signup: backend marks candidate=false; UI must not treat
+      // willing_captain alone as candidate.
+      { player_id: 4, willing_captain: true, excluded: false, candidate: false },
     ],
   };
   assert.deepEqual(
@@ -578,7 +581,9 @@ test("seasonControlsState 按阶段给出可用性", () => {
     current_period: null,
   });
   assert.equal(publicPhase.canCloseRegistration, false);
-  assert.equal(publicPhase.canReopenRegistration, true);
+  assert.equal(publicPhase.canReopenRegistration, false);
+  assert.equal(publicPhase.canRelockInitialRoster, true);
+  assert.equal(publicPhase.relockStage, true);
   assert.equal(publicPhase.canLockScore, true);
   assert.equal(publicPhase.canScoreCorrect, true);
   assert.equal(publicPhase.canOpenVote, false);
@@ -589,9 +594,30 @@ test("seasonControlsState 按阶段给出可用性", () => {
     thresholds: { met: true },
     current_period: null,
   });
-  assert.equal(locked.canReopenRegistration, true);
+  assert.equal(locked.canReopenRegistration, false);
+  assert.equal(locked.canRelockInitialRoster, true);
   assert.equal(locked.canOpenVote, true);
   assert.equal(locked.canScoreCorrect, false);
+
+  const relockBlocked = seasonControlsState({
+    season: { id: 1, status: "score_public", periods_total: 4 },
+    status: "score_public",
+    thresholds: { met: false, need_players: 1, need_candidates: 1 },
+    relock: {
+      allowed_stage: true,
+      needed: true,
+      met: false,
+      registered_count: 19,
+      candidate_count: 3,
+      need_players: 1,
+      need_candidates: 1,
+    },
+    current_period: null,
+  });
+  assert.equal(relockBlocked.canRelockInitialRoster, false);
+  assert.match(relockBlocked.closeRegistrationHint, /当前人数不足/);
+  assert.match(relockBlocked.closeRegistrationHint, /还差 1 名报名者/);
+  assert.match(relockBlocked.closeRegistrationHint, /还差 1 位愿意当话事人的报名者/);
 
   const vote = seasonControlsState({
     season: { id: 1, status: "captain_vote", periods_total: 4 },
@@ -655,8 +681,8 @@ test("periodControlsState 根据期次/赛季状态控制操作", () => {
   assert.equal(drafted.canConfirmSettle, true);
 
   const closed = periodControlsState(
-    { status: "ongoing", current_period: { id: 5, status: "closed" } },
-    { period: { id: 5, status: "closed" } },
+    { status: "ongoing", current_period: { id: 5, status: "boarding" } },
+    { period: { id: 5, status: "boarding" } },
     { teams: [] },
   );
   assert.equal(closed.canEditMatch, false);

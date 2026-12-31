@@ -256,10 +256,27 @@ def _post_ok(
     player_id: int,
     *,
     expect: int = 200,
+    json_body: Any = None,
 ) -> dict[str, Any]:
-    resp = client.post(path, headers=_player_headers(player_id))
+    if json_body is None:
+        resp = client.post(path, headers=_player_headers(player_id))
+    else:
+        resp = client.post(path, json=json_body, headers=_player_headers(player_id))
     assert resp.status_code == expect, (path, player_id, resp.status_code, resp.text)
     return resp.json()
+
+
+def _period_payload(client) -> dict[str, Any]:
+    p = _get_period(client)["period"]
+    return {"period_id": p["id"], "draft_epoch": p["draft_epoch"]}
+
+
+def _start_draft_all(client, captain_ids: list[int]) -> dict[str, Any]:
+    payload = _period_payload(client)
+    last: dict[str, Any] = {}
+    for cid in captain_ids:
+        last = _post_ok(client, "/api/period/start-draft", cid, json_body=payload)
+    return last
 
 
 def _get_period(client, viewer_id: int | None = None) -> dict[str, Any]:
@@ -300,20 +317,9 @@ def _drive_to_boarding(client, headers: dict[str, str], scene: dict[str, Any]) -
     return period_id
 
 
-def _drive_to_closed(client, headers: dict[str, str], scene: dict[str, Any]) -> int:
-    period_id = _drive_to_boarding(client, headers, scene)
-    last: dict[str, Any] = {}
-    for cid in scene["formal"]:
-        last = _post_ok(client, "/api/period/close", cid)
-    assert last["period"]["status"] == "closed"
-    return period_id
-
-
 def _drive_to_drafting(client, headers: dict[str, str], scene: dict[str, Any]) -> int:
-    period_id = _drive_to_closed(client, headers, scene)
-    last: dict[str, Any] = {}
-    for cid in scene["formal"]:
-        last = _post_ok(client, "/api/period/start-draft", cid)
+    period_id = _drive_to_boarding(client, headers, scene)
+    last = _start_draft_all(client, scene["formal"])
     assert last["period"]["status"] == "drafting"
     return period_id
 
@@ -423,22 +429,20 @@ def test_boarding_withdraw_keeps_launch_identity_close_and_start_draft(
     assert s5_view["my"]["is_substitute"] is True
     assert s5_view["my"]["is_formal_captain"] is False
 
-    # Close still sees 16 pokemon (sub 5 not silently promoted out of the list).
-    last: dict[str, Any] = {}
-    for cid in (c1, c2, c3, c4):
-        last = _post_ok(app_client, "/api/period/close", cid)
-    assert last["period"]["status"] == "closed"
-    closed = _get_period(app_client)["period"]
+    # Boarding still sees 16 pokemon (sub 5 not silently promoted out of the list).
+    assert p["roster"] == []
+    assert _scalar(
+        "SELECT COUNT(*) FROM period_roster WHERE period_id = :pid", {"pid": period_id}
+    ) == 0
+
+    # Same-version start-draft freezes the 20-player roster with A/B/C/D.
+    last = _start_draft_all(app_client, [c1, c2, c3, c4])
+    assert last["period"]["status"] == "drafting"
     roster_pokemon = {
-        r["player_id"] for r in closed["roster"] if r["role"] == "pokemon"
+        r["player_id"] for r in last["period"]["roster"] if r["role"] == "pokemon"
     }
     assert roster_pokemon == {s5, s6, *scene["pokemon"]}
     assert len(roster_pokemon) == 16
-
-    # Start-draft succeeds with the selected seats A/B/C/D.
-    for cid in (c1, c2, c3, c4):
-        last = _post_ok(app_client, "/api/period/start-draft", cid)
-    assert last["period"]["status"] == "drafting"
     teams = _rows(
         "SELECT seed_no, captain_id FROM period_teams "
         " WHERE period_id = :pid ORDER BY seed_no",
@@ -468,7 +472,7 @@ def test_boarding_withdraw_keeps_launch_identity_close_and_start_draft(
     assert [(s["player_id"], s["rank"]) for s in next_state["substitutes"]] == [(s6, 6)]
 
 
-def test_closed_withdraw_keeps_launch_identity_and_allows_start_draft(
+def test_boarding_ops_withdraw_keeps_launch_identity_and_allows_start_draft(
     app_client, db_path, fixed_clock, fixed_rng, ops_env
 ):
     db.init_db()
@@ -477,12 +481,12 @@ def test_closed_withdraw_keeps_launch_identity_and_allows_start_draft(
     s5, s6 = scene["subs"]
     ops_token = _login_ops(app_client)
     headers = _ops_headers(ops_token)
-    period_id = _drive_to_closed(app_client, headers, scene)
+    period_id = _drive_to_boarding(app_client, headers, scene)
     before = _period_state_snapshot(app_client)
 
     w = app_client.post(
         f"/api/ops/season/captains/{c1}/withdraw",
-        json={"reason": "closed 阶段退出"},
+        json={"reason": "boarding 阶段退出"},
         headers=headers,
     )
     assert w.status_code == 200, w.text
@@ -491,15 +495,13 @@ def test_closed_withdraw_keeps_launch_identity_and_allows_start_draft(
     after = _period_state_snapshot(app_client)
     assert after == before
     p = _get_period(app_client)["period"]
-    assert p["status"] == "closed"
+    assert p["status"] == "boarding"
     assert [f["player_id"] for f in p["formal_captains"]] == [c1, c2, c3, c4]
     assert [s["player_id"] for s in p["substitutes"]] == [s5, s6]
     assert p["action_counts"]["depart"] == 4
 
-    # A is present and effective seats still match the frozen snapshot.
-    last: dict[str, Any] = {}
-    for cid in (c1, c2, c3, c4):
-        last = _post_ok(app_client, "/api/period/start-draft", cid)
+    # A is present and effective seats still match the launch snapshot.
+    last = _start_draft_all(app_client, [c1, c2, c3, c4])
     assert last["period"]["status"] == "drafting"
     teams = _rows(
         "SELECT seed_no, captain_id FROM period_teams "
@@ -514,49 +516,72 @@ def test_closed_withdraw_keeps_launch_identity_and_allows_start_draft(
     ]
 
 
-def test_closed_withdraw_then_undepart_still_blocks_start_draft(
+def test_boarding_ops_withdraw_then_player_jump_recalcs_and_blocks_start_draft(
     app_client, db_path, fixed_clock, fixed_rng, ops_env
 ):
     db.init_db()
     scene = _captain_scene(season_status="captains_set", periods_total=2)
     c1, c2, c3, c4 = scene["formal"]
+    s5, s6 = scene["subs"]
     ops_token = _login_ops(app_client)
     headers = _ops_headers(ops_token)
-    period_id = _drive_to_closed(app_client, headers, scene)
+    period_id = _drive_to_boarding(app_client, headers, scene)
 
+    # Ops-level season withdraw is deferred for the current launch identity,
+    # but a player jump during boarding clears presence and recalculates seats.
     w = app_client.post(
         f"/api/ops/season/captains/{c1}/withdraw",
-        json={"reason": "closed 阶段退出"},
+        json={"reason": "boarding 阶段退出"},
         headers=headers,
     )
     assert w.status_code == 200, w.text
-    # A genuinely undeparts after close -> presence=0.
-    und = _post_ok(app_client, "/api/period/undepart", c1)
-    assert und["period"]["status"] == "closed"
+    # Seated captain in boarding must use jump, not undepart.
+    _post_ok(app_client, "/api/period/undepart", c1, expect=409)
+    und = _post_ok(app_client, "/api/period/jump", c1)
+    assert und["period"]["status"] == "boarding"
     assert und["period"]["action_counts"]["depart"] == 3
-    # Frozen snapshot itself is unchanged.
-    assert [c["player_id"] for c in und["period"]["captains"]] == [c1, c2, c3, c4]
+    assert [c["player_id"] for c in und["period"]["captains"]] == [c2, c3, c4]
+    assert und["period"]["roster"] == []
+    assert _scalar("SELECT COUNT(*) FROM period_roster WHERE period_id = :pid", {"pid": period_id}) == 0
+    assert _rows(
+        "SELECT action FROM boarding_events WHERE period_id = :pid AND player_id = :u",
+        {"pid": period_id, "u": c1},
+    ) == [{"action": "jump"}]
 
-    # True undepart check is preserved: effective seats now differ -> 409.
+    # With only 3 seats left, start-draft is rejected until someone fills.
+    payload = _period_payload(app_client)
     for cid in (c2, c3, c4):
         resp = app_client.post(
-            "/api/period/start-draft", headers=_player_headers(cid)
+            "/api/period/start-draft", json=payload, headers=_player_headers(cid)
         )
         assert resp.status_code == 409, resp.text
         body = resp.json()
         assert body["code"] == "state_conflict"
-        assert "在任话事人已变化" in body["detail"]
-    assert _get_period(app_client)["period"]["status"] == "closed"
+        assert "在任话事人不足" in body["detail"]
+    assert _get_period(app_client)["period"]["status"] == "boarding"
     assert _scalar("SELECT COUNT(*) FROM period_teams WHERE period_id = :pid", {"pid": period_id}) == 0
     assert _scalar("SELECT COUNT(*) FROM draft_state WHERE period_id = :pid", {"pid": period_id}) == 0
 
-    # Reopening and re-closing after the change remains possible: B/C/D reopen
-    # (3/4), recalc drops A, re-close needs 4 seats -> still blocked until a
-    # substitute fills; at minimum reopen must be accepted without errors.
+    # Retired close/reopen routes are gone (P9.1).
     for cid in (c2, c3, c4):
-        resp = app_client.post("/api/period/reopen", headers=_player_headers(cid))
-        assert resp.status_code == 200, resp.text
+        for path in ("/api/period/close", "/api/period/reopen"):
+            resp = app_client.post(path, headers=_player_headers(cid))
+            assert resp.status_code == 404, (path, resp.text)
+
+    # An available substitute fills the open seat, but their frozen boarding
+    # row leaves only 15 unfrozen pokemon -> start_draft still rejects cleanly.
+    _post_ok(app_client, "/api/period/depart", s5)
+    state = _get_period(app_client)["period"]
+    assert {c["player_id"] for c in state["captains"]} == {c2, c3, c4, s5}
+    payload2 = _period_payload(app_client)
+    for cid in (c2, c3, c4, s5):
+        resp = app_client.post(
+            "/api/period/start-draft", json=payload2, headers=_player_headers(cid)
+        )
+        assert resp.status_code == 409, resp.text
+        assert "车上宝可梦不足" in resp.json()["detail"]
     assert _get_period(app_client)["period"]["status"] == "boarding"
+    assert _scalar("SELECT COUNT(*) FROM period_roster WHERE period_id = :pid", {"pid": period_id}) == 0
 
 
 def test_drafting_and_drafted_withdraw_keep_current_period_identity(
@@ -750,7 +775,7 @@ def test_idle_decline_clears_presence_seats_and_depart_count(
     assert s5_view["my"]["can_depart"] is False
 
 
-def test_closed_decline_clears_presence_without_mutating_snapshot(
+def test_boarding_decline_clears_presence_without_mutating_seats(
     app_client, db_path, fixed_clock, fixed_rng, ops_env
 ):
     db.init_db()
@@ -760,18 +785,15 @@ def test_closed_decline_clears_presence_without_mutating_snapshot(
     ops_token = _login_ops(app_client)
     headers = _ops_headers(ops_token)
     period_id = _drive_to_boarding(app_client, headers, scene)
-    # Substitute 5 also marks present before close (not seated; all formals
-    # present), so decline in closed must clear that presence.
+    # Substitute 5 also marks present during boarding (not seated; all formals
+    # present), so decline in boarding must clear that presence.
     _post_ok(app_client, "/api/period/depart", s5)
     assert _scalar(
         "SELECT present FROM period_captain_presence "
         " WHERE period_id = :pid AND player_id = :uid",
         {"pid": period_id, "uid": s5},
     ) == 1
-    last: dict[str, Any] = {}
-    for cid in (c1, c2, c3, c4):
-        last = _post_ok(app_client, "/api/period/close", cid)
-    assert last["period"]["status"] == "closed"
+    assert _get_period(app_client)["period"]["status"] == "boarding"
     roster_before = _rows(
         "SELECT player_id, role, slot_no FROM period_roster "
         " WHERE period_id = :pid ORDER BY role, slot_no",
@@ -782,11 +804,12 @@ def test_closed_decline_clears_presence_without_mutating_snapshot(
         " WHERE period_id = :pid ORDER BY seed_no",
         {"pid": period_id},
     )
-    assert len(roster_before) == 20 and len(seats_before) == 4
+    # Boarding has no roster snapshot; roster is written only by start_draft.
+    assert len(roster_before) == 0 and len(seats_before) == 4
 
     declined = app_client.post(
         f"/api/ops/season/captains/{s5}/decline",
-        json={"reason": "关车门后拒接"},
+        json={"reason": "boarding 阶段拒接"},
         headers=headers,
     )
     assert declined.status_code == 200, declined.text
@@ -794,7 +817,7 @@ def test_closed_decline_clears_presence_without_mutating_snapshot(
     assert body["declined"] is True
     assert body["removed_active"] is False
 
-    # Presence cleared, frozen snapshot untouched.
+    # Presence cleared, launch seats untouched (all 4 formals still present).
     assert _scalar(
         "SELECT present FROM period_captain_presence "
         " WHERE period_id = :pid AND player_id = :uid",
@@ -811,22 +834,24 @@ def test_closed_decline_clears_presence_without_mutating_snapshot(
         {"pid": period_id},
     ) == roster_before
     p = _get_period(app_client)["period"]
-    assert p["status"] == "closed"
+    assert p["status"] == "boarding"
     assert [f["player_id"] for f in p["formal_captains"]] == [c1, c2, c3, c4]
     assert [s["player_id"] for s in p["substitutes"]] == [s6]
     assert p["action_counts"]["depart"] == 4
 
-    # Snapshot remains startable; declined s5 is still part of the frozen
-    # pokemon roster.
-    for cid in (c1, c2, c3, c4):
-        last = _post_ok(app_client, "/api/period/start-draft", cid)
+    # Still startable; declined s5 (not seated; on board as pokemon) stays in
+    # the 16-pokemon snapshot written at start_draft.
+    last = _start_draft_all(app_client, [c1, c2, c3, c4])
     assert last["period"]["status"] == "drafting"
     roster_after = _rows(
         "SELECT player_id, role, slot_no FROM period_roster "
         " WHERE period_id = :pid ORDER BY role, slot_no",
         {"pid": period_id},
     )
-    assert roster_after == roster_before
+    assert len(roster_after) == 20
+    assert {r["player_id"] for r in roster_after if r["role"] == "pokemon"} == {
+        s5, s6, *scene["pokemon"]
+    }
 
 
 def test_boarding_active_substitute_decline_recomputes_launch_seats(
@@ -978,8 +1003,8 @@ def test_clear_then_relaunch_uses_new_identity_without_stale_rollback(
     assert [f["player_id"] for f in p["formal_captains"]] == [s5, c2, c3, c4]
     assert {c["player_id"] for c in p["captains"]} == {s5, c2, c3, c4}
 
-    # Re-launched captains still operate normally (undepart/re-depart recalc).
-    und = _post_ok(app_client, "/api/period/undepart", s5)
+    # Re-launched captains still operate normally (jump/re-depart recalc).
+    und = _post_ok(app_client, "/api/period/jump", s5)
     assert und["period"]["status"] == "boarding"
     assert und["period"]["action_counts"]["depart"] == 3
     assert {c["player_id"] for c in und["period"]["captains"]} == {c2, c3, c4}
@@ -1053,7 +1078,7 @@ def test_incomplete_clear_click_does_not_reset_identity_boundary(
     assert a_view["my"]["is_formal_captain"] is True
 
     # A still operates as launch captain despite the stray clear click.
-    und = _post_ok(app_client, "/api/period/undepart", c1)
+    und = _post_ok(app_client, "/api/period/jump", c1)
     assert und["period"]["status"] == "boarding"
     assert {c["player_id"] for c in und["period"]["captains"]} == {c2, c3, c4}
     red = _post_ok(app_client, "/api/period/depart", c1)
@@ -1279,7 +1304,6 @@ def test_ops_state_captain_identity_across_period_statuses(
         assert state["current_period"]["status"] in (
             "idle",
             "boarding",
-            "closed",
             "drafting",
             "drafted",
         )
@@ -1301,19 +1325,16 @@ def test_ops_state_captain_identity_across_period_statuses(
     assert ci["seated_ids"] == sorted([c1, c2, c3, c4])
     assert all(f["seated"] is True for f in ci["formal"])
 
-    # closed
+    # 16 pokemon on board, still boarding (no separate closed state).
     for pid in [*scene["subs"], *scene["pokemon"]]:
         _post_ok(app_client, "/api/period/board", pid)
-    for cid in (c1, c2, c3, c4):
-        _post_ok(app_client, "/api/period/close", cid)
     ci = _identity()
     assert ci["formal_ids"] == sorted([c1, c2, c3, c4])
     assert ci["seated_ids"] == sorted([c1, c2, c3, c4])
     assert ci["substitute_ids"] == sorted([s5, s6])
 
     # drafting then drafted
-    for cid in (c1, c2, c3, c4):
-        _post_ok(app_client, "/api/period/start-draft", cid)
+    _start_draft_all(app_client, [c1, c2, c3, c4])
     ci = _identity()
     assert ci["formal_ids"] == sorted([c1, c2, c3, c4])
     assert ci["seated_ids"] == sorted([c1, c2, c3, c4])
@@ -1554,10 +1575,7 @@ def _bootstrap_full_to_finished(client, ops_token: str) -> dict[str, Any]:
         _post_ok(client, "/api/period/depart", cid)
     for bid in [*pokemon, *subs]:
         _post_ok(client, "/api/period/board", bid)
-    for cid in formal:
-        _post_ok(client, "/api/period/close", cid)
-    for cid in formal:
-        _post_ok(client, "/api/period/start-draft", cid)
+    _start_draft_all(client, formal)
     assert _get_period(client)["period"]["status"] == "drafting"
     draft = client.get("/api/draft").json()
     assert draft["pick_order"] == SNAKE

@@ -740,7 +740,7 @@ def test_roster_change_cross_period_state_guards_and_auth(
 
     body = {"team_id": t1, "kind": "substitute", "out_player_id": p[0], "in_player_id": extra}
     # Period state guards.
-    for bad_status in ("drafting", "closed", "boarding", "idle"):
+    for bad_status in ("drafting", "boarding", "idle"):
         _set_period_status(period_id, bad_status)
         res = _post_roster(app_client, period_id, body, expect=409)
         assert res["code"] == "state_conflict", bad_status
@@ -1218,12 +1218,12 @@ def test_no_show_state_guards_auth_and_same_origin(
     assert _rows("SELECT * FROM points_ledger") == []
 
 
-def test_no_show_closed_rejected_and_drafting_non_captain_no_penalty(
+def test_no_show_boarding_rejected_and_drafting_non_captain_no_penalty(
     app_client, fixed_clock, fixed_rng, db_path
 ):
     setup = _seed_roster_scene(
         season_status="ongoing",
-        period_status="closed",
+        period_status="boarding",
         with_matches=False,
         nickname_suffix="C",
     )
@@ -1234,8 +1234,8 @@ def test_no_show_closed_rejected_and_drafting_non_captain_no_penalty(
     _ops_login(app_client)
     with db.connect() as conn:
         before_members = rc.team_members_now(conn, team_id)
-    # ``closed`` has no period_teams in real flows (teams are created by
-    # start-draft), so no-show is no longer accepted there.
+    # ``boarding`` has no period_teams in real flows (teams are created by
+    # start-draft), so no-show is not accepted there.
     res = _post_no_show(
         app_client,
         period_id,

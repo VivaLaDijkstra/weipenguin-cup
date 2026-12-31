@@ -13,12 +13,13 @@ Response shapes
       "league_url": str | null,
       "signup_open": bool,
       "signup_count": int,              # 有效报名者（registered/active 且未匿名化）
+      "signup_players": [{"nickname", "willing_captain"}],  # 报名名单（仅昵称与是否进入有效话事人候选池）
       "willing_captain_count": int,     # 有效话事人候选数（报名门槛展示用）
       "invite_required": bool,          # 部署方是否配置了 INVITE_CODE
       "new_feedback_open": bool,        # 公示期内仍可新建异议/举报（顺延期仅处理已有反馈）
       "settled_periods": int,           # 本赛季已结算期次数（首页终态文案区分有无记录）
-      "period": {"id", "period_no", "status", "depart_epoch", "close_epoch",
-                 "reopen_epoch", "clear_epoch", "draft_epoch",
+      "period": {"id", "period_no", "status", "depart_epoch",
+                 "clear_epoch", "draft_epoch",
                  "boarding_count", "roster_count", "captains_present"} | null,
       "my": {"player_id", "nickname", "role": "player"|"captain",
              "willing_captain": bool, "can_edit": bool} | null,
@@ -113,7 +114,7 @@ def _record_rate_event_safely(bucket: str, key_hash: str, now_ms: int) -> None:
 def _require_registration_open(conn) -> dict[str, Any]:
     season = players.latest_season(conn)
     if not players.registration_is_open(season):
-        raise _error(409, "当前不在报名期，报名已截止或尚未开放", "state_conflict")
+        raise _error(409, "赛季已结束或尚未开放，不能报名", "state_conflict")
     return season
 
 
@@ -145,8 +146,8 @@ def _current_period_summary(conn, season_id: int | None) -> dict[str, Any] | Non
         return None
     row = conn.execute(
         text(
-            "SELECT id, period_no, status, depart_epoch, close_epoch, "
-            "       reopen_epoch, clear_epoch, draft_epoch "
+            "SELECT id, period_no, status, depart_epoch, "
+            "       clear_epoch, draft_epoch "
             "  FROM periods WHERE season_id = :season_id "
             " ORDER BY period_no DESC, id DESC LIMIT 1"
         ),
@@ -219,7 +220,7 @@ def _build_todos(
     if status == "captain_vote":
         todos.append({"key": "vote", "label": "投票选话事人", "href": "/vote"})
     if status in ("captains_set", "ongoing"):
-        todos.append({"key": "period", "label": "本期出勤", "href": "/period"})
+        todos.append({"key": "period", "label": "本期名单", "href": "/period"})
     return todos
 
 
@@ -233,21 +234,62 @@ def get_home(request: Request) -> dict[str, Any]:
                 season_service.lock_if_due(tx, now_ms=now_ms)
         season = players.latest_season(conn)
         season_id = int(season["id"]) if season else None
-        signup_count = len(queries.eligible_registered_players(conn, season_id or 0))
-        willing_captain_count = (
-            len(queries.eligible_captain_candidates(conn, season_id)) if season_id else 0
+        registered_rows = queries.eligible_registered_players(conn, season_id or 0)
+        signup_count = len(registered_rows)
+        # Candidates/counts use the initial roster snapshot ∩ current valid
+        # identities; post-lock signups remain visible in the season total but
+        # are not marked as candidates.
+        candidate_rows = (
+            season_service.initial_vote_candidate_players(conn, season)
+            if season_id
+            else []
         )
+        candidate_ids = {int(row["id"]) for row in candidate_rows}
+        initial_registered_rows = (
+            season_service.initial_vote_registered_players(conn, season)
+            if season_id
+            else []
+        )
+        initial_registered_ids = {int(row["id"]) for row in initial_registered_rows}
+        snapshot_ids = (
+            season_service.initial_vote_snapshot_ids(conn, season)
+            if season_id
+            else None
+        )
+        initial_registered_count = len(initial_registered_rows)
+        late_signup_count = (
+            sum(
+                1
+                for row in registered_rows
+                if int(row["id"]) not in initial_registered_ids
+            )
+            if snapshot_ids is not None
+            else 0
+        )
+        signup_players = [
+            {
+                "nickname": row["nickname"],
+                "willing_captain": int(row["id"]) in candidate_ids,
+            }
+            for row in registered_rows
+        ]
+        willing_captain_count = len(candidate_rows)
         period = _current_period_summary(conn, season_id)
         me = session.optional_player(conn, request)
         signup_open = players.registration_is_open(season)
         my: dict[str, Any] | None = None
         if me is not None:
+            me_in_initial = (
+                snapshot_ids is None
+                or int(me["id"]) in snapshot_ids[0]
+            )
             my = {
                 "player_id": me["id"],
                 "nickname": me["nickname"],
                 "role": players.player_role(conn, season_id, me["id"]),
                 "willing_captain": bool(me.get("willing_captain")),
                 "can_edit": signup_open,
+                "in_initial_roster": bool(me_in_initial),
             }
         return {
             "tournament_name": config.tournament_name(),
@@ -255,6 +297,10 @@ def get_home(request: Request) -> dict[str, Any]:
             "league_url": season.get("league_url") if season else None,
             "signup_open": signup_open,
             "signup_count": signup_count,
+            "season_signup_count": signup_count,
+            "initial_registered_count": initial_registered_count,
+            "late_signup_count": late_signup_count,
+            "signup_players": signup_players,
             "willing_captain_count": willing_captain_count,
             "score_lock_at": season.get("score_lock_at") if season else None,
             "score_lock_remaining_ms": season_service._remaining_lock_ms(season, now_ms),
@@ -389,7 +435,7 @@ def post_signup(
                 ):
                     raise _error(
                         409,
-                        "该 Steam 好友代码已被其他报名者使用",
+                        "该 Steam 好友代码已被其他选手使用",
                         "state_conflict",
                     )
                 player_id = int(
@@ -619,6 +665,15 @@ def get_me(request: Request) -> dict[str, Any]:
         role = players.player_role(
             conn, season["id"] if season else None, player["id"]
         )
+        snapshot_ids = (
+            season_service.initial_vote_snapshot_ids(conn, season)
+            if season is not None
+            else None
+        )
+        in_initial_roster = (
+            snapshot_ids is None
+            or int(player["id"]) in snapshot_ids[0]
+        )
         return players.serialize_me(
             player,
             relations=relations,
@@ -626,6 +681,7 @@ def get_me(request: Request) -> dict[str, Any]:
             can_edit=can_edit,
             role=role,
             season_status=season.get("status") if season else None,
+            in_initial_roster=in_initial_roster,
         )
 
 
@@ -713,18 +769,50 @@ def _validate_me_update(
     return updates, relation_updates
 
 
+def _enforce_profile_field_locks(
+    season: dict[str, Any] | None,
+    updates: dict[str, Any],
+    player: dict[str, Any],
+) -> None:
+    """P9: registration stays open, but some fields lock at initial roster lock.
+
+    - MMR: editable only before the initial roster lock (score publication).
+    - willing_captain: editable only before the initial roster lock; after the
+      lock the candidate pool is fixed for the initial vote.
+    Sending the unchanged value is allowed (forms post all fields).
+    """
+    if not players.initial_roster_locked(season):
+        return
+    if "mmr" in updates and updates["mmr"] != player.get("mmr"):
+        raise _error(
+            409,
+            "首轮名单已锁定，天梯分不可自行修改（公示期异议请走分数异议流程）",
+            "state_conflict",
+        )
+    if "willing_captain" in updates and bool(updates["willing_captain"]) != bool(
+        player.get("willing_captain")
+    ):
+        raise _error(
+            409,
+            "首轮名单已锁定，不能再修改是否愿意当话事人",
+            "state_conflict",
+        )
+
+
 @router.put("/api/me")
 def put_me(
     request: Request,
     response: Response,
     payload: Any = Body(default=None),
 ) -> dict[str, bool]:
-    """Update own profile before registration closes (409 afterwards).
+    """Update own profile while the season is active.
 
-    Accepts any subset of signup fields; ``nickname`` is immutable, an empty
-    or omitted ``password`` leaves it unchanged, ``allies``/``rivals`` replace
-    the provided kind, and no relation-match status is echoed.  Also performs
-    sliding session renewal when the remaining TTL is < 3 days.
+    P9: registration stays open all season; MMR and willing_captain lock once
+    the initial roster is locked.  Accepts any subset of signup fields;
+    ``nickname`` is immutable, an empty or omitted ``password`` leaves it
+    unchanged, ``allies``/``rivals`` replace the provided kind, and no
+    relation-match status is echoed.  Also performs sliding session renewal
+    when the remaining TTL is < 3 days.
     """
     players.enforce_same_origin(request)
     data = _require_json_object(payload)
@@ -747,7 +835,7 @@ def put_me(
             raise _error(429, "操作过于频繁，请稍后再试", "rate_limited")
         season = players.latest_season(conn)
         if not players.registration_is_open(season):
-            raise _error(409, "当前不在报名期，报名资料已锁定", "state_conflict")
+            raise _error(409, "赛季已结束或尚未开放，报名资料不可修改", "state_conflict")
         current_relations = players.load_player_relations(conn, player["id"])
         try:
             updates, relation_updates = _validate_me_update(
@@ -755,13 +843,25 @@ def put_me(
             )
         except players.PlayerValidationError as exc:
             raise _error(400, str(exc), "validation_error")
+        _enforce_profile_field_locks(season, updates, player)
 
         now_db = clock.db_now()
         renewed = False
         with db.write_tx(conn):
-            # Re-check under the write lock (close-registration may race).
-            if not players.registration_is_open(players.latest_season(conn)):
-                raise _error(409, "当前不在报名期，报名资料已锁定", "state_conflict")
+            # Re-check under the write lock (initial lock may race).
+            locked_season = players.latest_season(conn)
+            if not players.registration_is_open(locked_season):
+                raise _error(409, "赛季已结束或尚未开放，报名资料不可修改", "state_conflict")
+            fresh_row = conn.execute(
+                text(
+                    "SELECT id, nickname, mmr, steam_friend_code, positions, intro, "
+                    "       willing_captain, status, anonymized_at, created_at, updated_at "
+                    "  FROM players WHERE id = :pid"
+                ),
+                {"pid": int(player["id"])},
+            ).mappings().first()
+            if fresh_row is not None:
+                _enforce_profile_field_locks(locked_season, updates, dict(fresh_row))
             if (
                 "steam_friend_code" in updates
                 and players.steam_friend_code_in_use(
@@ -772,7 +872,7 @@ def put_me(
             ):
                 raise _error(
                     409,
-                    "该 Steam 好友代码已被其他报名者使用",
+                    "该 Steam 好友代码已被其他选手使用",
                     "state_conflict",
                 )
             players.record_rate_limit_event(

@@ -631,12 +631,12 @@ def test_get_vote_keeps_candidates_when_ended_after_publication(
 # ---------------------------------------------------------------------------
 
 
-def test_reopen_registration_round_trip(db_path):
+def test_reopen_registration_retired_does_not_rewrite_data(db_path):
     db.init_db()
     now_ms = FIXED_NOW_MS
     clock.set_now_ms_for_tests(now_ms)
     sid = _create_season(
-        status="score_locked",
+        status="score_public",
         registration_closed_at=_iso(now_ms - 1000),
         score_lock_at=_iso(now_ms + DAY_MS),
     )
@@ -649,41 +649,17 @@ def test_reopen_registration_round_trip(db_path):
     _add_player_relation(ids[1], ids[0], codes[ids[0]], "rival")
     _add_season_relation(sid, ids[0], ids[1], "grudge")
 
-    with db.write_connect() as conn:
-        reopened = season_service.reopen_registration(conn)
-    assert reopened["ok"] is True
-    assert reopened["status"] == "signup"
-    assert reopened["previous_status"] == "score_locked"
-    assert reopened["registration_closed_at"] is None
-    assert reopened["score_lock_at"] is None
+    detail = _call_expect_http_error(409, season_service.reopen_registration)
+    assert detail["code"] == "state_conflict"
     season = _rows("SELECT * FROM seasons WHERE id = :sid", {"sid": sid})[0]
-    assert season["status"] == "signup"
-    assert season["registration_closed_at"] is None and season["score_lock_at"] is None
+    assert season["status"] == "score_public"
+    assert season["registration_closed_at"] is not None
+    assert season["score_lock_at"] is not None
     assert _scalar("SELECT COUNT(*) FROM players") == 20
-    assert _scalar("SELECT COUNT(*) FROM season_relations WHERE season_id = :sid", {"sid": sid}) == 0
-    assert len(_audit_rows("season.reopen_registration")) == 1
-
-    # Reopen again from signup -> conflict.
-    detail = _call_expect_http_error(409, season_service.reopen_registration)
-    assert detail["code"] == "state_conflict"
-
-    # Closing again re-resolves relations from the preserved raw rows.
-    with db.write_connect() as conn:
-        closed = season_service.close_registration(conn)
-    assert closed["status"] == "score_public"
-    assert closed["relation_count"] == 1
-    assert _scalar("SELECT COUNT(*) FROM season_relations WHERE season_id = :sid", {"sid": sid}) == 1
-
-    # A vote round blocks reopening even if the season row says score_public.
-    round_id = _open_round(sid)
-    detail = _call_expect_http_error(409, season_service.reopen_registration)
-    assert detail["code"] == "state_conflict"
-    with db.write_connect() as conn:
-        conn.execute(text("DELETE FROM captain_vote_rounds WHERE id = :id"), {"id": round_id})
-    with db.write_connect() as conn:
-        again = season_service.reopen_registration(conn)
-    assert again["status"] == "signup"
-    assert again["previous_status"] == "score_public"
+    assert _scalar(
+        "SELECT COUNT(*) FROM season_relations WHERE season_id = :sid", {"sid": sid}
+    ) == 1
+    assert len(_audit_rows("season.reopen_registration")) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -977,7 +953,9 @@ def test_boundary_tie_break_grudge_then_bond(db_path, fixed_rng):
 
     ranking = closed["ranking"]
     assert [r["player_id"] for r in ranking] == [c1, c2, c3, c4, c5]
-    assert [r["votes"] for r in ranking] == [5, 4, 3, 3, 3]
+    # Withdrawn voter ids[8] is outside the current valid voter set, so their
+    # previously stored ballot for c1 is not counted (snapshot ∩ current valid).
+    assert [r["votes"] for r in ranking] == [4, 4, 3, 3, 3]
     assert [r["grudge"] for r in ranking] == [0, 0, 1, 0, 0]
     assert [r["bond"] for r in ranking] == [0, 0, 0, 1, 0]
     assert [r["elected_via"] for r in ranking] == ["main", "main", "grudge", "bond", None]

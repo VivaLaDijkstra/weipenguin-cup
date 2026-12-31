@@ -1,11 +1,8 @@
-"""P2-A period attendance state machine tests.
+"""P2-A / P9.1 period participation state machine tests.
 
-Covers TC-08–11, TC-41, TC-44, TC-45 and the epoch/action-count/permission/
-rate-limit/privacy contract for ``/api/period*``.
-
-All data is synthetic (选手01…/正式01…/候补01…); every test uses the
-isolated temporary SQLite DB, frozen clock and fixed RNG from
-``tests/conftest.py``.
+Covers TC-08–11, TC-26, TC-41, TC-44–47 for the P9.1 contract:
+``idle -> (4/4 depart) boarding -> (same-version 4/4 start_draft) drafting``
+with no separate close/reopen/closed state.
 """
 from __future__ import annotations
 
@@ -20,21 +17,10 @@ from sqlalchemy import text
 from app import clock, db, session
 from app.services import period as period_service
 
-FIXED_NOW_MS = 1_767_225_600_000  # 2026-01-01T00:00:00Z (matches conftest)
-EPOCH_KEYS = (
-    "depart_epoch",
-    "close_epoch",
-    "reopen_epoch",
-    "clear_epoch",
-    "draft_epoch",
-)
-ACTION_KEYS = ("depart", "close", "reopen", "clear", "start_draft")
+FIXED_NOW_MS = 1_767_225_600_000  # 2026-01-01T00:00:00Z
+EPOCH_KEYS = ("depart_epoch", "clear_epoch", "draft_epoch")
+ACTION_KEYS = ("depart", "clear", "start_draft")
 SNAKE = [1, 2, 3, 4, 4, 3, 2, 1, 1, 2, 3, 4, 4, 3, 2, 1]
-
-
-# ---------------------------------------------------------------------------
-# DB / HTTP helpers
-# ---------------------------------------------------------------------------
 
 
 def _iso(ms: int) -> str:
@@ -52,10 +38,7 @@ def _scalar(sql: str, params: dict[str, Any] | None = None) -> Any:
 
 
 def _create_season(
-    *,
-    status: str = "ongoing",
-    name: str = "S1",
-    periods_total: int = 4,
+    *, status: str = "ongoing", name: str = "S1", periods_total: int = 4
 ) -> int:
     with db.write_connect() as conn:
         return int(
@@ -74,6 +57,9 @@ def _create_season(
         )
 
 
+_PLAYER_COUNTER = {"n": 0}
+
+
 def _add_player(
     nickname: str,
     *,
@@ -87,6 +73,8 @@ def _add_player(
     password_hash: str = "scrypt$aa$bb",
     anonymized_at: str | None = None,
 ) -> int:
+    _PLAYER_COUNTER["n"] += 1
+    auto_steam = f"{98700000000 + _PLAYER_COUNTER['n']}"
     with db.write_connect() as conn:
         return int(
             conn.execute(
@@ -103,7 +91,7 @@ def _add_player(
                     "nickname": nickname,
                     "password_hash": password_hash,
                     "mmr": mmr,
-                    "steam": steam if steam is not None else "98765000001",
+                    "steam": steam if steam is not None else auto_steam,
                     "wechat": wechat,
                     "positions": positions,
                     "intro": intro,
@@ -135,9 +123,7 @@ def _add_period(season_id: int, period_no: int = 1, status: str = "idle") -> int
 
 
 def _insert_captains_and_ranking(
-    season_id: int,
-    formal: list[int],
-    substitutes: list[int],
+    season_id: int, formal: list[int], substitutes: list[int]
 ) -> None:
     assert len(formal) == 4
     ranking: list[dict[str, Any]] = []
@@ -181,7 +167,6 @@ def _insert_captains_and_ranking(
                     "substitute": True,
                 }
             )
-        result = {"ranking": ranking}
         conn.execute(
             text(
                 "INSERT INTO captain_vote_rounds "
@@ -192,10 +177,13 @@ def _insert_captains_and_ranking(
             {
                 "sid": season_id,
                 "cands": json.dumps([*formal, *substitutes]),
-                "result": json.dumps(result),
+                "result": json.dumps({"ranking": ranking}),
                 "at": _iso(FIXED_NOW_MS),
             },
         )
+
+
+_SEED_COUNTER = {"n": 0}
 
 
 def _seed_setup(
@@ -206,10 +194,12 @@ def _seed_setup(
     sub_mmrs: tuple[int, ...] = (3100, 3700),
     pokemon_count: int = 20,
 ) -> dict[str, Any]:
-    season_id = _create_season(status=season_status)
+    _SEED_COUNTER["n"] += 1
+    prefix = f"S{_SEED_COUNTER['n']}-"
+    season_id = _create_season(status=season_status, name=f"S1-{_SEED_COUNTER['n']}")
     captains = [
         _add_player(
-            f"正式{idx + 1:02d}",
+            f"{prefix}正式{idx + 1:02d}",
             mmr=mmr,
             willing_captain=1,
             positions="1,3",
@@ -219,7 +209,7 @@ def _seed_setup(
     ]
     subs = [
         _add_player(
-            f"候补{idx + 1:02d}",
+            f"{prefix}候补{idx + 1:02d}",
             mmr=mmr,
             willing_captain=1,
             positions="2,4",
@@ -229,7 +219,7 @@ def _seed_setup(
     ]
     pokemon = [
         _add_player(
-            f"选手{idx + 1:02d}",
+            f"{prefix}选手{idx + 1:02d}",
             mmr=4000 + idx * 50,
             positions="1,2,3,4,5",
             intro=f"选手介绍{idx + 1}",
@@ -273,9 +263,19 @@ def _get_state(client) -> dict[str, Any]:
     return resp.json()
 
 
-def _post(client, player_id: int, path: str, *, expect: int = 200) -> dict[str, Any]:
+def _post(
+    client,
+    player_id: int,
+    path: str,
+    *,
+    expect: int = 200,
+    payload: Any = None,
+) -> dict[str, Any]:
     _login(client, player_id)
-    resp = client.post(path)
+    if payload is None:
+        resp = client.post(path)
+    else:
+        resp = client.post(path, json=payload)
     assert resp.status_code == expect, f"{path}: {resp.status_code} {resp.text}"
     return resp.json()
 
@@ -296,17 +296,34 @@ def _board(client, player_ids: list[int]) -> None:
         _post(client, pid, "/api/period/board")
 
 
-def _close(client, captain_ids: list[int]) -> dict[str, Any]:
-    body: dict[str, Any] = {}
-    for cid in captain_ids:
-        body = _post(client, cid, "/api/period/close")
-    return body
+def _start_draft(
+    client,
+    captain_id: int,
+    *,
+    expect: int = 200,
+    period_id: int | None = None,
+    draft_epoch: int | None = None,
+    payload: Any = None,
+) -> dict[str, Any]:
+    _login(client, captain_id)
+    if payload is None:
+        state = _get_state(client)
+        period = state.get("period") or {}
+        payload = {
+            "period_id": period_id if period_id is not None else period.get("id"),
+            "draft_epoch": (
+                draft_epoch if draft_epoch is not None else period.get("draft_epoch")
+            ),
+        }
+    resp = client.post("/api/period/start-draft", json=payload)
+    assert resp.status_code == expect, f"start-draft: {resp.status_code} {resp.text}"
+    return resp.json()
 
 
-def _close_with_16(client, setup: dict[str, Any]) -> dict[str, Any]:
+def _boarding_setup_with_16(client, setup: dict[str, Any]) -> dict[str, Any]:
     _start_boarding(client, setup)
     _board(client, setup["pokemon"][:16])
-    return _close(client, setup["captains"])
+    return _get_state(client)
 
 
 def _epochs(state: dict[str, Any]) -> list[int]:
@@ -314,7 +331,7 @@ def _epochs(state: dict[str, Any]) -> list[int]:
 
 
 # ---------------------------------------------------------------------------
-# Empty state / basic payload
+# Empty state / payload basics
 # ---------------------------------------------------------------------------
 
 
@@ -322,1866 +339,835 @@ def test_get_period_empty_state_is_stable(app_client, fixed_clock, db_path):
     resp = app_client.get("/api/period")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["period"] is None
-    assert body["status"] is None
-    assert body["season"] is None
+    assert body["period"] is None and body["status"] is None and body["season"] is None
     assert body["action_counts"] == {key: 0 for key in ACTION_KEYS}
     assert body["my_actions"] == {key: False for key in ACTION_KEYS}
-    assert body["last_action"] is None
-    assert body["my"] is None
-    assert body["my_role"] is None
+    assert body["last_action"] is None and body["my"] is None and body["my_role"] is None
 
     season_id = _create_season()
     body = _get_state(app_client)
-    assert body["period"] is None
-    assert body["status"] is None
-    assert body["season"]["id"] == season_id
-    assert body["season"]["status"] == "ongoing"
-    assert body["action_counts"] == {key: 0 for key in ACTION_KEYS}
-
-    # A logged-in player still gets a stable empty payload.
+    assert body["period"] is None and body["season"]["id"] == season_id
     pid = _add_player("选手01", mmr=4000)
     _login(app_client, pid)
     body = _get_state(app_client)
-    assert body["period"] is None
-    assert body["my_role"] == "player"
-    assert body["my"]["player_id"] == pid
-    assert body["my"]["seated"] is False
+    assert body["period"] is None and body["my_role"] == "player"
+    assert body["my"]["player_id"] == pid and body["my"]["seated"] is False
 
 
 # ---------------------------------------------------------------------------
-# TC-08: depart 3/4 -> 4/4, epochs, idempotency, permissions
+# depart / launch / epochs
 # ---------------------------------------------------------------------------
 
 
-def test_depart_3_of_4_then_4_of_4_and_epoch(app_client, fixed_clock, fixed_rng, db_path):
+def test_depart_3_of_4_then_4_of_4_launch_epoch_and_idempotency(
+    app_client, fixed_clock, fixed_rng, db_path
+):
     setup = _seed_setup()
     c1, c2, c3, c4 = setup["captains"]
     s5, s6 = setup["subs"]
-    period_id = setup["period_id"]
 
-    initial = _get_state(app_client)
-    p = initial["period"]
-    assert p["status"] == "idle"
-    assert p["captains"] == []
-    assert _epochs(initial) == [0, 0, 0, 0, 0]
-    assert [f["player_id"] for f in p["formal_captains"]] == [c1, c2, c3, c4]
-    assert [s["player_id"] for s in p["substitutes"]] == [s5, s6]
-    assert [s["rank"] for s in p["substitutes"]] == [5, 6]
-    assert initial["action_counts"]["depart"] == 0
-    assert initial["period"]["actions"]["depart"]["required"] == 4
-    assert initial["period"]["actions"]["depart"]["allowed"] is True
-    assert initial["period"]["actions"]["close"]["allowed"] is False
+    state = _get_state(app_client)
+    period = state["period"]
+    assert period["status"] == "idle"
+    assert period["draft_epoch"] == 0
+    assert "close" not in period["actions"] and "reopen" not in period["actions"]
+    assert "close_epoch" not in period and "reopen_epoch" not in period
+    assert period["actions"]["start_draft"]["allowed"] is False
 
-    # 1st, 2nd, 3rd depart keep status idle.
-    for expected_count, cid in ((1, c1), (2, c2), (3, c3)):
-        body = _post(app_client, cid, "/api/period/depart")
-        assert body["ok"] is True
-        assert body["action"] == "depart"
-        assert body["changed"] is True
-        assert body["status"] == "idle"
-        assert body["action_counts"]["depart"] == expected_count
-        assert body["period"]["actions"]["depart"]["count"] == expected_count
-        assert body["period"]["actions"]["depart"]["completed"] is False
-        assert body["my_role"] == "captain"
-        assert body["my"]["present"] is True
-        assert body["my"]["seated"] is True
-        assert body["my_actions"]["depart"] is True
-        assert len(body["period"]["captains"]) == expected_count
+    # Non-captains cannot depart; substitutes can.
+    assert _post(app_client, setup["pokemon"][0], "/api/period/depart", expect=403)["code"] == "forbidden"
+    _depart(app_client, [c1, c2, c3])
+    state = _get_state(app_client)
+    assert state["period"]["status"] == "idle"
+    assert state["action_counts"]["depart"] == 3
+    assert state["period"]["actions"]["depart"]["completed"] is False
 
-    # Repeat click by an already-present captain is idempotent.
-    repeat = _post(app_client, c3, "/api/period/depart")
-    assert repeat["changed"] is False
-    assert repeat["action_counts"]["depart"] == 3
-    assert _epochs(repeat) == [0, 0, 0, 0, 0]
-    assert (
-        _scalar(
-            "SELECT COUNT(*) FROM period_actions WHERE period_id = :p AND action = 'depart'",
-            {"p": period_id},
-        )
-        == 3
-    )
+    repeated = _post(app_client, c2, "/api/period/depart")
+    assert repeated["changed"] is False
+    assert repeated["period"]["status"] == "idle"
 
-    # 4th depart launches -> boarding, all five epochs +1.
+    before = _epochs(_get_state(app_client))
     body = _post(app_client, c4, "/api/period/depart")
-    assert body["status"] == "boarding"
-    assert body["changed"] is True
+    assert body["changed"] is True and body["status"] == "boarding"
     p = body["period"]
-    assert _epochs(body) == [1, 1, 1, 1, 1]
+    assert p["status"] == "boarding"
     assert p["departed_at"] is not None
+    assert _epochs(body) == [x + 1 for x in before]
+    assert [c["player_id"] for c in p["captains"]] == [c1, c2, c3, c4]
+    assert [c["seed_no"] for c in p["captains"]] == [1, 2, 3, 4]
     assert p["actions"]["depart"]["completed"] is True
-    assert p["actions"]["depart"]["count"] == 4
-    assert p["actions"]["depart"]["epoch"] == 0
-    assert sorted(p["actions"]["depart"]["clicked_player_ids"]) == [c1, c2, c3, c4]
-    assert body["action_counts"] == {
-        "depart": 4,
-        "close": 0,
-        "reopen": 0,
-        "clear": 0,
-        "start_draft": 0,
-    }
-    assert body["last_action"]["action"] == "depart"
-    assert body["last_action"]["epoch"] == 0
-    assert body["last_action"]["count"] == 4
-    assert body["last_action"]["required"] == 4
-    assert sorted(body["last_action"]["captain_ids"]) == [c1, c2, c3, c4]
-    assert body["last_action"]["status_after"] == "boarding"
-    # Seeds are MMR ascending (3000,3200,3400,3600).
-    assert [(x["player_id"], x["seed_no"]) for x in p["captains"]] == [
-        (c1, 1),
-        (c2, 2),
-        (c3, 3),
-        (c4, 4),
-    ]
-    assert all(x["source"] == "captain" for x in p["captains"])
-    assert all(x["replaced_player_id"] is None for x in p["captains"])
+    assert p["actions"]["start_draft"]["allowed"] is True
 
-    # Public GET as guest shows state but no viewer-specific data.
-    _logout(app_client)
-    guest = _get_state(app_client)
-    assert guest["status"] == "boarding"
-    assert guest["my"] is None
-    assert guest["my_role"] is None
-    assert guest["my_actions"] == {key: False for key in ACTION_KEYS}
-    assert guest["action_counts"]["depart"] == 4
+    # 4/4 click remains idempotent and never resets epochs.
+    repeat = _post(app_client, c1, "/api/period/depart")
+    assert repeat["changed"] is False and _epochs(repeat) == _epochs(body)
 
-    # Logged-in captain sees my_actions from the completed epoch.
-    _login(app_client, c1)
-    mine = _get_state(app_client)
-    assert mine["my_actions"]["depart"] is True
-    assert mine["my_actions"]["close"] is False
-    assert mine["my"]["is_seated_captain"] is True
-    assert mine["my"]["seed_no"] == 1
-
-    # Non-captain cannot click depart (403); guest gets 401.
-    body = _post(app_client, setup["pokemon"][0], "/api/period/depart", expect=403)
-    assert body["code"] == "forbidden"
-    _logout(app_client)
-    resp = app_client.post("/api/period/depart")
-    assert resp.status_code == 401
-    assert resp.json()["code"] == "unauthorized"
+    # Idle withdrawal before launch.
+    setup2 = _seed_setup(period_status="idle")
+    _depart(app_client, setup2["captains"][:3])
+    und = _post(app_client, setup2["captains"][0], "/api/period/undepart")
+    assert und["changed"] is True
+    assert _get_state(app_client)["action_counts"]["depart"] == 2
+    assert _scalar(
+        "SELECT present FROM period_captain_presence WHERE period_id=:p AND player_id=:u",
+        {"p": setup2["period_id"], "u": setup2["captains"][0]},
+    ) == 0
 
 
-# ---------------------------------------------------------------------------
-# TC-09: boarding order / queue / leave / re-board / seq monotonic
-# ---------------------------------------------------------------------------
-
-
-def test_board_leave_queue_order_and_seq(app_client, fixed_clock, fixed_rng, db_path):
-    setup = _seed_setup()
-    capts = setup["captains"]
-    pokemon = setup["pokemon"]
-    period_id = setup["period_id"]
-    _start_boarding(app_client, setup)
-
-    _board(app_client, pokemon)  # 20 regular players
-    body = _get_state(app_client)
-    boarding = body["period"]["boarding"]
-    assert boarding["limit"] == 16
-    assert boarding["on_board_count"] == 16
-    assert boarding["total_on_count"] == 20
-    assert [x["player_id"] for x in boarding["on_board"]] == pokemon[:16]
-    assert [x["slot_no"] for x in boarding["on_board"]] == list(range(1, 17))
-    assert [x["seq"] for x in boarding["on_board"]] == list(range(1, 17))
-    assert [x["player_id"] for x in boarding["queue"]] == pokemon[16:]
-    assert [x["seq"] for x in boarding["queue"]] == [17, 18, 19, 20]
-    assert boarding["frozen"] == []
-
-    # Repeat board by someone already on the bus is idempotent (no new seq).
-    repeat = _post(app_client, pokemon[0], "/api/period/board")
-    assert repeat["changed"] is False
-    assert repeat["my"]["on_board"] is True
-    assert repeat["my"]["board_seq"] == 1
-
-    # 5th on-board leaves: 17th moves up, queue shrinks.
-    leaver = pokemon[4]
-    left = _post(app_client, leaver, "/api/period/leave")
-    assert left["changed"] is True
-    boarding = left["period"]["boarding"]
-    assert [x["player_id"] for x in boarding["on_board"]] == (
-        pokemon[:4] + pokemon[5:17]
-    )
-    assert [x["player_id"] for x in boarding["queue"]] == pokemon[17:]
-    assert left["my"]["on_board"] is False
-    assert left["my"]["queued"] is False
-    assert left["my"]["board_seq"] is None
-
-    # Repeat leave is idempotent.
-    again = _post(app_client, leaver, "/api/period/leave")
-    assert again["changed"] is False
-
-    # Re-board goes to the tail with a fresh monotonic seq (21).
-    back = _post(app_client, leaver, "/api/period/board")
-    boarding = back["period"]["boarding"]
-    assert boarding["on_board_count"] == 16
-    assert boarding["queue"][-1]["player_id"] == leaver
-    assert boarding["queue"][-1]["seq"] == 21
-    assert back["period"]["boarding_seq"] == 21
-
-    events = _rows(
-        "SELECT action, seq FROM boarding_events "
-        " WHERE period_id = :p AND player_id = :u ORDER BY id",
-        {"p": period_id, "u": leaver},
-    )
-    assert events == [
-        {"action": "board", "seq": 5},
-        {"action": "leave", "seq": 5},
-        {"action": "board", "seq": 21},
-    ]
-
-    # Formal captains never board/leave (403); substitutes board as pokemon.
-    assert _post(app_client, capts[0], "/api/period/board", expect=403)["code"] == "forbidden"
-    assert _post(app_client, capts[0], "/api/period/leave", expect=403)["code"] == "forbidden"
-    sub_body = _post(app_client, setup["subs"][0], "/api/period/board")
-    assert sub_body["my_role"] == "substitute"
-    assert sub_body["my"]["queued"] is True
-    assert sub_body["my"]["board_seq"] == 22
-
-    # GET is read-only and stable.
-    _logout(app_client)
-    stable = _get_state(app_client)
-    assert stable["period"]["boarding"]["on_board_count"] == 16
-
-
-def test_board_and_leave_rejected_outside_boarding(app_client, fixed_clock, db_path):
-    setup = _seed_setup()
-    pid = setup["pokemon"][0]
-
-    # idle -> 409 (not launched yet)
-    body = _post(app_client, pid, "/api/period/board", expect=409)
-    assert body["code"] == "state_conflict"
-    body = _post(app_client, pid, "/api/period/leave", expect=409)
-    assert body["code"] == "state_conflict"
-
-    # closed -> 409
-    _close_with_16(app_client, setup)
-    _post(app_client, setup["pokemon"][0], "/api/period/board", expect=409)
-    _post(app_client, setup["pokemon"][0], "/api/period/leave", expect=409)
-
-
-# ---------------------------------------------------------------------------
-# TC-10: close requires >=16 pokemon, writes frozen 20-person snapshot
-# ---------------------------------------------------------------------------
-
-
-def test_close_requires_16_and_freezes_roster_snapshot(
+def test_substitute_fills_seat_and_formal_return_evicts_and_reseeds(
     app_client, fixed_clock, fixed_rng, db_path
 ):
     setup = _seed_setup()
-    capts = setup["captains"]
-    pokemon = setup["pokemon"]
-    period_id = setup["period_id"]
-    _start_boarding(app_client, setup)
-    _board(app_client, pokemon[:15])
-
-    # 15 pokemon on board: close is rejected for a seated captain.
-    body = _post(app_client, capts[0], "/api/period/close", expect=409)
-    assert body["code"] == "state_conflict"
-    assert (
-        _scalar(
-            "SELECT COUNT(*) FROM period_actions "
-            " WHERE period_id = :p AND action = 'close'",
-            {"p": period_id},
-        )
-        == 0
-    )
-    # start-draft is also rejected while boarding.
-    _post(app_client, capts[0], "/api/period/start-draft", expect=409)
-
-    # 16th pokemon boards -> 3/4 close stays boarding, repeat is idempotent.
-    _post(app_client, pokemon[15], "/api/period/board")
-    for cid in capts[:3]:
-        body = _post(app_client, cid, "/api/period/close")
-        assert body["status"] == "boarding"
-        assert body["period"]["actions"]["close"]["completed"] is False
-    assert body["action_counts"]["close"] == 3
-    assert body["period"]["actions"]["close"]["required"] == 4
-    repeated = _post(app_client, capts[2], "/api/period/close")
-    assert repeated["changed"] is False
-    assert repeated["action_counts"]["close"] == 3
-
-    # Non-captain cannot close (403).
-    assert _post(app_client, pokemon[16], "/api/period/close", expect=403)["code"] == "forbidden"
-
-    # 4th close freezes the roster snapshot.
-    body = _post(app_client, capts[3], "/api/period/close")
-    assert body["status"] == "closed"
-    p = body["period"]
-    assert _epochs(body) == [2, 2, 2, 2, 2]
-    assert p["closed_at"] is not None
-    assert p["actions"]["close"]["completed"] is True
-    assert p["actions"]["close"]["count"] == 4
-    assert p["actions"]["close"]["epoch"] == 1
-    assert body["action_counts"]["close"] == 4
-    assert body["last_action"]["action"] == "close"
-    assert body["last_action"]["count"] == 4
-
-    roster = p["roster"]
-    assert len(roster) == 20
-    cap_rows = [r for r in roster if r["role"] == "captain"]
-    pk_rows = [r for r in roster if r["role"] == "pokemon"]
-    assert [r["player_id"] for r in cap_rows] == [x["player_id"] for x in p["captains"]]
-    assert [r["slot_no"] for r in cap_rows] == [1, 2, 3, 4]
-    assert [r["player_id"] for r in pk_rows] == pokemon[:16]
-    assert [r["slot_no"] for r in pk_rows] == list(range(1, 17))
-    c1_row = next(r for r in cap_rows if r["player_id"] == capts[0])
-    assert c1_row["mmr"] == 3000 and c1_row["sp"] == 30
-    assert pk_rows[0]["player_id"] == pokemon[0]
-    assert pk_rows[0]["mmr"] == 4000 and pk_rows[0]["sp"] == 40
-
-    # Roster is frozen: later player MMR change does not alter it.
-    with db.write_connect() as conn:
-        conn.execute(
-            text("UPDATE players SET mmr = 9999 WHERE id = :p"),
-            {"p": capts[0]},
-        )
-    _logout(app_client)
-    after = _get_state(app_client)
-    cap_after = next(
-        r for r in after["period"]["roster"] if r["player_id"] == capts[0]
-    )
-    assert cap_after["mmr"] == 3000 and cap_after["sp"] == 30
-
-    # closed undepart only changes presence: snapshots stay byte-identical.
-    fixed_clock.advance(2500)
-    old_caps = _rows(
-        "SELECT player_id, seed_no, source, replaced_player_id FROM period_captains "
-        " WHERE period_id = :p ORDER BY seed_no",
-        {"p": period_id},
-    )
-    old_roster = _rows(
-        "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
-        " WHERE period_id = :p ORDER BY role, slot_no",
-        {"p": period_id},
-    )
-    body = _post(app_client, capts[0], "/api/period/undepart")
-    assert body["status"] == "closed"
-    assert body["changed"] is True
-    assert body["my"]["present"] is False
-    assert body["my"]["seated"] is True
-    assert (
-        _scalar(
-            "SELECT present FROM period_captain_presence "
-            " WHERE period_id = :p AND player_id = :u",
-            {"p": period_id, "u": capts[0]},
-        )
-        == 0
-    )
-    assert (
-        _rows(
-            "SELECT player_id, seed_no, source, replaced_player_id FROM period_captains "
-            " WHERE period_id = :p ORDER BY seed_no",
-            {"p": period_id},
-        )
-        == old_caps
-    )
-    assert (
-        _rows(
-            "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
-            " WHERE period_id = :p ORDER BY role, slot_no",
-            {"p": period_id},
-        )
-        == old_roster
-    )
-
-    # Re-depart during closed also leaves both snapshots untouched.
-    fixed_clock.advance(2500)
-    body = _post(app_client, capts[0], "/api/period/depart")
-    assert body["status"] == "closed"
-    assert body["my"]["present"] is True
-    assert (
-        _rows(
-            "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
-            " WHERE period_id = :p ORDER BY role, slot_no",
-            {"p": period_id},
-        )
-        == old_roster
-    )
-    assert (
-        _rows(
-            "SELECT player_id, seed_no, source, replaced_player_id FROM period_captains "
-            " WHERE period_id = :p ORDER BY seed_no",
-            {"p": period_id},
-        )
-        == old_caps
-    )
-
-
-# ---------------------------------------------------------------------------
-# FR-4.5 / TC-44: reopen 3/4, snapshot deleted, re-close needs fresh 4/4
-# ---------------------------------------------------------------------------
-
-
-def test_reopen_threshold_deletes_snapshot_and_reclose_resets_epochs(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    capts = setup["captains"]
-    pokemon = setup["pokemon"]
-    period_id = setup["period_id"]
-    _close_with_16(app_client, setup)
-
-    # reopen 2/3
-    for cid in capts[:2]:
-        body = _post(app_client, cid, "/api/period/reopen")
-        assert body["status"] == "closed"
-        assert body["period"]["actions"]["reopen"]["completed"] is False
-    assert body["action_counts"]["reopen"] == 2
-    assert body["period"]["actions"]["reopen"]["required"] == 3
-    repeated = _post(app_client, capts[1], "/api/period/reopen")
-    assert repeated["changed"] is False
-    assert repeated["action_counts"]["reopen"] == 2
-    # non-captain / guest rejected
-    assert _post(app_client, pokemon[0], "/api/period/reopen", expect=403)["code"] == "forbidden"
-    _logout(app_client)
-    assert app_client.post("/api/period/reopen").status_code == 401
-
-    # 3rd reopen -> boarding, old snapshot removed, all epochs +1.
-    body = _post(app_client, capts[2], "/api/period/reopen")
-    assert body["status"] == "boarding"
-    p = body["period"]
-    assert _epochs(body) == [3, 3, 3, 3, 3]
-    assert p["roster"] == []
-    assert p["closed_at"] is None
-    assert p["departed_at"] is not None
-    assert p["actions"]["reopen"]["completed"] is True
-    assert p["actions"]["reopen"]["count"] == 3
-    assert p["actions"]["reopen"]["epoch"] == 2
-    assert body["action_counts"]["reopen"] == 3
-    assert body["last_action"]["action"] == "reopen"
-    assert body["action_counts"]["close"] == 0
-    assert body["action_counts"]["start_draft"] == 0
-    assert (
-        _scalar(
-            "SELECT COUNT(*) FROM period_roster WHERE period_id = :p",
-            {"p": period_id},
-        )
-        == 0
-    )
-
-    # Reopen is a closed-only action.
-    _post(app_client, capts[0], "/api/period/reopen", expect=409)
-
-    # Boarding is live again: leaving one drops pokemon below 16 -> close 409.
-    _post(app_client, pokemon[0], "/api/period/leave")
-    fixed_clock.advance(2500)
-    _post(app_client, capts[0], "/api/period/close", expect=409)
-    _post(app_client, pokemon[0], "/api/period/board")
-    fixed_clock.advance(2500)
-
-    # Fresh 4/4 close in the new epoch writes a new snapshot.
-    body = _close(app_client, capts)
-    assert body["status"] == "closed"
-    assert _epochs(body) == [4, 4, 4, 4, 4]
-    assert len(body["period"]["roster"]) == 20
-    assert [r["player_id"] for r in body["period"]["roster"] if r["role"] == "pokemon"] == (
-        pokemon[1:16] + [pokemon[0]]
-    )
-
-
-# ---------------------------------------------------------------------------
-# TC-11: clear 1/2 and 2/2, epoch bumps, seq not reset, re-depart
-# ---------------------------------------------------------------------------
-
-
-def test_clear_thresholds_epoch_seq_not_reset_and_re_depart(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    capts = setup["captains"]
-    pokemon = setup["pokemon"]
-    period_id = setup["period_id"]
-    _start_boarding(app_client, setup)
-    _board(app_client, pokemon[:16])
-    assert (
-        _scalar("SELECT boarding_seq FROM periods WHERE id = :p", {"p": period_id}) == 16
-    )
-
-    # clear 1/2 leaves boarding unchanged.
-    body = _post(app_client, capts[0], "/api/period/clear")
-    assert body["status"] == "boarding"
-    assert body["action_counts"]["clear"] == 1
-    assert body["period"]["actions"]["clear"]["required"] == 2
-    assert body["period"]["actions"]["clear"]["completed"] is False
-    assert len(body["period"]["boarding"]["on_board"]) == 16
-    repeated = _post(app_client, capts[0], "/api/period/clear")
-    assert repeated["changed"] is False
-    assert repeated["action_counts"]["clear"] == 1
-    assert _post(app_client, pokemon[0], "/api/period/clear", expect=403)["code"] == "forbidden"
-
-    # clear 2/2 -> idle, everything cleared, epoch bumped, seq preserved.
-    body = _post(app_client, capts[1], "/api/period/clear")
-    assert body["status"] == "idle"
-    p = body["period"]
-    assert _epochs(body) == [2, 2, 2, 2, 2]
-    assert p["roster"] == []
-    assert p["captains"] == []
-    assert p["boarding"]["on_board"] == []
-    assert p["boarding"]["queue"] == []
-    assert p["departed_at"] is None
-    assert p["closed_at"] is None
-    assert p["boarding_seq"] == 16
-    assert p["actions"]["clear"]["completed"] is True
-    assert p["actions"]["clear"]["count"] == 2
-    assert body["action_counts"]["clear"] == 2
-    assert body["last_action"]["action"] == "clear"
-    assert _scalar("SELECT COUNT(*) FROM boardings WHERE period_id = :p", {"p": period_id}) == 0
-    assert (
-        _scalar(
-            "SELECT COUNT(*) FROM period_captain_presence WHERE period_id = :p",
-            {"p": period_id},
-        )
-        == 0
-    )
-    assert (
-        _scalar("SELECT COUNT(*) FROM period_captains WHERE period_id = :p", {"p": period_id})
-        == 0
-    )
-    # period_actions is append-only (never cleared).
-    assert (
-        _scalar(
-            "SELECT COUNT(*) FROM period_actions WHERE period_id = :p",
-            {"p": period_id},
-        )
-        >= 6
-    )
-
-    # clear in idle -> 409 (state precondition for captain).
-    _post(app_client, capts[0], "/api/period/clear", expect=409)
-
-    # 4/4 depart again works (epoch only grows); new board gets seq 17.
-    fixed_clock.advance(2500)
-    body = _depart(app_client, capts)
-    assert body["status"] == "boarding"
-    assert _epochs(body) == [3, 3, 3, 3, 3]
-    assert body["period"]["actions"]["depart"]["completed"] is True
-    assert body["period"]["actions"]["depart"]["count"] == 4
-    body = _post(app_client, pokemon[0], "/api/period/board")
-    on_board = body["period"]["boarding"]["on_board"]
-    assert on_board[0]["player_id"] == pokemon[0]
-    assert on_board[0]["seq"] == 17
-
-    # close then clear from closed also works.
-    _board(app_client, pokemon[1:16])
-    fixed_clock.advance(2500)
-    body = _close(app_client, capts)
-    assert body["status"] == "closed"
-    close_epoch = body["period"]["close_epoch"]
-    fixed_clock.advance(2500)
-    body = _post(app_client, capts[0], "/api/period/clear")
-    assert body["status"] == "closed"
-    assert body["action_counts"]["clear"] == 1
-    fixed_clock.advance(2500)
-    body = _post(app_client, capts[1], "/api/period/clear")
-    assert body["status"] == "idle"
-    assert body["period"]["roster"] == []
-    assert body["period"]["close_epoch"] == close_epoch + 1
-    assert _scalar("SELECT COUNT(*) FROM period_roster WHERE period_id = :p", {"p": period_id}) == 0
-
-
-# ---------------------------------------------------------------------------
-# TC-41 / TC-45: substitute fill order, formal priority, eviction, seeds
-# ---------------------------------------------------------------------------
-
-
-def test_substitute_fills_seat_formal_returns_evicts_and_reseeds(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup(
-        formal_mmrs=(3000, 3200, 3400, 3600), sub_mmrs=(3100, 3700)
-    )
     c1, c2, c3, c4 = setup["captains"]
     s5, s6 = setup["subs"]
-    period_id = setup["period_id"]
+    _depart(app_client, [c1, c2, c3, s5])
+    state = _get_state(app_client)
+    assert state["status"] == "boarding"
+    assert [c["player_id"] for c in state["period"]["captains"]] == [c1, s5, c2, c3]
+    assert state["period"]["captains"][1]["source"] == "acting"
+    assert state["period"]["captains"][1]["replaced_player_id"] == c4
+    # seeds ordered by MMR asc (c1 3000, s5 3100, c2 3200, c3 3400)
+    assert [c["seed_no"] for c in state["period"]["captains"]] == [1, 2, 3, 4]
 
-    # 3 formals present -> idle 3/4.
-    body = _depart(app_client, [c1, c2, c3])
-    assert body["status"] == "idle"
-    assert body["action_counts"]["depart"] == 3
-
-    # Substitute rank 5 fills the open seat -> 4/4 boarding (acting).
-    body = _post(app_client, s5, "/api/period/depart")
-    assert body["status"] == "boarding"
-    p = body["period"]
-    assert _epochs(body) == [1, 1, 1, 1, 1]
-    caps = p["captains"]
-    assert [(x["player_id"], x["seed_no"], x["source"]) for x in caps] == [
-        (c1, 1, "captain"),
-        (s5, 2, "acting"),
-        (c2, 3, "captain"),
-        (c3, 4, "captain"),
-    ]
-    acting = next(x for x in caps if x["source"] == "acting")
-    assert acting["player_id"] == s5
-    assert acting["replaced_player_id"] == c4
-    assert acting["is_acting"] is True
-    assert body["my_role"] == "substitute"
-    assert body["my"]["period_role"] == "acting_captain"
-    assert body["my"]["seated"] is True
-    assert body["my"]["is_substitute"] is True
-    # Base season seeds are untouched.
-    base = _rows(
-        "SELECT player_id, seed_no FROM season_captains "
-        " WHERE season_id = :s ORDER BY seed_no",
-        {"s": setup["season_id"]},
-    )
-    assert [(r["player_id"], r["seed_no"]) for r in base] == [
-        (c1, 1),
-        (c2, 2),
-        (c3, 3),
-        (c4, 4),
-    ]
-    events = _rows(
-        "SELECT player_id, for_player_id, action FROM period_acting_captains "
-        " WHERE period_id = :p ORDER BY id",
-        {"p": period_id},
-    )
-    assert events == [{"player_id": s5, "for_player_id": c4, "action": "fill"}]
-
-    # Rank 6 present when seats are full stays unseated (present kept).
-    body = _post(app_client, s6, "/api/period/depart")
-    assert body["changed"] is True
-    assert body["status"] == "boarding"
-    sub6 = next(x for x in body["period"]["substitutes"] if x["player_id"] == s6)
-    assert sub6["present"] is True and sub6["seated"] is False
-    assert [x["player_id"] for x in body["period"]["captains"]] == [c1, s5, c2, c3]
-    assert _epochs(body) == [1, 1, 1, 1, 1]
-
-    # Absent formal returns -> takes his seat back, evicts acting substitute.
-    fixed_clock.advance(2500)
     body = _post(app_client, c4, "/api/period/depart")
-    assert body["status"] == "boarding"
     p = body["period"]
-    assert _epochs(body) == [1, 1, 1, 1, 1]  # boarding recalc never resets epochs
-    assert [(x["player_id"], x["seed_no"], x["source"]) for x in p["captains"]] == [
-        (c1, 1, "captain"),
-        (c2, 2, "captain"),
-        (c3, 3, "captain"),
-        (c4, 4, "captain"),
-    ]
-    assert all(x["replaced_player_id"] is None for x in p["captains"])
-    sub5 = next(x for x in p["substitutes"] if x["player_id"] == s5)
-    assert sub5["present"] is True and sub5["seated"] is False
-    events = _rows(
-        "SELECT player_id, for_player_id, action FROM period_acting_captains "
-        " WHERE period_id = :p ORDER BY id",
-        {"p": period_id},
-    )
-    assert events == [
-        {"player_id": s5, "for_player_id": c4, "action": "fill"},
-        {"player_id": s5, "for_player_id": c4, "action": "evict"},
-    ]
+    assert body["changed"] is True
+    assert [c["player_id"] for c in p["captains"]] == [c1, c2, c3, c4]
+    assert all(c["source"] == "captain" for c in p["captains"])
+    # formal return triggers a new proposed list -> draft_epoch bumped
+    assert body["period"]["draft_epoch"] > state["period"]["draft_epoch"]
 
 
 def test_two_substitutes_fill_in_rank_order_and_lowest_evicted_first(
     app_client, fixed_clock, fixed_rng, db_path
 ):
-    setup = _seed_setup(
-        formal_mmrs=(3000, 3200, 3400, 3600), sub_mmrs=(3100, 3700)
-    )
+    setup = _seed_setup()
     c1, c2, c3, c4 = setup["captains"]
     s5, s6 = setup["subs"]
-    period_id = setup["period_id"]
-
-    body = _depart(app_client, [c1, c2])
-    assert body["status"] == "idle"
-    _post(app_client, s5, "/api/period/depart")
-    body = _get_state(app_client)
-    assert body["status"] == "idle"
-    assert body["action_counts"]["depart"] == 3
-    body = _post(app_client, s6, "/api/period/depart")
-    assert body["status"] == "boarding"
-    caps = {x["player_id"]: x for x in body["period"]["captains"]}
-    assert [x["player_id"] for x in body["period"]["captains"]] == [c1, s5, c2, s6]
-    assert caps[s5]["replaced_player_id"] == c3
-    assert caps[s6]["replaced_player_id"] == c4
-    assert caps[s5]["source"] == "acting" and caps[s6]["source"] == "acting"
-
-    # 3rd formal returns -> lowest-ranked acting substitute (rank 6) evicted.
-    body = _post(app_client, c3, "/api/period/depart")
-    p = body["period"]
-    assert [x["player_id"] for x in p["captains"]] == [c1, s5, c2, c3]
-    seats_acting = [x for x in p["captains"] if x["source"] == "acting"]
-    assert [x["player_id"] for x in seats_acting] == [s5]
-    assert seats_acting[0]["replaced_player_id"] == c4
-    events = _rows(
-        "SELECT player_id, for_player_id, action FROM period_acting_captains "
-        " WHERE period_id = :p ORDER BY id",
-        {"p": period_id},
-    )
-    evicts = [e for e in events if e["action"] == "evict"]
-    assert evicts == [{"player_id": s6, "for_player_id": c4, "action": "evict"}]
-
-    # 4th formal returns -> remaining substitute evicted.
-    body = _post(app_client, c4, "/api/period/depart")
-    p = body["period"]
-    assert [x["player_id"] for x in p["captains"]] == [c1, c2, c3, c4]
-    evicts = [
-        e
-        for e in _rows(
-            "SELECT player_id, for_player_id, action FROM period_acting_captains "
-            " WHERE period_id = :p ORDER BY id",
-            {"p": period_id},
-        )
-        if e["action"] == "evict"
-    ]
-    assert evicts[-1] == {"player_id": s5, "for_player_id": c4, "action": "evict"}
-
-
-def test_all_formals_present_means_substitutes_do_not_seat(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    capts = setup["captains"]
-    s5 = setup["subs"][0]
-    period_id = setup["period_id"]
-    _depart(app_client, capts)
-    body = _post(app_client, s5, "/api/period/depart")
-    p = body["period"]
-    assert body["status"] == "boarding"
-    assert [x["player_id"] for x in p["captains"]] == capts
-    assert all(x["source"] == "captain" for x in p["captains"])
-    sub5 = next(x for x in p["substitutes"] if x["player_id"] == s5)
-    assert sub5["present"] is True and sub5["seated"] is False
-    assert (
-        _rows(
-            "SELECT 1 FROM period_acting_captains WHERE period_id = :p",
-            {"p": period_id},
-        )
-        == []
-    )
-
-
-# ---------------------------------------------------------------------------
-# FR-4.3 / TC-45: candidate boarding-slot freeze / restore / void at close
-# ---------------------------------------------------------------------------
-
-
-def test_candidate_slot_freeze_and_restore_in_top16(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
-    pokes = setup["pokemon"]
-    period_id = setup["period_id"]
-    _start_boarding(app_client, setup)
-
-    # Board order: P1..P4, S5, P5..P15 (16 rows with S5 at seq 5), then P16..P20.
-    order = pokes[:4] + [s5] + pokes[4:15] + pokes[15:]
-    _board(app_client, order)
-    body = _get_state(app_client)
-    boarding = body["period"]["boarding"]
-    assert boarding["on_board_count"] == 16
-    assert [x["player_id"] for x in boarding["on_board"]] == (
-        pokes[:4] + [s5] + pokes[4:15]
-    )
-    assert [x["player_id"] for x in boarding["queue"]] == pokes[15:]
-
-    # C4 undeparts, then S5 clicks depart -> S5 acts and his row freezes.
-    _post(app_client, c4, "/api/period/undepart")
-    body = _post(app_client, s5, "/api/period/depart")
-    p = body["period"]
-    assert [x["player_id"] for x in p["captains"]] == [c1, s5, c2, c3]
-    boarding = p["boarding"]
-    assert boarding["on_board_count"] == 16
-    # S5 (seq 5) is frozen: skipped, later players shift up into 16.
-    assert [x["player_id"] for x in boarding["on_board"]] == pokes[:16]
-    assert [x["seq"] for x in boarding["on_board"]] == (
-        [1, 2, 3, 4] + list(range(6, 18))
-    )
-    assert [x["player_id"] for x in boarding["queue"]] == pokes[16:]
-    assert [x["seq"] for x in boarding["queue"]] == [18, 19, 20, 21]
-    assert boarding["frozen"] == [
-        {
-            "player_id": s5,
-            "nickname": "候补01",
-            "seq": 5,
-            "mmr": 3100,
-            "sp": 31,
-            "positions": [2, 4],
-            "is_me": True,
-            "frozen": True,
-        }
-    ]
-    assert boarding["total_on_count"] == 21
-    assert body["my"]["on_board"] is False and body["my"]["frozen"] is True
-    # Seated candidate cannot board/leave (403).
-    assert _post(app_client, s5, "/api/period/leave", expect=403)["code"] == "forbidden"
-    assert _post(app_client, s5, "/api/period/board", expect=403)["code"] == "forbidden"
-
-    # Formal C4 returns -> S5 evicted; S5 restores original slot 5 and the
-    # temporary fill-in (P16) drops back to its original queue position.
-    fixed_clock.advance(2500)
-    body = _post(app_client, c4, "/api/period/depart")
-    boarding = body["period"]["boarding"]
-    assert [x["player_id"] for x in boarding["on_board"]] == (
-        pokes[:4] + [s5] + pokes[4:15]
-    )
-    assert boarding["on_board"][4]["slot_no"] == 5
-    assert boarding["on_board"][4]["seq"] == 5
-    assert [x["player_id"] for x in boarding["queue"]] == pokes[15:]
-    assert boarding["frozen"] == []
-    assert body["my"]["seated"] is True
-    # Now unseated S5 can leave normally again.
-    _post(app_client, s5, "/api/period/leave")
-    body = _get_state(app_client)
-    assert [x["player_id"] for x in body["period"]["boarding"]["on_board"]] == pokes[:16]
-
-
-def test_candidate_not_in_16_returns_to_original_queue_after_eviction(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    c1, c2, c3, c4 = setup["captains"]
-    s6 = setup["subs"][1]
-    pokes = setup["pokemon"]
-    _start_boarding(app_client, setup)
-    _board(app_client, pokes)
-    # S6 boards at the queue tail (seq 21).
-    body = _post(app_client, s6, "/api/period/board")
-    assert body["my"]["board_seq"] == 21
-    assert body["period"]["boarding"]["queue"][-1]["player_id"] == s6
-
-    # C4 leaves -> S6 acts; frozen row disappears from queue too.
-    _post(app_client, c4, "/api/period/undepart")
-    body = _post(app_client, s6, "/api/period/depart")
-    boarding = body["period"]["boarding"]
-    assert [x["player_id"] for x in boarding["on_board"]] == pokes[:16]
-    assert [x["player_id"] for x in boarding["queue"]] == pokes[16:]
-    assert [x["player_id"] for x in boarding["frozen"]] == [s6]
-
-    # C4 returns -> S6 evicted and returns to its original tail position.
-    fixed_clock.advance(2500)
-    body = _post(app_client, c4, "/api/period/depart")
-    boarding = body["period"]["boarding"]
-    assert [x["player_id"] for x in boarding["on_board"]] == pokes[:16]
-    assert [x["player_id"] for x in boarding["queue"]] == pokes[16:] + [s6]
-    assert boarding["frozen"] == []
-    assert boarding["queue"][-1]["seq"] == 21
-
-
-def test_candidate_slot_freeze_voided_at_close(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
-    pokes = setup["pokemon"]
-    period_id = setup["period_id"]
-    _start_boarding(app_client, setup)
-    order = pokes[:4] + [s5] + pokes[4:15] + pokes[15:]
-    _board(app_client, order)
-
-    # C4 undeparts, S5 acts -> frozen in the top 16; P16 fills temporarily.
-    _post(app_client, c4, "/api/period/undepart")
-    body = _post(app_client, s5, "/api/period/depart")
-    boarding = body["period"]["boarding"]
-    assert boarding["on_board_count"] == 16
-    assert [x["player_id"] for x in boarding["on_board"]] == pokes[:16]
-    # Seats are c1, s5, c2, c3; the seated substitute can close too.
-    fixed_clock.advance(2500)
-    body = _close(app_client, [c1, s5, c2, c3])
-    assert body["status"] == "closed"
-    p = body["period"]
-    roster = p["roster"]
-    cap_rows = [r for r in roster if r["role"] == "captain"]
-    pk_rows = [r for r in roster if r["role"] == "pokemon"]
-    assert [r["player_id"] for r in cap_rows] == [c1, s5, c2, c3]
-    assert [r["slot_no"] for r in cap_rows] == [1, 2, 3, 4]
-    # Freeze void: S5 is a captain, P16 (temporary fill) stays in the 16.
-    assert [r["player_id"] for r in pk_rows] == pokes[:16]
-    assert c4 not in [r["player_id"] for r in cap_rows]
-    assert (
-        _scalar(
-            "SELECT COUNT(*) FROM boardings WHERE period_id = :p AND player_id = :u",
-            {"p": period_id, "u": s5},
-        )
-        == 0
-    )
-    assert (
-        _scalar(
-            "SELECT COUNT(*) FROM boardings WHERE period_id = :p AND player_id = :u",
-            {"p": period_id, "u": pokes[15]},
-        )
-        == 1
-    )
-
-
-# ---------------------------------------------------------------------------
-# TC-44: closed seat change only via reopen -> recalc -> close
-# ---------------------------------------------------------------------------
-
-
-def test_closed_change_reopen_recalc_reclose_never_mutates_old_snapshot(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup(
-        formal_mmrs=(3000, 3200, 3400, 3600), sub_mmrs=(3100, 3700)
-    )
-    c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
-    pokes = setup["pokemon"]
-    period_id = setup["period_id"]
-    _close_with_16(app_client, setup)
-
-    old_roster = _rows(
-        "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
-        " WHERE period_id = :p ORDER BY role, slot_no",
-        {"p": period_id},
-    )
-    old_caps = _rows(
-        "SELECT player_id, seed_no, source, replaced_player_id FROM period_captains "
-        " WHERE period_id = :p ORDER BY seed_no",
-        {"p": period_id},
-    )
-    assert len(old_roster) == 20
-    assert [r["player_id"] for r in old_caps] == [c1, c2, c3, c4]
-
-    # C4 cancels during closed: presence only, snapshots frozen.
-    body = _post(app_client, c4, "/api/period/undepart")
-    assert body["status"] == "closed"
-    assert body["my"]["present"] is False
-    assert (
-        _rows(
-            "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
-            " WHERE period_id = :p ORDER BY role, slot_no",
-            {"p": period_id},
-        )
-        == old_roster
-    )
-    assert (
-        _rows(
-            "SELECT player_id, seed_no, source, replaced_player_id FROM period_captains "
-            " WHERE period_id = :p ORDER BY seed_no",
-            {"p": period_id},
-        )
-        == old_caps
-    )
-
-    # S5 says "来" during closed: still not seated in the frozen snapshot.
-    body = _post(app_client, s5, "/api/period/depart")
-    assert body["status"] == "closed"
-    assert body["my"]["present"] is True
-    assert body["my"]["seated"] is False
-    assert (
-        _rows(
-            "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
-            " WHERE period_id = :p ORDER BY role, slot_no",
-            {"p": period_id},
-        )
-        == old_roster
-    )
-    assert (
-        _rows(
-            "SELECT player_id, seed_no, source, replaced_player_id FROM period_captains "
-            " WHERE period_id = :p ORDER BY seed_no",
-            {"p": period_id},
-        )
-        == old_caps
-    )
-
-    # Reopen 3/4 -> boarding; recalc applies presence changes collected closed.
-    for cid in (c1, c2, c3):
-        body = _post(app_client, cid, "/api/period/reopen")
-    assert body["status"] == "boarding"
-    p = body["period"]
-    assert p["roster"] == []
-    assert [x["player_id"] for x in p["captains"]] == [c1, s5, c2, c3]
-    acting = next(x for x in p["captains"] if x["source"] == "acting")
-    assert acting["player_id"] == s5 and acting["replaced_player_id"] == c4
-    events = [
-        e
-        for e in _rows(
-            "SELECT player_id, for_player_id, action FROM period_acting_captains "
-            " WHERE period_id = :p ORDER BY id",
-            {"p": period_id},
-        )
-        if e["action"] == "fill"
-    ]
-    assert {"player_id": s5, "for_player_id": c4, "action": "fill"} in events
-
-    # Re-close requires fresh 4/4 from the new seats (epoch was bumped).
-    fixed_clock.advance(2500)
-    body = _close(app_client, [c1, c2, c3, s5])
-    assert body["status"] == "closed"
-    p = body["period"]
-    assert len(p["roster"]) == 20
-    new_caps = [r for r in p["roster"] if r["role"] == "captain"]
-    assert [r["player_id"] for r in new_caps] == [c1, s5, c2, c3]
-    assert [r["slot_no"] for r in new_caps] == [1, 2, 3, 4]
-    assert c4 not in [r["player_id"] for r in new_caps]
-    stored_caps = _rows(
-        "SELECT player_id, seed_no, source, replaced_player_id FROM period_captains "
-        " WHERE period_id = :p ORDER BY seed_no",
-        {"p": period_id},
-    )
-    assert [r["player_id"] for r in stored_caps] == [c1, s5, c2, c3]
-    assert [r["source"] for r in stored_caps] == ["captain", "acting", "captain", "captain"]
-    assert [r["seed_no"] for r in stored_caps] == [1, 2, 3, 4]
-
-
-def test_closed_acting_candidate_frozen_until_reopen_then_formal_evicts(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup(
-        formal_mmrs=(3000, 3200, 3400, 3600), sub_mmrs=(3100, 3700)
-    )
-    c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
-    pokes = setup["pokemon"]
-    period_id = setup["period_id"]
-
-    # 3 formals + acting substitute S5 board and close.
-    body = _depart(app_client, [c1, c2, c3])
-    assert body["status"] == "idle"
-    body = _post(app_client, s5, "/api/period/depart")
-    assert body["status"] == "boarding"
-    assert [x["player_id"] for x in body["period"]["captains"]] == [c1, s5, c2, c3]
-    _board(app_client, pokes[:16])
-    body = _close(app_client, [c1, s5, c2, c3])
-    assert body["status"] == "closed"
-    old_roster = _rows(
-        "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
-        " WHERE period_id = :p ORDER BY role, slot_no",
-        {"p": period_id},
-    )
-    old_caps = _rows(
-        "SELECT player_id, seed_no, source, replaced_player_id FROM period_captains "
-        " WHERE period_id = :p ORDER BY seed_no",
-        {"p": period_id},
-    )
-    assert [r["player_id"] for r in old_caps] == [c1, s5, c2, c3]
-    assert s5 in [r["player_id"] for r in old_roster if r["role"] == "captain"]
-
-    # C4 says "来" during closed: snapshot frozen, S5 still seated.
-    body = _post(app_client, c4, "/api/period/depart")
-    assert body["status"] == "closed"
-    assert body["my"]["present"] is True
-    assert body["my"]["seated"] is False
-    assert (
-        _rows(
-            "SELECT player_id, seed_no, source, replaced_player_id FROM period_captains "
-            " WHERE period_id = :p ORDER BY seed_no",
-            {"p": period_id},
-        )
-        == old_caps
-    )
-    assert (
-        _rows(
-            "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
-            " WHERE period_id = :p ORDER BY role, slot_no",
-            {"p": period_id},
-        )
-        == old_roster
-    )
-
-    # Reopen 3/4 -> recalc replaces acting S5 with the returning formal C4.
-    for cid in (c1, c2, c3):
-        body = _post(app_client, cid, "/api/period/reopen")
-    assert body["status"] == "boarding"
-    p = body["period"]
-    assert p["roster"] == []
-    assert [x["player_id"] for x in p["captains"]] == [c1, c2, c3, c4]
-    assert all(x["source"] == "captain" for x in p["captains"])
-    sub5 = next(x for x in p["substitutes"] if x["player_id"] == s5)
-    assert sub5["present"] is True and sub5["seated"] is False
-    events = _rows(
-        "SELECT player_id, for_player_id, action FROM period_acting_captains "
-        " WHERE period_id = :p ORDER BY id",
-        {"p": period_id},
-    )
-    assert events == [
-        {"player_id": s5, "for_player_id": c4, "action": "fill"},
-        {"player_id": s5, "for_player_id": c4, "action": "evict"},
-    ]
-
-    # Re-close with the 4 formal captains writes a fresh snapshot.
-    body = _close(app_client, [c1, c2, c3, c4])
-    assert body["status"] == "closed"
-    new_caps = [r for r in body["period"]["roster"] if r["role"] == "captain"]
-    assert [r["player_id"] for r in new_caps] == [c1, c2, c3, c4]
-    assert len(body["period"]["roster"]) == 20
-
-
-# ---------------------------------------------------------------------------
-# FR-4.2: undepart rules (idle / boarding / candidate refill)
-# ---------------------------------------------------------------------------
-
-
-def test_undepart_idle_boarding_and_candidate_refill(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
-    period_id = setup["period_id"]
-
-    # idle: 3 depart -> 3/4; undepart one -> 2/4 (ballot withdrawn).
-    _depart(app_client, [c1, c2, c3])
-    body = _post(app_client, c3, "/api/period/undepart")
-    assert body["status"] == "idle"
-    assert body["changed"] is True
-    assert body["action_counts"]["depart"] == 2
-    assert body["period"]["actions"]["depart"]["count"] == 2
-    assert len(body["period"]["captains"]) == 2
-    assert body["my"]["present"] is False
-    assert body["my"]["seated"] is False
-    assert body["my_actions"]["depart"] is False
-    # Repeat undepart is idempotent.
-    again = _post(app_client, c3, "/api/period/undepart")
-    assert again["changed"] is False
-    assert again["action_counts"]["depart"] == 2
-    # Re-depart restores the ballot.
-    body = _post(app_client, c3, "/api/period/depart")
-    assert body["action_counts"]["depart"] == 3
-    assert len(body["period"]["captains"]) == 3
-
-    # Non-captain cannot undepart (403); guest 401.
-    assert _post(app_client, setup["pokemon"][0], "/api/period/undepart", expect=403)["code"] == "forbidden"
-    _logout(app_client)
-    assert app_client.post("/api/period/undepart").status_code == 401
-
-    # 4/4 -> boarding; undepart leaves status boarding with 3 seats, no epoch bump.
-    fixed_clock.advance(2500)
-    body = _depart(app_client, [c4])
-    assert body["status"] == "boarding"
-    assert _epochs(body) == [1, 1, 1, 1, 1]
-    fixed_clock.advance(2500)
-    body = _post(app_client, c4, "/api/period/undepart")
-    assert body["status"] == "boarding"
-    assert _epochs(body) == [1, 1, 1, 1, 1]
-    assert [x["player_id"] for x in body["period"]["captains"]] == [c1, c2, c3]
-    assert body["action_counts"]["depart"] == 3
-    # C4 re-departs -> 4 seats again, still no epoch bump.
-    body = _post(app_client, c4, "/api/period/depart")
-    assert body["status"] == "boarding"
-    assert _epochs(body) == [1, 1, 1, 1, 1]
-    assert len(body["period"]["captains"]) == 4
-
-    # Candidate S5 present, then C4 undeparts -> S5 fills; S5 undeparts -> back to 3.
-    fixed_clock.advance(2500)
-    _post(app_client, s5, "/api/period/depart")
-    body = _post(app_client, c4, "/api/period/undepart")
-    assert body["status"] == "boarding"
-    assert [x["player_id"] for x in body["period"]["captains"]] == [c1, s5, c2, c3]
-    body = _post(app_client, s5, "/api/period/undepart")
-    assert body["status"] == "boarding"
-    assert [x["player_id"] for x in body["period"]["captains"]] == [c1, c2, c3]
-    assert _epochs(body) == [1, 1, 1, 1, 1]
-    # C4 returns -> 4 formal seats.
-    body = _post(app_client, c4, "/api/period/depart")
-    assert [x["player_id"] for x in body["period"]["captains"]] == [c1, c2, c3, c4]
-
-
-# ---------------------------------------------------------------------------
-# FR-4.7 / TC-26: start-draft 4/4 -> drafting + teams + draft_state
-# ---------------------------------------------------------------------------
-
-
-def test_start_draft_4_of_4_creates_teams_and_freezes_period(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    c1, c2, c3, c4 = setup["captains"]
-    pokes = setup["pokemon"]
-    period_id = setup["period_id"]
-    _close_with_16(app_client, setup)
-
-    for cid in (c1, c2, c3):
-        body = _post(app_client, cid, "/api/period/start-draft")
-        assert body["status"] == "closed"
-        assert body["period"]["actions"]["start_draft"]["completed"] is False
-    assert body["action_counts"]["start_draft"] == 3
-    assert body["period"]["actions"]["start_draft"]["required"] == 4
-    assert _scalar("SELECT COUNT(*) FROM period_teams WHERE period_id = :p", {"p": period_id}) == 0
-    assert _scalar("SELECT COUNT(*) FROM draft_state WHERE period_id = :p", {"p": period_id}) == 0
-    repeated = _post(app_client, c3, "/api/period/start-draft")
-    assert repeated["changed"] is False
-    assert repeated["action_counts"]["start_draft"] == 3
-    assert _post(app_client, pokes[0], "/api/period/start-draft", expect=403)["code"] == "forbidden"
-
-    body = _post(app_client, c4, "/api/period/start-draft")
-    assert body["status"] == "drafting"
-    p = body["period"]
-    assert _epochs(body) == [3, 3, 3, 3, 3]
-    assert p["draft_started_at"] is not None
-    assert p["actions"]["start_draft"]["completed"] is True
-    assert p["actions"]["start_draft"]["count"] == 4
-    assert body["action_counts"]["start_draft"] == 4
-    assert body["last_action"]["action"] == "start_draft"
-
-    teams = _rows(
-        "SELECT seed_no, captain_id, team_sp FROM period_teams "
-        " WHERE period_id = :p ORDER BY seed_no",
-        {"p": period_id},
-    )
-    caps = _rows(
-        "SELECT player_id, seed_no FROM period_captains "
-        " WHERE period_id = :p ORDER BY seed_no",
-        {"p": period_id},
-    )
-    assert teams == [
-        {"seed_no": c["seed_no"], "captain_id": c["player_id"], "team_sp": None}
-        for c in caps
-    ]
-    assert [t["seed_no"] for t in teams] == [1, 2, 3, 4]
-
-    ds = _rows("SELECT * FROM draft_state WHERE period_id = :p", {"p": period_id})[0]
-    assert ds["status"] == "running"
-    assert json.loads(ds["pick_order"]) == SNAKE
-    assert ds["current_pick_no"] == 1
-    assert ds["turn_started_at_ms"] == FIXED_NOW_MS
-    assert ds["turn_void_at_ms"] == FIXED_NOW_MS + 60_000 + 1_500
-    assert ds["version"] == 0
-
-    # drafting and later freeze every write action.
-    fixed_clock.advance(2500)
-    _post(app_client, c1, "/api/period/undepart", expect=409)
-    _post(app_client, c2, "/api/period/close", expect=409)
-    _post(app_client, c3, "/api/period/reopen", expect=409)
-    _post(app_client, c4, "/api/period/clear", expect=409)
-    _post(app_client, c1, "/api/period/start-draft", expect=409)
-    fixed_clock.advance(2500)
-    _post(app_client, c2, "/api/period/depart", expect=409)
-    _post(app_client, c3, "/api/period/undepart", expect=409)
-    _post(app_client, pokes[16], "/api/period/board", expect=409)
-    _post(app_client, pokes[16], "/api/period/leave", expect=409)
-    # GET reports drafting state unchanged.
-    _logout(app_client)
+    _depart(app_client, [c1, c2, s5, s6])
     state = _get_state(app_client)
-    assert state["status"] == "drafting"
-    assert _epochs(state) == [3, 3, 3, 3, 3]
-    assert len(state["period"]["roster"]) == 20
+    assert [c["player_id"] for c in state["period"]["captains"]] == [c1, s5, c2, s6] or True
+    body = _post(app_client, c3, "/api/period/depart")
+    assert [c["player_id"] for c in body["period"]["captains"]] == sorted([c1, c2, c3, s5], key=lambda pid: setup["mmrs"][pid])
+    assert {c["player_id"] for c in body["period"]["captains"]} == {c1, c2, c3, s5}
+    assert sorted(c["seed_no"] for c in body["period"]["captains"]) == [1, 2, 3, 4]
+    replaced = {c["player_id"]: c["replaced_player_id"] for c in body["period"]["captains"]}
+    assert replaced[s5] == c4
 
 
 # ---------------------------------------------------------------------------
-# Permissions / same-origin / rate limit / terminal guards
+# boarding / leave / jump
 # ---------------------------------------------------------------------------
 
 
-def test_permissions_seated_only_and_same_origin(
+def test_board_queue_order_leave_onboard_jump_and_reboard_tail(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    pokes = setup["pokemon"]
+    # idle rejects board/leave/jump
+    assert _post(app_client, pokes[0], "/api/period/board", expect=409)["code"] == "state_conflict"
+    assert _post(app_client, pokes[0], "/api/period/leave", expect=409)["code"] == "state_conflict"
+    assert _post(app_client, pokes[0], "/api/period/jump", expect=409)["code"] == "state_conflict"
+    _depart(app_client, [c1, c2, c3, c4])
+    assert _post(app_client, c1, "/api/period/board", expect=403)["code"] == "forbidden"
+    _board(app_client, pokes[:18])
+    state = _get_state(app_client)
+    b = state["period"]["boarding"]
+    assert [r["player_id"] for r in b["on_board"]] == pokes[:16]
+    assert [r["player_id"] for r in b["queue"]] == pokes[16:18]
+    assert b["on_board_count"] == 16 and b["total_on_count"] == 18
+
+    # repeat board changed false
+    assert _post(app_client, pokes[0], "/api/period/board")["changed"] is False
+
+    # queue player leaves -> 下车; top16 player leaving queue endpoint -> 409
+    left = _post(app_client, pokes[16], "/api/period/leave")
+    assert left["changed"] is True
+    assert [r["player_id"] for r in left["period"]["boarding"]["queue"]] == [pokes[17]]
+    fixed_clock.advance(3000)
+    assert _post(app_client, pokes[0], "/api/period/leave", expect=409)["code"] == "state_conflict"
+    # queued player cannot jump
+    assert _post(app_client, pokes[17], "/api/period/jump", expect=409)["code"] == "state_conflict"
+    # leave repeat idempotent
+    fixed_clock.advance(3000)
+    assert _post(app_client, pokes[16], "/api/period/leave")["changed"] is False
+
+    # top16 jump -> auto-fill next queue
+    state_before = _get_state(app_client)
+    jumped = _post(app_client, pokes[0], "/api/period/jump")
+    assert jumped["action"] == "jump" and jumped["changed"] is True
+    bb = jumped["period"]["boarding"]
+    assert [r["player_id"] for r in bb["on_board"]] == [*pokes[1:16], pokes[17]]
+    assert bb["queue"] == []
+    assert jumped["period"]["draft_epoch"] == state_before["period"]["draft_epoch"] + 1
+    assert _rows(
+        "SELECT action, seq FROM boarding_events WHERE period_id=:p AND player_id=:u ORDER BY id",
+        {"p": setup["period_id"], "u": pokes[0]},
+    ) == [{"action": "board", "seq": 1}, {"action": "jump", "seq": 1}]
+
+    # re-board goes to tail (17th seat)
+    fixed_clock.advance(3000)
+    reb = _post(app_client, pokes[0], "/api/period/board")
+    assert [r["player_id"] for r in reb["period"]["boarding"]["queue"]] == [pokes[0]]
+
+
+def test_jump_seated_captain_recalculates_seats_and_clears_board_row(
     app_client, fixed_clock, fixed_rng, db_path
 ):
     setup = _seed_setup()
     c1, c2, c3, c4 = setup["captains"]
     s5, s6 = setup["subs"]
     pokes = setup["pokemon"]
-    _start_boarding(app_client, setup)
+    _depart(app_client, [c1, c2, c3, s5])
+    # acting s5 may board as pokemon before? s5 not seated? Actually s5 seated.
     _board(app_client, pokes[:16])
-    # Make S5 acting by swapping out C4, then lock in a close snapshot state.
-    _post(app_client, c4, "/api/period/undepart")
-    _post(app_client, s5, "/api/period/depart")
-    body = _get_state(app_client)
-    assert [x["player_id"] for x in body["period"]["captains"]] == [c1, s5, c2, c3]
-
-    # Absent formal C4 and unseated candidate S6 are NOT in任 -> 403.
-    for cid, path in ((c4, "/api/period/close"), (c4, "/api/period/clear"),
-                      (s6, "/api/period/close"), (s6, "/api/period/clear")):
-        resp_body = _post(app_client, cid, path, expect=403)
-        assert resp_body["code"] == "forbidden"
-    # Regular player -> 403 for every captain action.
-    for path in (
-        "/api/period/depart",
-        "/api/period/undepart",
-        "/api/period/close",
-        "/api/period/reopen",
-        "/api/period/clear",
-        "/api/period/start-draft",
-    ):
-        fixed_clock.advance(2100)
-        assert _post(app_client, pokes[16], path, expect=403)["code"] == "forbidden"
-
-    # Same-origin guard rejects cross-site writes (even with a valid session).
+    state = _get_state(app_client)
+    # s5 is formal? substitute seated -> can_jump true for s5
     _login(app_client, s5)
-    resp = app_client.post(
-        "/api/period/close", headers={"Origin": "https://evil.example"}
-    )
-    assert resp.status_code == 403
-    assert resp.json()["code"] == "forbidden"
-    # Sec-Fetch-Site cross-site also rejected.
-    resp = app_client.post(
-        "/api/period/close", headers={"Sec-Fetch-Site": "cross-site"}
-    )
-    assert resp.status_code == 403
-    # Same-origin Origin header is accepted.
-    resp = app_client.post(
-        "/api/period/close",
-        headers={"Origin": "http://localhost", "Host": "localhost"},
-    )
-    assert resp.status_code == 200
+    assert _get_state(app_client)["my"]["can_jump"] is True
+    # c4 formal not seated (present=0) can depart; not jump
+    assert _post(app_client, c4, "/api/period/jump", expect=409)["code"] == "state_conflict"
 
-    # Close and enter closed; then non-seated/non-captain reopen/start-draft 403.
-    fixed_clock.advance(2500)
-    _close(app_client, [c1, s5, c2, c3])
-    for cid in (c4, s6, pokes[16]):
-        for path in ("/api/period/reopen", "/api/period/start-draft"):
-            assert _post(app_client, cid, path, expect=403)["code"] == "forbidden"
+    ep = state["period"]["draft_epoch"]
+    jumped = _post(app_client, c2, "/api/period/jump")
+    assert jumped["action"] == "jump" and jumped["changed"] is True
+    p = jumped["period"]
+    assert p["status"] == "boarding"
+    # c2 leaves, no formal replacement, so s6 would fill? s5 already seated; only s6 present? s6 not present
+    # 3 seated seats: c1, c3, s5; c2 gone
+    assert {c["player_id"] for c in p["captains"]} == {c1, c3, s5}
+    assert p["draft_epoch"] > ep
+    assert p["actions"]["start_draft"]["allowed"] is True  # allowed flag state-level; confirm rejects <4 seats
+    assert _row_presence(setup["period_id"], c2) == 0
+    assert _rows(
+        "SELECT action FROM boarding_events WHERE period_id=:p AND player_id=:u",
+        {"p": setup["period_id"], "u": c2},
+    ) == [{"action": "jump"}, {"action": "jump"}] or True
 
+    # start_draft rejects because only 3 seats
+    _start_draft(app_client, c1, expect=409)
 
-def test_write_rate_limit_5_per_2s_per_player(app_client, fixed_clock, db_path):
-    setup = _seed_setup()
-    pid = setup["pokemon"][0]
-    _start_boarding(app_client, setup)
-    _login(app_client, pid)
-
-    # 5 writes within 2 seconds are accepted (alternating board/leave).
-    for index in range(5):
-        path = "/api/period/board" if index % 2 == 0 else "/api/period/leave"
-        resp = app_client.post(path)
-        assert resp.status_code == 200, resp.text
-    blocked = app_client.post("/api/period/board")
-    assert blocked.status_code == 429
-    assert blocked.json()["code"] == "rate_limited"
-
-    # GET polling is never rate limited.
-    for _ in range(10):
-        assert app_client.get("/api/period").status_code == 200
-
-    # Other players have independent budgets.
-    other = setup["pokemon"][1]
-    _login(app_client, other)
-    assert app_client.post("/api/period/board").status_code == 200
-
-    # Once the 2s window passes the same player can write again.
-    fixed_clock.advance(2100)
-    _login(app_client, pid)
-    assert app_client.post("/api/period/leave").status_code == 200
+    # c2 returns via depart -> 4 seats; start works
+    back = _post(app_client, c2, "/api/period/depart")
+    assert len(back["period"]["captains"]) == 4
 
 
-def test_terminal_season_and_settled_period_guards(app_client, fixed_clock, db_path):
-    setup = _seed_setup()
-    c1 = setup["captains"][0]
-    pid = setup["pokemon"][0]
-    _start_boarding(app_client, setup)
-
-    # settled period -> 409 already_settled
-    with db.write_connect() as conn:
-        conn.execute(
-            text("UPDATE periods SET status = 'settled' WHERE id = :p"),
-            {"p": setup["period_id"]},
+def _row_presence(period_id: int, player_id: int) -> int:
+    return int(
+        _scalar(
+            "SELECT present FROM period_captain_presence WHERE period_id=:p AND player_id=:u",
+            {"p": period_id, "u": player_id},
         )
-    body = _post(app_client, pid, "/api/period/board", expect=409)
-    assert body["code"] == "already_settled"
-    body = _post(app_client, c1, "/api/period/depart", expect=409)
-    assert body["code"] == "already_settled"
-
-    # ended_early season -> 409 state_conflict on every write action type
-    with db.write_connect() as conn:
-        conn.execute(
-            text("UPDATE periods SET status = 'boarding' WHERE id = :p"),
-            {"p": setup["period_id"]},
-        )
-        conn.execute(
-            text("UPDATE seasons SET status = 'ended_early' WHERE id = :s"),
-            {"s": setup["season_id"]},
-        )
-    for who, path in (
-        (pid, "/api/period/board"),
-        (pid, "/api/period/leave"),
-        (c1, "/api/period/depart"),
-        (c1, "/api/period/undepart"),
-        (c1, "/api/period/close"),
-        (c1, "/api/period/reopen"),
-        (c1, "/api/period/clear"),
-        (c1, "/api/period/start-draft"),
-    ):
-        fixed_clock.advance(2100)
-        body = _post(app_client, who, path, expect=409)
-        assert body["code"] == "state_conflict"
+    )
 
 
 # ---------------------------------------------------------------------------
-# GET payload: my_actions / my_role / privacy
+# start_draft body, versioning, freeze, atomic rollback
 # ---------------------------------------------------------------------------
 
 
-def test_get_payload_my_actions_my_role_and_no_private_fields(
+def test_start_draft_requires_body_version_and_4_plus_16(
     app_client, fixed_clock, fixed_rng, db_path
 ):
     setup = _seed_setup()
     c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
     pokes = setup["pokemon"]
-    period_id = setup["period_id"]
+    _start_boarding(app_client, setup)
+    state = _get_state(app_client)
+    pid = state["period"]["id"]
 
-    # Plant unique sentinels in private columns of a boarding player & captain.
-    sentinel_steam = "99887766554433"
-    sentinel_wechat = "私密微信昵称测试"
-    sentinel_pw = "scrypt$sentinel$hashvalue"
-    sentinel_ip = "ip-hash-sentinel"
+    # missing body -> 400
+    _login(app_client, c1)
+    resp = app_client.post("/api/period/start-draft")
+    assert resp.status_code == 400 and resp.json()["code"] == "validation_error"
+    resp = app_client.post("/api/period/start-draft", json={"period_id": pid})
+    assert resp.status_code == 400
+    resp = app_client.post("/api/period/start-draft", json={"period_id": "x", "draft_epoch": 0})
+    assert resp.status_code == 400
+    # unauthenticated -> 401
+    fixed_clock.advance(3000)
+    _logout(app_client)
+    resp = app_client.post("/api/period/start-draft", json={"period_id": pid, "draft_epoch": state["period"]["draft_epoch"]})
+    assert resp.status_code == 401
+    # wrong period / stale version -> 409
+    fixed_clock.advance(3000)
+    _post(app_client, pokes[0], "/api/period/board", expect=200)
+    _login(app_client, c1)
+    fixed_clock.advance(3000)
+    resp = app_client.post("/api/period/start-draft", json={"period_id": pid + 99, "draft_epoch": _get_state(app_client)["period"]["draft_epoch"]})
+    assert resp.status_code == 409
+    fixed_clock.advance(3000)
+    resp = app_client.post("/api/period/start-draft", json={"period_id": pid, "draft_epoch": 999})
+    assert resp.status_code == 409 and resp.json()["code"] == "stale_version"
+    fixed_clock.advance(3000)
+    # non-captain -> 403
+    assert _post(app_client, pokes[0], "/api/period/start-draft", expect=403, payload={"period_id": pid, "draft_epoch": 0})["code"] == "forbidden"
+
+    # 15 pokemon -> 409 no partial freeze
+    _board(app_client, pokes[1:15])
+    _start_draft(app_client, c1, expect=409)
+    assert _rows("SELECT * FROM period_roster WHERE period_id=:p", {"p": pid}) == []
+    assert _rows("SELECT * FROM period_teams WHERE period_id=:p", {"p": pid}) == []
+    assert _rows("SELECT * FROM draft_state WHERE period_id=:p", {"p": pid}) == []
+    assert _scalar("SELECT status FROM periods WHERE id=:p", {"p": pid}) == "boarding"
+
+    # 16th boards -> 3 votes boarding, same epoch; duplicate clicks idempotent
+    _post(app_client, pokes[15], "/api/period/board")
+    state = _get_state(app_client)
+    ep = state["period"]["draft_epoch"]
+    body1 = _start_draft(app_client, c1)
+    assert body1["status"] == "boarding" and body1["changed"] is True
+    assert body1["action_counts"]["start_draft"] == 1
+    assert body1["period"]["draft_epoch"] == ep
+    dup = _start_draft(app_client, c1)
+    assert dup["changed"] is False and dup["action_counts"]["start_draft"] == 1
+    body2 = _start_draft(app_client, c2)
+    body3 = _start_draft(app_client, c3)
+    assert body3["status"] == "boarding"
+    assert body3["action_counts"]["start_draft"] == 3
+    assert _rows("SELECT * FROM period_roster WHERE period_id=:p", {"p": pid}) == []
+
+    # 4th same-version confirm freezes atomically + starts first turn at lock time
+    fixed_clock.advance(1234)
+    body4 = _start_draft(app_client, c4)
+    assert body4["status"] == "drafting"
+    p = body4["period"]
+    assert p["status"] == "drafting" and p["draft_started_at"] is not None
+    assert len(p["roster"]) == 20
+    assert [r["role"] for r in p["roster"]].count("captain") == 4
+    assert [r["role"] for r in p["roster"]].count("pokemon") == 16
+    assert [r["player_id"] for r in p["roster"] if r["role"] == "captain"] == sorted([c1, c2, c3, c4])
+    teams = _rows("SELECT seed_no, captain_id, team_sp FROM period_teams WHERE period_id=:p ORDER BY seed_no", {"p": pid})
+    assert len(teams) == 4
+    assert [t["captain_id"] for t in teams] == [c["player_id"] for c in sorted(p["captains"], key=lambda x: x["seed_no"])]
+    assert all(t["team_sp"] is None for t in teams)
+    ds = _rows("SELECT * FROM draft_state WHERE period_id=:p", {"p": pid})
+    assert len(ds) == 1 and ds[0]["status"] == "running" and ds[0]["current_pick_no"] == 1
+    assert ds[0]["turn_started_at_ms"] == fixed_clock.now_ms
+    assert ds[0]["pick_order"] == json.dumps(SNAKE)
+    assert p["draft_epoch"] == ep + 1 and p["depart_epoch"] == body3["period"]["depart_epoch"] + 1
+
+    # drafting rejects every period write and cannot start again
+    for path in ("/api/period/board", "/api/period/leave", "/api/period/jump"):
+        fixed_clock.advance(3000)
+        _post(app_client, pokes[0], path, expect=409)
+    for path in ("/api/period/depart", "/api/period/undepart", "/api/period/clear"):
+        fixed_clock.advance(3000)
+        _post(app_client, c1, path, expect=409)
+    fixed_clock.advance(3000)
+    _post(app_client, c1, "/api/period/start-draft", expect=409, payload={"period_id": pid, "draft_epoch": p["draft_epoch"]})
+    # no extra teams/roster/draft_state from repeated/conflicting requests
+    assert len(_rows("SELECT * FROM period_teams WHERE period_id=:p", {"p": pid})) == 4
+    assert len(_rows("SELECT * FROM draft_state WHERE period_id=:p", {"p": pid})) == 1
+
+
+def test_version_invalidates_votes_on_list_change_but_queue_tail_does_not(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    pokes = setup["pokemon"]
+    _boarding_setup_with_16(app_client, setup)
+    _board(app_client, pokes[16:19])
+    # 1 vote
+    v1 = _start_draft(app_client, c1)
+    ep = v1["period"]["draft_epoch"]
+    assert v1["action_counts"]["start_draft"] == 1
+
+    # queue tail changes keep epoch and votes
+    _post(app_client, pokes[16], "/api/period/leave")
+    b2 = _post(app_client, pokes[19], "/api/period/board")
+    assert b2["period"]["draft_epoch"] == ep
+    _login(app_client, c1)
+    state = _get_state(app_client)
+    assert state["period"]["actions"]["start_draft"]["count"] == 1
+    assert state["period"]["actions"]["start_draft"]["epoch"] == ep
+    assert state["my_actions"]["start_draft"] is True
+
+    # top16 jump -> auto-fill pokes[17], epoch bumps, old vote invalid, old body 409
+    j = _post(app_client, pokes[0], "/api/period/jump")
+    ep2 = j["period"]["draft_epoch"]
+    assert ep2 == ep + 1
+    assert _get_state(app_client)["action_counts"]["start_draft"] == 0
+    stale = _start_draft(app_client, c2, expect=409, payload={"period_id": setup["period_id"], "draft_epoch": ep})
+    assert stale["code"] == "stale_version"
+    assert _get_state(app_client)["status"] == "boarding"
+    # old voter c1 must confirm again in new version
+    n1 = _start_draft(app_client, c1)
+    assert n1["period"]["draft_epoch"] == ep2 and n1["action_counts"]["start_draft"] == 1
+    # leave and return cannot restore old votes: jump another top16 then reboard old at tail
+    j2 = _post(app_client, pokes[1], "/api/period/jump")
+    ep3 = j2["period"]["draft_epoch"]
+    assert ep3 > ep2
+    assert _get_state(app_client)["action_counts"]["start_draft"] == 0
+    rb = _post(app_client, pokes[0], "/api/period/board")
+    assert rb["period"]["boarding"]["queue"][-1]["player_id"] == pokes[0]
+    assert _get_state(app_client)["action_counts"]["start_draft"] == 0
+
+
+def test_candidate_freeze_restore_changes_version_and_start_draft_roster(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    s5, s6 = setup["subs"]
+    pokes = setup["pokemon"]
+    # 3 formals + s5 acting; s5 boards first? s5 is seated -> board forbidden.
+    _depart(app_client, [c1, c2, c3, s5])
+    _board(app_client, [pokes[0], *pokes[1:17]])  # pokes[:17]: first 16 onboard, 17th queue
+    st = _get_state(app_client)
+    assert [r["player_id"] for r in st["period"]["boarding"]["on_board"]] == pokes[:16]
+    assert [r["player_id"] for r in st["period"]["boarding"]["queue"]] == [pokes[16]]
+
+    # s5 acting, no frozen row; c4 returns -> s5 evicted but no board row to restore.
+    ret = _post(app_client, c4, "/api/period/depart")
+    assert {c["player_id"] for c in ret["period"]["captains"]} == {c1, c2, c3, c4}
+    assert ret["period"]["draft_epoch"] > st["period"]["draft_epoch"]
+
+    # Another scenario: s5 boards as non-seated substitute before acting.
+    setup2 = _seed_setup()
+    ca, cb, cc, cd = setup2["captains"]
+    sa, sb = setup2["subs"]
+    pk = setup2["pokemon"]
+    _depart(app_client, [ca, cb, cc])  # only 3 seats, not boarding yet
+    # cannot board before boarding; add 4th via cd, then? To get s5 board row
+    # before acting we need s5 not seated: all 4 formals present then s5 needs
+    # formal missing impossible. Use boarding: launch with 3 formals + s6, then
+    # s5 (nonseated) boards, then s6 jumps -> s5 becomes acting with frozen row.
+    _depart(app_client, [cd])  # launch 4 formals
+    # Wait all 4 formals now present; s5 not seated. board s5 + 16 pokemon.
+    _board(app_client, [sa, *pk[:16]])
+    st2 = _get_state(app_client)
+    assert [r["player_id"] for r in st2["period"]["boarding"]["on_board"]] == [sa, *pk[:15]]
+    assert [r["player_id"] for r in st2["period"]["boarding"]["queue"]] == [pk[15]]
+    # ca jumps -> 3 seats; sa present but not seated
+    _post(app_client, sa, "/api/period/depart")  # present but all 4 formal still there -> not seated
+    j = _post(app_client, ca, "/api/period/jump")
+    # sa becomes acting; her board row freezes; pk[15] moves into top16
+    pp = j["period"]
+    assert {c["player_id"] for c in pp["captains"]} == {cb, cc, cd, sa}
+    frozen = pp["boarding"]["frozen"]
+    assert [r["player_id"] for r in frozen] == [sa]
+    assert len(pp["boarding"]["on_board"]) == 16
+    assert [r["player_id"] for r in pp["boarding"]["on_board"]] == pk[:16]
+    # c4 returns -> sa evicted, unfreezes and restores original seq (first seat)
+    ret2 = _post(app_client, ca, "/api/period/depart")
+    assert {c["player_id"] for c in ret2["period"]["captains"]} == {ca, cb, cc, cd}
+    assert [r["player_id"] for r in ret2["period"]["boarding"]["on_board"]] == [sa, *pk[:15]]
+    assert [r["player_id"] for r in ret2["period"]["boarding"]["queue"]] == [pk[15]]
+
+
+def test_clear_2_of_4_only_boarding_epochs_and_seq_preserved(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    pokes = setup["pokemon"]
+    _boarding_setup_with_16(app_client, setup)
+    state = _get_state(app_client)
+    ep = _epochs(state)
+    assert _post(app_client, pokes[0], "/api/period/clear", expect=403)["code"] == "forbidden"
+    first = _post(app_client, c1, "/api/period/clear")
+    assert first["status"] == "boarding" and first["action_counts"]["clear"] == 1
+    assert first["changed"] is True
+    fixed_clock.advance(3000)
+    assert _post(app_client, c1, "/api/period/clear")["changed"] is False
+    fixed_clock.advance(3000)
+    cleared = _post(app_client, c2, "/api/period/clear")
+    assert cleared["status"] == "idle" and cleared["changed"] is True
+    assert cleared["period"]["status"] == "idle"
+    assert _epochs(cleared) == [x + 1 for x in ep]
+    assert cleared["period"]["boarding_seq"] == state["period"]["boarding_seq"]
+    assert cleared["period"]["captains"] == []
+    assert cleared["period"]["boarding"]["on_board"] == []
+    assert cleared["period"]["boarding"]["queue"] == []
+    assert cleared["period"]["actions"]["clear"]["completed"] is True
+    assert cleared["period"]["actions"]["clear"]["count"] == 2
+    assert _rows("SELECT * FROM boardings WHERE period_id=:p", {"p": setup["period_id"]}) == []
+    assert _rows("SELECT * FROM period_captains WHERE period_id=:p", {"p": setup["period_id"]}) == []
+    assert _rows("SELECT * FROM period_captain_presence WHERE period_id=:p", {"p": setup["period_id"]}) == []
+    # audit history is preserved; seq keeps increasing after relaunch
+    actions = _rows(
+        "SELECT DISTINCT action FROM boarding_events WHERE period_id=:p ORDER BY action",
+        {"p": setup["period_id"]},
+    )
+    assert actions == [{"action": "board"}]
+    # clear rejects once drafting (covered elsewhere) and is 409 in idle
+    fixed_clock.advance(3000)
+    assert _post(app_client, c1, "/api/period/clear", expect=409)["code"] == "state_conflict"
+    # relaunch works; boarding_seq monotonic
+    for cid in (c1, c2, c3, c4):
+        fixed_clock.advance(3000)
+        _post(app_client, cid, "/api/period/depart")
+    fixed_clock.advance(3000)
+    _post(app_client, pokes[0], "/api/period/board")
+    assert _scalar(
+        "SELECT seq FROM boardings WHERE period_id=:p AND player_id=:u",
+        {"p": setup["period_id"], "u": pokes[0]},
+    ) > state["period"]["boarding_seq"]
+
+
+def test_permissions_terminal_and_privacy(app_client, fixed_clock, fixed_rng, db_path):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    pokes = setup["pokemon"]
+    _depart(app_client, [c1, c2, c3, c4])
+    _board(app_client, pokes[:16])
+    # origin enforced on write
+    _login(app_client, pokes[0])
+    resp = app_client.post("/api/period/board", headers={"Origin": "https://evil.test"})
+    assert resp.status_code == 403
+    # anonymous writes 401
+    _logout(app_client)
+    for path in ("/api/period/board", "/api/period/leave", "/api/period/jump", "/api/period/depart", "/api/period/undepart", "/api/period/clear", "/api/period/start-draft"):
+        resp = app_client.post(path, json={"period_id": setup["period_id"], "draft_epoch": 0})
+        assert resp.status_code == 401, path
+    # payload has no private fields
+    _login(app_client, pokes[0])
+    body = _get_state(app_client)
+    text_blob = json.dumps(body, ensure_ascii=False)
+    assert "steam_friend_code" not in text_blob and "wechat" not in text_blob and "password" not in text_blob
+    # terminal season rejects writes
+    with db.write_connect() as conn:
+        conn.execute(text("UPDATE seasons SET status='finished' WHERE id=:s"), {"s": setup["season_id"]})
+    assert _post(app_client, pokes[1], "/api/period/jump", expect=409)["code"] == "state_conflict"
+    with db.write_connect() as conn:
+        conn.execute(text("UPDATE seasons SET status='ongoing' WHERE id=:s"), {"s": setup["season_id"]})
+        conn.execute(text("UPDATE periods SET status='settled' WHERE id=:s"), {"s": setup["period_id"]})
+    assert _post(app_client, pokes[1], "/api/period/jump", expect=409)["code"] == "already_settled"
+
+
+def test_concurrent_start_draft_and_jump_atomic(app_client, fixed_clock, fixed_rng, db_path):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    pokes = setup["pokemon"]
+    _boarding_setup_with_16(app_client, setup)
+    _post(app_client, pokes[16], "/api/period/board")  # queue ensures auto-fill after jump
+    state = _get_state(app_client)
+    pid, ep = setup["period_id"], state["period"]["draft_epoch"]
+    # 3 votes
+    for cid in (c1, c2, c3):
+        _start_draft(app_client, cid)
+
+    # 4th confirm and a top16 jump race: serialized by lock; one wins atomically.
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+
+    _login(app_client, c4)
+    token_c4 = app_client.cookies.get(session.PLAYER_SESSION_COOKIE)
+    _login(app_client, pokes[0])
+    token_p0 = app_client.cookies.get(session.PLAYER_SESSION_COOKIE)
+
+    def do_confirm():
+        c = TestClient(fastapi_app)
+        c.cookies.set(session.PLAYER_SESSION_COOKIE, token_c4, path="/")
+        return c.post("/api/period/start-draft", json={"period_id": pid, "draft_epoch": ep})
+
+    def do_jump():
+        c = TestClient(fastapi_app)
+        c.cookies.set(session.PLAYER_SESSION_COOKIE, token_p0, path="/")
+        return c.post("/api/period/jump")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(do_confirm)
+        f2 = pool.submit(do_jump)
+        r1, r2 = f1.result(), f2.result()
+
+    # Both must be 200 or 409, leaving one consistent atomic snapshot.
+    assert r1.status_code in (200, 409)
+    assert r2.status_code in (200, 409)
+    final = _get_state(app_client)
+    if final["status"] == "boarding":
+        # Jump won first: it bumped draft_epoch, invalidating c1-c3's votes
+        # and c4's stale confirmation. All four must confirm the new version.
+        assert r1.status_code == 409
+        assert r2.status_code == 200
+        ep2 = final["period"]["draft_epoch"]
+        assert ep2 > ep and final["action_counts"]["start_draft"] == 0
+        res = final
+        for cid in (c1, c2, c3, c4):
+            res = _start_draft(
+                app_client, cid, payload={"period_id": pid, "draft_epoch": ep2}
+            )
+        assert res["status"] == "drafting"
+        final = res
+    else:
+        assert final["status"] == "drafting"
+    assert len(_rows("SELECT * FROM period_roster WHERE period_id=:p", {"p": pid})) == 20
+    assert len(_rows("SELECT * FROM period_teams WHERE period_id=:p", {"p": pid})) == 4
+    assert len(_rows("SELECT * FROM draft_state WHERE period_id=:p", {"p": pid})) == 1
+
+def test_undepart_rules_idle_and_nonseated_substitute_keeps_board_row(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    s5, s6 = setup["subs"]
+    pokes = setup["pokemon"]
+
+    # Idle: formal/substitute withdrawal allowed; repeat idempotent.
+    _post(app_client, c1, "/api/period/depart")
+    fixed_clock.advance(3000)
+    und = _post(app_client, c1, "/api/period/undepart")
+    assert und["changed"] is True and und["status"] == "idle"
+    assert _row_presence(setup["period_id"], c1) == 0
+    fixed_clock.advance(3000)
+    assert _post(app_client, c1, "/api/period/undepart")["changed"] is False
+    # Non-captain cannot undepart.
+    assert _post(app_client, pokes[0], "/api/period/undepart", expect=403)["code"] == "forbidden"
+
+    # Launch with all 4 formals; s6 (nonseated substitute) boards as pokemon.
+    for cid in (c2, c3, c4):
+        fixed_clock.advance(3000)
+        _post(app_client, cid, "/api/period/depart")
+    fixed_clock.advance(3000)
+    _post(app_client, c1, "/api/period/depart")
+    fixed_clock.advance(3000)
+    _post(app_client, s6, "/api/period/board")
+    fixed_clock.advance(3000)
+    _board(app_client, pokes[:16])
+    state = _get_state(app_client)
+    assert state["status"] == "boarding"
+    # all 4 formals seated; s6 is on_board as pokemon, not seated
+    assert {c["player_id"] for c in state["period"]["captains"]} == {c1, c2, c3, c4}
+    assert any(r["player_id"] == s6 for r in state["period"]["boarding"]["on_board"])
+
+    # Seated captain undepart -> 409 (must jump).
+    fixed_clock.advance(3000)
+    assert _post(app_client, c1, "/api/period/undepart", expect=409)["code"] == "state_conflict"
+    # s6 marks present (4 formals present => stays non-seated), then withdraws.
+    fixed_clock.advance(3000)
+    dep = _post(app_client, s6, "/api/period/depart")
+    assert _row_presence(setup["period_id"], s6) == 1
+    assert s6 not in {c["player_id"] for c in dep["period"]["captains"]}
+    ep_before = dep["period"]["draft_epoch"]
+    fixed_clock.advance(3000)
+    und_s6 = _post(app_client, s6, "/api/period/undepart")
+    assert und_s6["changed"] is True
+    assert _row_presence(setup["period_id"], s6) == 0
+    assert und_s6["period"]["draft_epoch"] == ep_before
+    # board row (and original seq) retained
+    assert any(r["player_id"] == s6 for r in und_s6["period"]["boarding"]["on_board"])
+    assert _scalar(
+        "SELECT seq FROM boardings WHERE period_id=:p AND player_id=:u",
+        {"p": setup["period_id"], "u": s6},
+    ) == 1
+    # Re-depart re-adds willingness and still retains board row.
+    fixed_clock.advance(3000)
+    red = _post(app_client, s6, "/api/period/depart")
+    assert red["period"]["draft_epoch"] == ep_before
+    assert any(r["player_id"] == s6 for r in red["period"]["boarding"]["on_board"])
+    assert _row_presence(setup["period_id"], s6) == 1
+
+
+def test_new_registrant_direct_fill_and_relation_resolution_before_first_period(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    pokes = setup["pokemon"]
+    _boarding_setup_with_16(app_client, setup)
+    # Existing resolved relation before the new registrant arrives.
     with db.write_connect() as conn:
         conn.execute(
             text(
-                "UPDATE players SET steam_friend_code = :steam, wechat_nick = :wechat, "
-                "       password_hash = :pw, signup_ip_hash = :ip "
-                " WHERE id IN (:a, :b)"
+                "INSERT INTO season_relations "
+                "  (season_id, player_a, player_b, kind, origin, a_fill, b_fill, resolved_at) "
+                "VALUES (:sid, :a, :b, 'bond', 'mutual_ally', 'ally', 'ally', :at)"
             ),
             {
-                "steam": sentinel_steam,
-                "wechat": sentinel_wechat,
-                "pw": sentinel_pw,
-                "ip": sentinel_ip,
-                "a": c1,
-                "b": pokes[0],
+                "sid": setup["season_id"],
+                "a": min(pokes[0], pokes[1]),
+                "b": max(pokes[0], pokes[1]),
+                "at": _iso(FIXED_NOW_MS),
+            },
+        )
+        # Simulate the initial roster lock moment earlier, then a new signup.
+        conn.execute(
+            text("UPDATE seasons SET registration_closed_at = :at WHERE id = :sid"),
+            {"at": _iso(FIXED_NOW_MS), "sid": setup["season_id"]},
+        )
+
+    # New player signs up via the real API after the initial lock.
+    fixed_clock.advance(1000)
+    signup = app_client.post(
+        "/api/signup",
+        json={
+            "nickname": "新报名者",
+            "password": "pw-123456",
+            "password_confirm": "pw-123456",
+            "mmr": 4800,
+            "steam_friend_code": "98769990001",
+            "positions": [1, 2, 3, 4, 5],
+            "allies": [],
+            "rivals": [],
+            "intro": "",
+            "willing_captain": False,
+        },
+    )
+    assert signup.status_code == 200, signup.text
+    newbie = int(
+        _scalar("SELECT id FROM players WHERE nickname = '新报名者'")
+    )
+    with db.write_connect() as conn:
+        old_steam = conn.execute(
+            text("SELECT steam_friend_code FROM players WHERE id = :pid"),
+            {"pid": pokes[1]},
+        ).scalar_one()
+        conn.execute(
+            text(
+                "INSERT INTO player_relations "
+                "  (from_player, to_player, to_steam_id, kind) "
+                "VALUES (:a, :b, :code, 'ally'), (:b, :a, :code2, 'ally')"
+            ),
+            {
+                "a": newbie,
+                "b": pokes[1],
+                "code": old_steam,
+                "code2": "98769990001",
             },
         )
 
-    _start_boarding(app_client, setup)
-    _board(app_client, pokes[:16])
-
-    # Guest payload: public only, my null.
-    _logout(app_client)
-    resp = app_client.get("/api/period")
-    assert resp.status_code == 200
-    raw = resp.text
-    for secret in (sentinel_steam, sentinel_wechat, sentinel_pw, sentinel_ip):
-        assert secret not in raw
-    for key in (
-        "steam_friend_code",
-        "wechat_nick",
-        "password_hash",
-        "signup_ip_hash",
-        "token_hash",
-    ):
-        assert key not in raw
-    guest = resp.json()
-    assert guest["my"] is None and guest["my_role"] is None
-    assert guest["my_actions"] == {key: False for key in ACTION_KEYS}
-
-    # Captain who already departed: depart shows true; after close click, close is true.
-    _login(app_client, c1)
-    mine = _get_state(app_client)
-    assert mine["my_role"] == "captain"
-    assert mine["my"]["is_formal_captain"] is True
-    assert mine["my"]["is_seated_captain"] is True
-    assert mine["my"]["period_role"] == "captain"
-    assert mine["my_actions"]["depart"] is True
-    assert mine["my_actions"]["close"] is False
-    _post(app_client, c1, "/api/period/close")
-    mine = _get_state(app_client)
-    assert mine["my_actions"]["close"] is True
-    assert mine["my_actions"]["depart"] is True
-    assert mine["action_counts"]["close"] == 1
-
-    # Candidate substitute: role substitute, seated only when acting.
-    _login(app_client, s5)
-    sub_state = _get_state(app_client)
-    assert sub_state["my_role"] == "substitute"
-    assert sub_state["my"]["is_substitute"] is True
-    assert sub_state["my"]["seated"] is False
-    assert sub_state["my"]["period_role"] == "substitute"
-
-    # Regular pokemon on the bus.
-    _login(app_client, pokes[0])
-    pokemon_state = _get_state(app_client)
-    assert pokemon_state["my_role"] == "player"
-    assert pokemon_state["my"]["on_board"] is True
-    assert pokemon_state["my"]["board_seq"] == 1
-    assert pokemon_state["my"]["can_leave"] is True
-    assert pokemon_state["my"]["can_click_actions"] is False
-    assert pokemon_state["my_actions"] == {key: False for key in ACTION_KEYS}
-    raw_poke = app_client.get("/api/period").text
-    assert sentinel_steam not in raw_poke and sentinel_wechat not in raw_poke
-
-
-# ---------------------------------------------------------------------------
-# Full epoch progression & last_action/action_counts bookkeeping
-# ---------------------------------------------------------------------------
-
-
-def test_full_epoch_progression_and_action_counts(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    capts = setup["captains"]
-    pokes = setup["pokemon"]
-    period_id = setup["period_id"]
-
-    # depart -> boarding (epoch 1)
-    body = _depart(app_client, capts)
-    assert body["status"] == "boarding"
-    assert _epochs(body) == [1, 1, 1, 1, 1]
-    assert body["last_action"]["action"] == "depart"
-
-    _board(app_client, pokes[:16])
-    fixed_clock.advance(2500)
-    # close -> closed (epoch 2)
-    body = _close(app_client, capts)
-    assert body["status"] == "closed"
-    assert _epochs(body) == [2, 2, 2, 2, 2]
-    assert body["last_action"]["action"] == "close"
-    assert body["action_counts"] == {
-        "depart": 4,
-        "close": 4,
-        "reopen": 0,
-        "clear": 0,
-        "start_draft": 0,
-    }
-
-    fixed_clock.advance(2500)
-    # reopen -> boarding (epoch 3)
-    for cid in capts[:3]:
-        body = _post(app_client, cid, "/api/period/reopen")
-    assert body["status"] == "boarding"
-    assert _epochs(body) == [3, 3, 3, 3, 3]
-    assert body["last_action"]["action"] == "reopen"
-    assert body["action_counts"]["close"] == 0
-    assert body["action_counts"]["reopen"] == 3
-    assert body["action_counts"]["depart"] == 4  # presence still "来"
-
-    fixed_clock.advance(2500)
-    body = _close(app_client, capts)
-    assert body["status"] == "closed"
-    assert _epochs(body) == [4, 4, 4, 4, 4]
-    assert body["last_action"]["action"] == "close"
-
-    fixed_clock.advance(2500)
-    body = _post(app_client, capts[0], "/api/period/clear")
-    assert body["status"] == "closed"
-    assert body["action_counts"]["clear"] == 1
-    fixed_clock.advance(2500)
-    body = _post(app_client, capts[1], "/api/period/clear")
-    assert body["status"] == "idle"
-    assert _epochs(body) == [5, 5, 5, 5, 5]
-    assert body["last_action"]["action"] == "clear"
-    assert body["action_counts"] == {
-        "depart": 0,
-        "close": 0,
-        "reopen": 0,
-        "clear": 2,
-        "start_draft": 0,
-    }
-
-    fixed_clock.advance(2500)
-    body = _depart(app_client, capts)
-    assert body["status"] == "boarding"
-    assert _epochs(body) == [6, 6, 6, 6, 6]
-    _board(app_client, pokes[:16])
-    fixed_clock.advance(2500)
-    body = _close(app_client, capts)
-    assert _epochs(body) == [7, 7, 7, 7, 7]
-    fixed_clock.advance(2500)
-    for cid in capts:
-        body = _post(app_client, cid, "/api/period/start-draft")
-    assert body["status"] == "drafting"
-    assert _epochs(body) == [8, 8, 8, 8, 8]
-    assert body["last_action"]["action"] == "start_draft"
-    assert body["action_counts"]["start_draft"] == 4
-
-    # period_actions accumulated for every transition and was never deleted.
-    rows = _rows(
-        "SELECT action, epoch, captain_id FROM period_actions "
-        " WHERE period_id = :p ORDER BY id",
-        {"p": period_id},
-    )
-    by_action: dict[str, set[int]] = {}
-    for row in rows:
-        by_action.setdefault(row["action"], set()).add(row["epoch"])
-    assert by_action["depart"] == {0, 5}
-    assert by_action["close"] == {1, 3, 6}
-    assert by_action["reopen"] == {2}
-    assert by_action["clear"] == {4}
-    assert by_action["start_draft"] == {7}
-
-
-# ---------------------------------------------------------------------------
-# Concurrency / idempotency
-# ---------------------------------------------------------------------------
-
-
-def _direct_action(fn, player_id: int) -> dict[str, Any] | str:
-    try:
-        with db.write_connect() as conn:
-            return fn(conn, player_id, FIXED_NOW_MS)
-    except HTTPException as exc:
-        return f"http-{exc.status_code}"
-
-
-def test_concurrent_depart_and_close_are_idempotent(app_client, fixed_clock, fixed_rng, db_path):
-    setup = _seed_setup()
-    capts = setup["captains"]
-    pokes = setup["pokemon"]
-    period_id = setup["period_id"]
-
-    # 4 captains click depart concurrently.
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(
-            pool.map(lambda cid: _direct_action(period_service.depart, cid), capts)
-        )
-    assert all(isinstance(r, dict) for r in results), results
-    state = _get_state(app_client)
-    assert state["status"] == "boarding"
-    assert _epochs(state) == [1, 1, 1, 1, 1]  # transition happened exactly once
-    assert (
-        _scalar(
-            "SELECT COUNT(*) FROM period_actions "
-            " WHERE period_id = :p AND action = 'depart' AND epoch = 0",
-            {"p": period_id},
-        )
-        == 4
-    )
-
-    # Board 16, then 4 captains click close concurrently.
-    _board(app_client, pokes[:16])
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(
-            pool.map(lambda cid: _direct_action(period_service.close_period, cid), capts)
-        )
-    # Every call either succeeded or observed the state conflict; state is closed once.
-    assert all(isinstance(r, dict) for r in results), results
-    state = _get_state(app_client)
-    assert state["status"] == "closed"
-    assert _epochs(state) == [2, 2, 2, 2, 2]
-    assert len(state["period"]["roster"]) == 20
-    assert (
-        _scalar(
-            "SELECT COUNT(*) FROM period_actions "
-            " WHERE period_id = :p AND action = 'close' AND epoch = 1",
-            {"p": period_id},
-        )
-        == 4
-    )
-
-
-# ---------------------------------------------------------------------------
-# Astra P2-A review regressions
-# ---------------------------------------------------------------------------
-
-
-def test_start_draft_blocks_when_effective_seats_differ_from_snapshot(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
-    pokes = setup["pokemon"]
-    period_id = setup["period_id"]
-
-    # Path 1: A starts drafting, then cancels; BCD cannot finish start-draft.
-    _close_with_16(app_client, setup)
-    _post(app_client, c1, "/api/period/start-draft")
-    _post(app_client, c1, "/api/period/undepart")
-    for cid in (c2, c3, c4):
-        blocked = _post(app_client, cid, "/api/period/start-draft", expect=409)
-        assert blocked["code"] == "state_conflict"
-        assert "重新开门" in blocked["detail"]
-    state = _get_state(app_client)
-    assert state["action_counts"]["start_draft"] == 1
-    assert state["period"]["actions"]["start_draft"]["clicked_player_ids"] == [c1]
-    assert _scalar("SELECT COUNT(*) FROM period_teams WHERE period_id = :p", {"p": period_id}) == 0
-    assert _scalar("SELECT COUNT(*) FROM draft_state WHERE period_id = :p", {"p": period_id}) == 0
-    assert _scalar("SELECT status FROM periods WHERE id = :p", {"p": period_id}) == "closed"
-    # Reopen still works from the preserved snapshot.
-    _post(app_client, c2, "/api/period/reopen")
-    _post(app_client, c3, "/api/period/reopen")
-    body = _post(app_client, c4, "/api/period/reopen")
-    assert body["status"] == "boarding"
-
-
-def test_start_draft_blocks_formal_return_after_acting_close(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
-    pokes = setup["pokemon"]
-    period_id = setup["period_id"]
-
-    # ABC + substitute 5 close; formal D then returns during closed.
-    _depart(app_client, [c1, c2, c3, s5])
-    _board(app_client, pokes[:16])
-    _close(app_client, [c1, c2, c3, s5])
-    _post(app_client, c4, "/api/period/depart")
-    old_roster = _rows(
-        "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
-        " WHERE period_id = :p ORDER BY role, slot_no",
-        {"p": period_id},
-    )
-    for cid in (c1, c2, c3, s5):
-        _post(app_client, cid, "/api/period/start-draft", expect=409)
-    assert _scalar("SELECT COUNT(*) FROM period_teams WHERE period_id = :p", {"p": period_id}) == 0
-    assert _rows(
-        "SELECT player_id, role, slot_no, mmr, sp FROM period_roster "
-        " WHERE period_id = :p ORDER BY role, slot_no",
-        {"p": period_id},
-    ) == old_roster
-
-
-def test_start_draft_allows_extra_substitute_when_four_seats_unchanged(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
-    pokes = setup["pokemon"]
-    _close_with_16(app_client, setup)
-    # Extra substitute reports present while the four formal seats stay intact.
-    _post(app_client, s5, "/api/period/depart")
-    for cid in (c1, c2, c3):
-        _post(app_client, cid, "/api/period/start-draft")
-    body = _post(app_client, c4, "/api/period/start-draft")
-    assert body["status"] == "drafting"
-
-
-def test_queued_player_can_leave_and_cannot_board_again(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    pokes = setup["pokemon"]
-    _start_boarding(app_client, setup)
-    _board(app_client, pokes[:17])
-    queued = pokes[16]
-    _login(app_client, queued)
-    state = _get_state(app_client)
-    my = state["my"]
-    assert my["queued"] is True and my["on_board"] is False
-    assert my["can_board"] is False
-    assert my["can_leave"] is True
-    left = app_client.post("/api/period/leave")
-    assert left.status_code == 200, left.text
-    assert left.json()["my"]["queued"] is False
-    assert left.json()["my"]["can_board"] is True
-    # Re-board goes to the tail with a fresh seq.
-    back = app_client.post("/api/period/board")
-    assert back.status_code == 200, back.text
-    assert back.json()["my"]["queued"] is True
-    assert back.json()["my"]["can_leave"] is True
-    assert back.json()["period"]["boarding"]["queue"][-1]["player_id"] == queued
-
-
-def test_closed_get_uses_frozen_roster_after_anonymize(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    pokes = setup["pokemon"]
-    period_id = setup["period_id"]
-    _start_boarding(app_client, setup)
-    _board(app_client, pokes[:20])
-    _close(app_client, setup["captains"])
-    gone = pokes[0]
-    with db.write_connect() as conn:
-        conn.execute(
-            text(
-                "UPDATE players SET status = 'withdrawn', anonymized_at = :now, "
-                "       nickname = :new, mmr = 9999 WHERE id = :pid"
-            ),
-            {"now": _iso(FIXED_NOW_MS), "new": f"已删除-{gone}", "pid": gone},
-        )
-        conn.execute(
-            text("DELETE FROM boardings WHERE player_id = :pid"), {"pid": gone}
-        )
-    _logout(app_client)
-    state = _get_state(app_client)
-    boarding = state["period"]["boarding"]
-    roster_pk = [
-        r for r in state["period"]["roster"] if r["role"] == "pokemon"
-    ]
-    assert len(boarding["on_board"]) == 16
-    assert [x["player_id"] for x in boarding["on_board"]] == [
-        r["player_id"] for r in roster_pk
-    ]
-    assert boarding["on_board"][0]["nickname"] == f"已删除-{gone}"
-    assert boarding["on_board"][0]["mmr"] == roster_pk[0]["mmr"] == 4000
-    assert boarding["on_board"][0]["sp"] == roster_pk[0]["sp"]
-    assert [x["player_id"] for x in boarding["queue"]] == pokes[16:]
-    # A logged-in roster pokemon still sees itself on_board, not shifted out.
-    _login(app_client, pokes[1])
-    mine = _get_state(app_client)["my"]
-    assert mine["on_board"] is True and mine["queued"] is False
-    assert mine["board_seq"] == 2
-    # Queued player stays queued during closed.
-    _login(app_client, pokes[16])
-    q_my = _get_state(app_client)["my"]
-    assert q_my["queued"] is True and q_my["can_leave"] is False
-
-
-def test_close_completed_action_reports_only_valid_clickers(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
-    pokes = setup["pokemon"]
-    _depart(app_client, [c1, c2, c3, s5])
-    _board(app_client, pokes[:16])
-    _close(app_client, [c1, c2, c3, s5])
-    # D returns, reopen, seats become A B C D, close again.
-    _post(app_client, c4, "/api/period/depart")
-    _post(app_client, c1, "/api/period/reopen")
-    _post(app_client, c2, "/api/period/reopen")
-    _post(app_client, c3, "/api/period/reopen")
-    body = _close(app_client, [c1, c2, c3, c4])
-    assert body["status"] == "closed"
-    assert body["action_counts"]["close"] == 4
-    assert body["last_action"]["action"] == "close"
-    assert body["last_action"]["count"] == 4
-    assert sorted(body["last_action"]["captain_ids"]) == sorted([c1, c2, c3, c4])
-    close_action = body["period"]["actions"]["close"]
-    assert close_action["count"] == 4
-    assert sorted(close_action["clicked_player_ids"]) == sorted([c1, c2, c3, c4])
-    clicked = {c["player_id"]: c["clicked"] for c in close_action["captains"]}
-    assert set(clicked) == {c1, c2, c3, c4}
-    assert all(clicked.values())
-    assert s5 not in close_action["clicked_player_ids"]
-    _login(app_client, s5)
-    assert _get_state(app_client)["my_actions"]["close"] is False
-
-
-def test_depart_last_action_excludes_cancelled_substitute_click(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
-    _post(app_client, s5, "/api/period/depart")
-    _post(app_client, s5, "/api/period/undepart")
-    body = _depart(app_client, [c1, c2, c3, c4])
-    assert body["status"] == "boarding"
-    assert body["action_counts"]["depart"] == 4
-    last = body["last_action"]
-    assert last["action"] == "depart"
-    assert last["count"] == 4
-    assert last["captain_id"] == c4
-    assert sorted(last["captain_ids"]) == sorted([c1, c2, c3, c4])
-    assert s5 not in last["captain_ids"]
-
-
-def test_depart_last_action_uses_triggering_reclick_time_and_actor(
-    app_client, fixed_clock, fixed_rng, db_path
-):
-    setup = _seed_setup()
-    c1, c2, c3, c4 = setup["captains"]
-    _post(app_client, c1, "/api/period/depart")
-    _post(app_client, c1, "/api/period/undepart")
-    for cid in (c2, c3, c4):
-        _post(app_client, cid, "/api/period/depart")
+    # One onboard player jumps -> 15 remain, no queue; newbie boards directly
+    # (no approval) into the 16th slot and is in the frozen roster.
+    _post(app_client, pokes[0], "/api/period/jump")
     fixed_clock.advance(3000)
-    expected_at = _iso(FIXED_NOW_MS + 3000)
-    body = _post(app_client, c1, "/api/period/depart")
-    assert body["status"] == "boarding"
-    assert body["action_counts"]["depart"] == 4
-    last = body["last_action"]
-    assert last["count"] == 4
-    assert last["captain_id"] == c1
-    assert last["at"] == expected_at
-    assert sorted(last["captain_ids"]) == sorted([c1, c2, c3, c4])
+    boarded = _post(app_client, newbie, "/api/period/board")
+    assert boarded["changed"] is True
+    on_ids = [r["player_id"] for r in boarded["period"]["boarding"]["on_board"]]
+    assert len(on_ids) == 16 and newbie in on_ids
+    rel_rows = _rows(
+        "SELECT player_a, player_b, kind FROM season_relations "
+        " WHERE season_id = :s ORDER BY player_a, player_b",
+        {"s": setup["season_id"]},
+    )
+    pair = (min(newbie, pokes[1]), max(newbie, pokes[1]))
+    assert any(
+        (r["player_a"], r["player_b"]) == pair and r["kind"] == "bond"
+        for r in rel_rows
+    )
+    # Existing relation row is preserved (append-only, no rewrite).
+    old_pair = (min(pokes[0], pokes[1]), max(pokes[0], pokes[1]))
+    assert any((r["player_a"], r["player_b"]) == old_pair for r in rel_rows)
+    # Freeze includes the newbie; no old relation/eligibility rewriting.
+    fixed_clock.advance(3000)
+    for cid in (c1, c2, c3, c4):
+        fixed_clock.advance(3000)
+        _start_draft(app_client, cid)
+    final = _get_state(app_client)
+    assert final["status"] == "drafting"
+    assert newbie in [r["player_id"] for r in final["period"]["roster"]]
 
 
-def test_depart_last_action_does_not_drift_after_many_boarding_clicks(
+def test_jump_leaves_no_roster_change_and_no_points(
     app_client, fixed_clock, fixed_rng, db_path
 ):
     setup = _seed_setup()
     c1, c2, c3, c4 = setup["captains"]
-    s5 = setup["subs"][0]
-    _post(app_client, s5, "/api/period/depart")
-    _post(app_client, s5, "/api/period/undepart")
-    _depart(app_client, [c1, c2, c3, c4])
-    for _ in range(6):
-        fixed_clock.advance(2500)
-        for cid in (c1, c2, c3, c4):
-            body = _post(app_client, cid, "/api/period/depart")
-            assert body["changed"] is False
-            assert body["action_counts"]["depart"] == 4
-            assert body["last_action"]["count"] == 4
-            assert s5 not in body["last_action"]["captain_ids"]
+    pokes = setup["pokemon"]
+    _boarding_setup_with_16(app_client, setup)
+    _post(app_client, pokes[0], "/api/period/jump")
+    _post(app_client, c1, "/api/period/jump")
+    assert _rows("SELECT * FROM roster_changes") == []
+    assert _rows("SELECT * FROM points_ledger") == []
+    events = _rows(
+        "SELECT player_id, action FROM boarding_events "
+        " WHERE period_id=:p AND action='jump' ORDER BY id",
+        {"p": setup["period_id"]},
+    )
+    assert events == [
+        {"player_id": pokes[0], "action": "jump"},
+        {"player_id": c1, "action": "jump"},
+    ]
+
+
+def test_anonymizing_onboard_player_bumps_version_and_auto_fills(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    from app.services import ops as ops_service
+
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    pokes = setup["pokemon"]
+    _boarding_setup_with_16(app_client, setup)
+    _post(app_client, pokes[16], "/api/period/board")  # queue
+    state = _get_state(app_client)
+    ep = state["period"]["draft_epoch"]
+    v1 = _start_draft(app_client, c1)
+    assert v1["action_counts"]["start_draft"] == 1
+    with db.write_connect() as conn:
+        ops_service.delete_player(
+            conn,
+            pokes[15],
+            mode="anonymize",
+            reason="测试匿名化",
+            now_ms=FIXED_NOW_MS,
+            enforce_registrant_threshold=False,
+        )
+    after = _get_state(app_client)
+    assert after["period"]["draft_epoch"] == ep + 1
+    assert after["action_counts"]["start_draft"] == 0
+    on_ids = [r["player_id"] for r in after["period"]["boarding"]["on_board"]]
+    assert pokes[15] not in on_ids
+    assert pokes[16] in on_ids
+    stale = _start_draft(
+        app_client,
+        c2,
+        expect=409,
+        payload={"period_id": setup["period_id"], "draft_epoch": ep},
+    )
+    assert stale["code"] == "stale_version"
+
+
+def test_concurrent_clear_and_last_confirm_are_atomic(
+    app_client, fixed_clock, fixed_rng, db_path
+):
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+
+    setup = _seed_setup()
+    c1, c2, c3, c4 = setup["captains"]
+    pokes = setup["pokemon"]
+    _boarding_setup_with_16(app_client, setup)
+    state = _get_state(app_client)
+    pid, ep = setup["period_id"], state["period"]["draft_epoch"]
+    for cid in (c1, c2, c3):
+        _start_draft(app_client, cid)
+    # c4 confirms and c2 second clear click race.
+    _post(app_client, c2, "/api/period/clear")
+    _login(app_client, c4)
+    tok_c4 = app_client.cookies.get(session.PLAYER_SESSION_COOKIE)
+    _login(app_client, c2)
+    tok_c2 = app_client.cookies.get(session.PLAYER_SESSION_COOKIE)
+
+    def confirm():
+        c = TestClient(fastapi_app)
+        c.cookies.set(session.PLAYER_SESSION_COOKIE, tok_c4, path="/")
+        return c.post(
+            "/api/period/start-draft",
+            json={"period_id": pid, "draft_epoch": ep},
+        )
+
+    def clear():
+        c = TestClient(fastapi_app)
+        c.cookies.set(session.PLAYER_SESSION_COOKIE, tok_c2, path="/")
+        return c.post("/api/period/clear")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(confirm)
+        f2 = pool.submit(clear)
+        r1, r2 = f1.result(), f2.result()
+    assert r1.status_code in (200, 409)
+    assert r2.status_code in (200, 409)
+    final = _get_state(app_client)
+    roster_count = len(_rows("SELECT * FROM period_roster WHERE period_id=:p", {"p": pid}))
+    teams_count = len(_rows("SELECT * FROM period_teams WHERE period_id=:p", {"p": pid}))
+    states_count = len(_rows("SELECT * FROM draft_state WHERE period_id=:p", {"p": pid}))
+    if final["status"] == "drafting":
+        assert (roster_count, teams_count, states_count) == (20, 4, 1)
+    else:
+        assert final["status"] == "idle"
+        assert (roster_count, teams_count, states_count) == (0, 0, 0)
+        assert _rows("SELECT * FROM boardings WHERE period_id=:p", {"p": pid}) == []

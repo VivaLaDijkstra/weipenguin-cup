@@ -796,9 +796,13 @@ def delete_player(
             "state_conflict",
         )
 
-    registered = queries.eligible_registered_players(conn, season_id)
+    # Deletion protection uses the initial roster snapshot ∩ current valid
+    # identities; post-lock signups cannot mask losing an original roster
+    # member/candidate. Report resolution uses enforce_registrant_threshold=
+    # False so fraud can still be removed (FR-1.8 allows then blocking vote).
+    registered = season_service.initial_vote_registered_players(conn, season)
     registered_ids = {int(r["id"]) for r in registered}
-    candidates = queries.eligible_captain_candidates(conn, season_id)
+    candidates = season_service.initial_vote_candidate_players(conn, season)
     candidate_ids = {int(c["id"]) for c in candidates}
     target_registered = pid in registered_ids
     target_candidate = pid in candidate_ids
@@ -806,7 +810,10 @@ def delete_player(
     if target_candidate:
         if stage in ("signup", "score_public", "score_locked"):
             remaining = len(candidate_ids) - 1
-            if remaining < MIN_CANDIDATES:
+            if (
+                enforce_registrant_threshold
+                and remaining < MIN_CANDIDATES
+            ):
                 need = MIN_CANDIDATES - remaining
                 raise _error(
                     409,
@@ -821,7 +828,7 @@ def delete_player(
                 "投票进行中，不能删除候选人（仅投票开始前可移出候选）",
                 "state_conflict",
             )
-    elif (
+    if (
         target_registered
         and enforce_registrant_threshold
         and not cleanup_stage
@@ -918,6 +925,7 @@ def delete_player(
         }
 
     # Anonymize (explicit mode, or fallback from hard delete).
+    list_before = period_service.capture_proposed_list(conn, season_id)
     new_nickname = DELETED_NICKNAME_TEMPLATE.format(id=pid)
     conn.execute(
         text(
@@ -940,6 +948,12 @@ def delete_player(
         text("DELETE FROM player_sessions WHERE player_id = :pid"), {"pid": pid}
     )
     conn.execute(text("DELETE FROM boardings WHERE player_id = :pid"), {"pid": pid})
+    latest_period = _latest_period_row(conn, season_id)
+    if latest_period is not None and latest_period["status"] in ("idle", "boarding"):
+        period_service.recompute_seats_without_version_bump(
+            conn, int(latest_period["id"]), season_id, now_db
+        )
+    period_service.bump_proposed_list_version(conn, season_id, list_before)
     audit.write_audit(
         conn,
         "ops",
@@ -1070,6 +1084,7 @@ def resolve_report(
                 target_id,
                 reason_text or "举报成立移出候选",
                 now_ms=now,
+                enforce_threshold=False,
             )
         elif action in ("anonymize", "delete"):
             player_action_result = delete_player(
@@ -1227,9 +1242,9 @@ def reset_player_password(
 # ---------------------------------------------------------------------------
 
 _PERIOD_COLUMNS = (
-    "id, season_id, period_no, status, depart_epoch, close_epoch, "
-    "reopen_epoch, clear_epoch, draft_epoch, boarding_seq, departed_at, "
-    "closed_at, draft_started_at, drafted_at, settled_at, created_at"
+    "id, season_id, period_no, status, depart_epoch, clear_epoch, "
+    "draft_epoch, boarding_seq, departed_at, draft_started_at, drafted_at, "
+    "settled_at, created_at"
 )
 
 
@@ -1816,21 +1831,20 @@ def _clear_decline_presence(
 ) -> None:
     """Clear a declining substitute's presence without changing seats identity.
 
-    Idle/boarding recalculate ``period_captains``; closed only clears presence
-    (the frozen snapshot is untouched); drafting and later are irrelevant.
-    Call this *after* the decline audit row is written so boarding recalc can
-    roll back the deferred captain change to the launch identity.
+    Idle/boarding recalculate ``period_captains``; drafting and later are
+    irrelevant.  Call this *after* the decline audit row is written so
+    boarding recalc can roll back the deferred captain change to the launch
+    identity.
     """
     period = _latest_period_row(conn, season_id)
     if period is None:
         return
     status = period["status"]
-    if status not in ("idle", "boarding", "closed"):
+    if status not in ("idle", "boarding"):
         return
     period_id = int(period["id"])
     _clear_presence_for_ids(conn, period_id, {int(player_id)}, now_db)
-    if status in ("idle", "boarding"):
-        period_service.recompute_seats(conn, period_id, int(season_id), now_db)
+    period_service.recompute_seats(conn, period_id, int(season_id), now_db)
 
 
 def _period_snapshot_without_change(

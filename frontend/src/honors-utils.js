@@ -36,7 +36,7 @@ export const HONOR_DEFS = Object.freeze([
     scopeLabel: "截至本期累计",
     metric: "captain_track",
     valueUnit: "分",
-    description: "截至本期的赛季累计话事人 track 最高",
+    description: "截至本期的赛季累计话事人得分最高",
   },
   {
     code: "strongest_pokemon",
@@ -45,7 +45,7 @@ export const HONOR_DEFS = Object.freeze([
     scopeLabel: "截至本期累计",
     metric: "pokemon_track",
     valueUnit: "分",
-    description: "截至本期的赛季累计宝可梦 track 最高",
+    description: "截至本期的赛季累计宝可梦得分最高",
   },
   {
     code: "defending_champion",
@@ -93,7 +93,7 @@ export const HALL_OF_FAME_DEFS = Object.freeze([
     scopeLabel: "赛季荣誉",
     metric: "captain_track",
     valueUnit: "分",
-    description: "赛季累计话事人 track 第一",
+    description: "赛季累计话事人得分第一",
   },
   {
     code: "pokemon_master",
@@ -102,7 +102,7 @@ export const HALL_OF_FAME_DEFS = Object.freeze([
     scopeLabel: "赛季荣誉",
     metric: "pokemon_track",
     valueUnit: "分",
-    description: "赛季累计宝可梦 track 第一",
+    description: "赛季累计宝可梦得分第一",
   },
   {
     code: "champion_harvester",
@@ -243,10 +243,10 @@ export function honorValueText(code, value) {
       return `总分 ${v} 分`;
     case "captain_king":
     case "legend_captain":
-      return `话事人 track ${v} 分`;
+      return `话事人得分 ${v} 分`;
     case "strongest_pokemon":
     case "pokemon_master":
-      return `宝可梦 track ${v} 分`;
+      return `宝可梦得分 ${v} 分`;
     case "period_mvp":
       return `本期积分 ${v} 分`;
     case "defending_champion":

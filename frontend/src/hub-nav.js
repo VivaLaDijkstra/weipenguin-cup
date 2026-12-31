@@ -1,5 +1,5 @@
 // 一级导航（首页 / 本期 / 榜单 / 荣誉）下的二级任务页签。
-// 路由保持不变，把同一用户任务下的页面串成上下文导航；页签带短标签与状态/数量。
+// 路由保持不变，把同一用户任务下的页面串成上下文导航；页签只负责切换，不承载动作计数。
 
 import { el } from "./dom.js";
 import { pageHeading } from "./components.js";
@@ -8,7 +8,7 @@ export const HUB_NAV = Object.freeze({
   period: {
     label: "本期",
     items: [
-      { key: "period", href: "/period", label: "出勤" },
+      { key: "period", href: "/period", label: "名单" },
       { key: "draft", href: "/draft", label: "选人" },
       { key: "bracket", href: "/bracket", label: "对阵" },
     ],
@@ -32,7 +32,6 @@ export const HUB_NAV = Object.freeze({
 export function hubNav(hub, active, statuses = {}) {
   const config = HUB_NAV[hub];
   if (!config) return null;
-  const map = statuses && typeof statuses === "object" ? statuses : {};
   const nav = el("nav", {
     class: "hub-tabs",
     "aria-label": `${config.label}页面导航`,
@@ -48,25 +47,13 @@ export function hubNav(hub, active, statuses = {}) {
       },
       el("span", { class: "hub-tab-label" }, item.label),
     );
-    const metaText = map[item.key] ? String(map[item.key]) : "";
-    link.append(
-      el(
-        "span",
-        { class: "hub-tab-meta", "data-hub-meta": item.key },
-        metaText,
-      ),
-    );
     nav.append(link);
   }
   return nav;
 }
 
-export function updateHubNav(nav, statuses = {}) {
-  if (!nav || !statuses || typeof statuses !== "object") return;
-  for (const [key, value] of Object.entries(statuses)) {
-    const node = nav.querySelector(`[data-hub-meta="${key}"]`);
-    if (node) node.textContent = value ? String(value) : "";
-  }
+export function updateHubNav(_nav, _statuses = {}) {
+  // 页签只负责切换；保留函数签名兼容现有调用方。
 }
 
 /** 本期三页签的状态/数量，全部由 period 状态推导（可选 info 提供人数）。 */
@@ -87,18 +74,13 @@ export function periodHubStatuses(periodStatus, info = {}) {
       onBoard !== undefined && onBoard !== null
         ? `上车 ${onBoard}/16`
         : "已发车",
-    closed:
-      roster !== undefined && roster !== null
-        ? `名单 ${roster}/20`
-        : "已关车门",
-    drafting: "已关车门",
-    drafted: "已关车门",
+    drafting: "名单已锁定",
+    drafted: "名单已锁定",
     settled: "已结算",
   }[periodStatus] || "未开启";
   const draft = {
     idle: "未开始",
-    boarding: "未开始",
-    closed: "待开始",
+    boarding: "待开始",
     drafting:
       picks !== null && Number.isFinite(picks) ? `进行中 ${picks}/16` : "进行中",
     drafted: "已完成",

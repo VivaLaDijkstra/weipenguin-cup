@@ -580,14 +580,12 @@ function buildPosterChampionSection(champion) {
     return makeSection("champion", "冠军阵容", blocks);
   }
   const seed = toNumberOrNull(champion.seed_no);
-  const sp = toNumberOrNull(champion.team_sp);
-  const teamBits = [];
-  if (seed !== null) teamBits.push(`第 ${seed} 号种子队`);
-  if (sp !== null) teamBits.push(`总 SP ${sp}`);
-  if (teamBits.length) blocks.push(paragraphBlock(teamBits.join(" · "), "accent"));
-
   const captain = champion.captain && typeof champion.captain === "object" ? champion.captain : null;
   const captainName = captain ? playerName(captain) : "";
+  const teamBits = [];
+  if (captainName) teamBits.push(`${captainName}队`);
+  else if (seed !== null) teamBits.push(`${seed} 号队`);
+  if (teamBits.length) blocks.push(paragraphBlock(teamBits.join(" · "), "accent"));
   if (captainName) {
     blocks.push(itemBlock([{ text: `话事人：${captainName}`, style: "main", rowStart: teamBits.length > 0 }]));
   }
@@ -1042,7 +1040,6 @@ function buildReportMatchSection(data, { official, forfeit }) {
       { text: mainText, style: side.isWinner ? "positive" : "main", rowStart: true },
     ];
     const bits = [];
-    if (side.sp !== null) bits.push(`队伍总 SP：${side.sp}`);
     if (side.captainNickname && !side.label.includes(side.captainNickname)) {
       bits.push(`话事人：${side.captainNickname}`);
     }
@@ -1099,7 +1096,7 @@ function buildReportRankChangesSection(data) {
   const changes = reportRankChanges(data);
   const blocks = [];
   let rendered = 0;
-  const note = "本场前后累计总榜对比（含此前已录入场次的正式/暂定增量）；「新上榜」「反超登顶」以服务端判定为准。";
+  const note = "本场前后累计总榜对比；「新上榜」「反超登顶」以最终结算为准。";
   for (const change of changes) {
     const info = rankChangeInfo(change);
     if (!info) continue;

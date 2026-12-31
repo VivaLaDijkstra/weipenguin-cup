@@ -104,7 +104,6 @@ export async function renderMe(view, ctx) {
     kv("身份", roleLabel(me.role, me.willing_captain)),
     kv("赛季阶段", seasonStatusLabel(me.season_status)),
     kv("天梯分（MMR）", me.mmr !== null && me.mmr !== undefined ? String(me.mmr) : "—"),
-    kv("SP", me.sp !== null && me.sp !== undefined ? String(me.sp) : "—"),
     kv("常打位置", formatPositions(me.positions)),
     kv("自我介绍", me.intro || "未填写"),
     kv(
@@ -138,7 +137,7 @@ export async function renderMe(view, ctx) {
     el(
       "p",
       { class: "meta" },
-      "双方把自己的好友代码发给对方并互填；对方未报名时先只保存代码，不会报错。已报名的好友显示「昵称（Steam 好友代码）」；未报名的仅显示好友代码。截止时统一匹配，未匹配仅存档、不成立、不公开。",
+      "已报名的好友显示「昵称（Steam 好友代码）」；未报名的仅显示好友代码；单向填写仅存档、不公开。",
     ),
   );
 
@@ -308,7 +307,7 @@ export async function renderMe(view, ctx) {
     }
   }
 
-  // ---- 修改表单（仅报名开放期）----
+  // ---- 修改表单（赛季进行中可改；首轮锁定后 MMR/话事人意愿锁定）----
   if (me.can_edit) {
     const fields = buildProfileFields({
       mode: "edit",
@@ -323,11 +322,31 @@ export async function renderMe(view, ctx) {
         willing_captain: me.willing_captain,
       },
     });
+    const initialLocked = Boolean(me.season_status && me.season_status !== "signup");
+    if (initialLocked) {
+      // MMR and willing_captain lock after initial roster lock; keep values in
+      // the payload unchanged (backend accepts unchanged values).
+      for (const input of fields.node.querySelectorAll('input[name="mmr"], input[name="willing_captain"]')) {
+        input.disabled = true;
+      }
+    }
     const submitBtn = button("保存修改", { type: "submit", class: "btn-primary btn-block" });
     const form = el(
       "form",
       { class: "form", novalidate: true },
-      el("p", { class: "meta" }, `参赛昵称（${me.nickname}）不可修改；其余资料在报名截止前均可修改。`),
+      el(
+        "p",
+        { class: "meta" },
+        initialLocked
+          ? `参赛昵称（${me.nickname}）不可修改；首轮名单已锁定，天梯分与是否愿意当话事人不可自行修改（公示期分数异议请走分数异议流程），其余资料在赛季进行中仍可修改。`
+          : `参赛昵称（${me.nickname}）不可修改；赛季进行中可修改其余资料，首轮名单锁定后天梯分与是否愿意当话事人不可自行修改。`,
+      ),
+      me.in_initial_roster === false
+        ? notice(
+            "你是在首轮名单锁定后报名的：可正常参赛和上车，但不参加本轮话事人投票，也不会成为话事人候选。",
+            "info",
+          )
+        : null,
       fields.node,
       msg.node,
       el("div", { class: "form-actions" }, submitBtn),
@@ -399,7 +418,7 @@ export async function renderMe(view, ctx) {
       card(
         "报名资料已锁定",
         notice(
-          "报名已截止，报名资料已锁定；公示期内仅运营可按流程更正 MMR（分数异议确认后）。",
+          "赛季已结束或尚未开放，报名资料暂不可修改。",
           "info",
         ),
       ),

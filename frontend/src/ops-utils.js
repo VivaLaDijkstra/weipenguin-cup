@@ -34,7 +34,7 @@ export const OPS_API = Object.freeze({
   audit: (limit = OPS_AUDIT_LIMIT) => `/api/ops/audit?limit=${encodeURIComponent(limit)}`,
   seasonInit: "/api/ops/season/init",
   leagueUrl: "/api/ops/season/league-url",
-  closeRegistration: "/api/ops/season/close-registration",
+  closeRegistration: "/api/ops/season/lock-initial-roster",
   reopenRegistration: "/api/ops/season/reopen-registration",
   lockScore: "/api/ops/season/lock-score",
   extendScoreLock: "/api/ops/season/extend-score-lock",
@@ -136,8 +136,9 @@ export const OPS_AUDIT_ACTION_LABELS = Object.freeze({
   "ops.logout_all": "全部登出",
   "season.init": "初始化赛季",
   "season.league_url": "更新联赛链接",
-  "season.close_registration": "关闭报名",
-  "season.reopen_registration": "重开报名",
+  "season.close_registration": "锁定首轮名单",
+  "season.relock_initial_roster": "重新锁定首轮名单并重新公示",
+  "season.reopen_registration": "重开报名（已退役）",
   "season.lock_score": "锁定公示分数",
   "season.extend_score_lock": "顺延公示期",
   "season.score_correct": "更正分数",
@@ -752,9 +753,13 @@ export function filterPlayers(players, query) {
 
 export function candidatePlayers(state) {
   const players = state && Array.isArray(state.players) ? state.players : [];
-  return players.filter(
-    (player) => player && Boolean(player.willing_captain) && !player.excluded,
-  );
+  return players.filter((player) => {
+    if (!player) return false;
+    if (player.candidate !== undefined && player.candidate !== null) {
+      return Boolean(player.candidate);
+    }
+    return Boolean(player.willing_captain) && !player.excluded;
+  });
 }
 
 export function excludedCandidates(state) {
@@ -908,6 +913,7 @@ export function seasonControlsState(state) {
   const season = state && state.season ? state.season : null;
   const status = state && state.status ? state.status : null;
   const thresholds = state && state.thresholds ? state.thresholds : {};
+  const relock = state && state.relock ? state.relock : null;
   const period = state && state.current_period ? state.current_period : null;
   const needPlayers = Number(thresholds.need_players) || 0;
   const needCandidates = Number(thresholds.need_candidates) || 0;
@@ -928,6 +934,59 @@ export function seasonControlsState(state) {
   if (needPlayers > 0) parts.push(`还差 ${needPlayers} 名有效报名者`);
   if (needCandidates > 0) parts.push(`还差 ${needCandidates} 位愿意当话事人的候选`);
 
+  const relockStage = status === "score_public" || status === "score_locked";
+  const relockMet = relock ? relock.met === true : met;
+  const relockNeeded = relock ? relock.needed === true : !met;
+  const relockRegistered = Number(
+    relock && relock.registered_count !== undefined
+      ? relock.registered_count
+      : state && state.season_signup_count !== undefined
+        ? state.season_signup_count
+        : state && state.signup_count !== undefined
+          ? state.signup_count
+          : 0,
+  );
+  const relockCandidates = Number(
+    relock && relock.candidate_count !== undefined
+      ? relock.candidate_count
+      : state && state.current_candidate_count !== undefined
+        ? state.current_candidate_count
+        : 0,
+  );
+  const relockNeedPlayers = Number(
+    relock && relock.need_players !== undefined
+      ? relock.need_players
+      : thresholds.min_registered_players !== undefined
+        ? Math.max(0, Number(thresholds.min_registered_players) - relockRegistered)
+        : 0,
+  );
+  const relockNeedCandidates = Number(
+    relock && relock.need_candidates !== undefined
+      ? relock.need_candidates
+      : thresholds.min_candidates !== undefined
+        ? Math.max(0, Number(thresholds.min_candidates) - relockCandidates)
+        : 0,
+  );
+  let relockHint = "";
+  if (!relockStage) {
+    relockHint = `仅首轮名单锁定后且投票开启前可用（当前：${statusLabel}）。`;
+  } else if (!relockMet) {
+    const rparts = [];
+    if (relockNeedPlayers > 0) rparts.push(`还差 ${relockNeedPlayers} 名报名者`);
+    if (relockNeedCandidates > 0) {
+      rparts.push(`还差 ${relockNeedCandidates} 位愿意当话事人的报名者`);
+    }
+    relockHint = `当前人数不足（有效报名 ${relockRegistered}、愿意当话事人 ${relockCandidates}），补齐后可重新锁定首轮名单并重新公示 24 小时${
+      rparts.length ? `（${rparts.join("；")}）` : ""
+    }。`;
+  } else if (relockNeeded) {
+    relockHint =
+      "首轮名单内有效报名或候选不足：可按当前有效报名者/候选重新锁定首轮名单，并重新公示 24 小时（保留报名、原始关系与历史审核审计）。";
+  } else {
+    relockHint =
+      "按当前有效报名者/候选重新生成首轮名单并重新公示 24 小时；保留报名、原始关系与历史审核审计，投票开启后不可重锁。";
+  }
+
   return {
     hasSeason: Boolean(season),
     status,
@@ -939,14 +998,21 @@ export function seasonControlsState(state) {
     closeRegistrationHint:
       status === "signup"
         ? met
-          ? "门槛已满足，可关闭报名并进入分数公示。"
+          ? "门槛已满足，可锁定首轮名单并进入分数公示（赛季报名继续开放）。"
           : `门槛未满足：${parts.join("；")}`
-        : `仅报名期可用（当前：${statusLabel}）`,
-    canReopenRegistration: status === "score_public" || status === "score_locked",
+        : relockStage
+          ? relockHint
+          : `仅报名期或首轮名单锁定后（投票前）可用（当前：${statusLabel}）。`,
+    canRelockInitialRoster: relockStage && relockMet,
+    relockStage,
+    relockMet,
+    relockNeeded,
+    relockHint,
+    canReopenRegistration: false,
     canLockScore: status === "score_public",
     canExtendScoreLock: status === "score_public",
     canScoreCorrect: status === "score_public",
-    canOpenVote: status === "score_locked",
+    canOpenVote: status === "score_locked" && met,
     canCloseVote: status === "captain_vote",
     canExcludeCandidates:
       Boolean(season) && ["signup", "score_public", "score_locked"].includes(status),

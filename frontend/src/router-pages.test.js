@@ -23,16 +23,16 @@ test("P1 路由都注册了页面渲染器", () => {
 });
 
 test("P2 路由 /period 与 /draft 注册了页面渲染器", () => {
-  assert.equal(ROUTES["/period"].title, "本期出勤");
+  assert.equal(ROUTES["/period"].title, "本期名单");
   assert.equal(ROUTES["/period"].page, "period");
   assert.equal(typeof PAGES.period, "function", "/period 的页面渲染器未实现");
-  assert.equal(ROUTES["/draft"].title, "选人页");
+  assert.equal(ROUTES["/draft"].title, "选人");
   assert.equal(ROUTES["/draft"].page, "draft");
   assert.equal(typeof PAGES.draft, "function", "/draft 的页面渲染器未实现");
 });
 
 test("P3 路由 /bracket 注册了页面渲染器", () => {
-  assert.equal(ROUTES["/bracket"].title, "分组与对阵");
+  assert.equal(ROUTES["/bracket"].title, "对阵");
   assert.equal(ROUTES["/bracket"].page, "bracket");
   assert.equal(typeof PAGES.bracket, "function", "/bracket 的页面渲染器未实现");
 });

@@ -145,9 +145,9 @@ _SEASON_COLUMNS = (
     "ended_at, ended_reason, league_url, created_at"
 )
 _PERIOD_COLUMNS = (
-    "id, season_id, period_no, status, depart_epoch, close_epoch, "
-    "reopen_epoch, clear_epoch, draft_epoch, boarding_seq, departed_at, "
-    "closed_at, draft_started_at, drafted_at, settled_at, created_at"
+    "id, season_id, period_no, status, depart_epoch, clear_epoch, "
+    "draft_epoch, boarding_seq, departed_at, draft_started_at, drafted_at, "
+    "settled_at, created_at"
 )
 _STATE_COLUMNS = (
     "period_id, status, pick_order, current_pick_no, turn_started_at_ms, "
@@ -455,7 +455,7 @@ def _auto_assign_remaining(
     ]
     needed = TOTAL_PICKS - k + 1
     if len(remaining) != needed:
-        raise _error(409, "候选池人数与剩余手数不一致，无法自动归队", "state_conflict")
+        raise _error(409, "待选人数与剩余手数不一致，无法自动归队", "state_conflict")
     sp_map = {int(row["player_id"]): int(row["sp"]) for row in remaining}
     ordered_ids = scoring.auto_assign_order(remaining, sp_map)
     seq = _next_event_seq(conn, period_id)
@@ -561,7 +561,7 @@ def _auto_assign_current_hand(
         if int(row["player_id"]) not in picked
     ]
     if not remaining:
-        raise _error(409, "候选池已空，无法自动归队", "state_conflict")
+        raise _error(409, "待选名单已空，无法自动归队", "state_conflict")
     sp_map = {int(row["player_id"]): int(row["sp"]) for row in remaining}
     ordered_ids = scoring.auto_assign_order(remaining, sp_map)
     player_id = int(ordered_ids[0])
@@ -1042,6 +1042,19 @@ def _build_state(
         picks_by_team.setdefault(item["team_id"], []).append(item)
         picked_map[item["player_id"]] = item
 
+    relations = [
+        dict(row)
+        for row in conn.execute(
+            text(
+                "SELECT player_a, player_b, kind FROM season_relations "
+                " WHERE season_id = :sid ORDER BY id"
+            ),
+            {"sid": season_id},
+        )
+        .mappings()
+        .all()
+    ]
+
     teams_payload: list[dict[str, Any]] = []
     for seed in sorted(teams):
         team = teams[seed]
@@ -1064,6 +1077,12 @@ def _build_state(
                     int(team["team_sp"]) if team["team_sp"] is not None else None
                 ),
                 "picks": picks_by_team.get(int(team["id"]), []),
+                "pairs": scoring.draft_team_pairs(
+                    captain_id,
+                    picks_by_team.get(int(team["id"]), []),
+                    relations,
+                    last_pick_no=TOTAL_PICKS,
+                ),
             }
         )
 
@@ -1098,39 +1117,42 @@ def _build_state(
         turn_void = state.get("turn_void_at_ms")
 
     frozen = _is_frozen(ctx.get("season"), ctx.get("period"))
-    relations: list[dict[str, Any]] = []
+    can_pick = bool(
+        status == "running"
+        and not frozen
+        and viewer_id is not None
+        and current_captain_id is not None
+        and viewer_id == current_captain_id
+    )
     current_picked_ids: set[int] = set()
+    current_picked_entries: list[dict[str, int]] = []
     if status == "running" and current_captain_id is not None:
-        relations = [
-            dict(row)
-            for row in conn.execute(
-                text(
-                    "SELECT player_a, player_b, kind FROM season_relations "
-                    " WHERE season_id = :sid ORDER BY id"
-                ),
-                {"sid": season_id},
-            )
-            .mappings()
-            .all()
-        ]
-        current_picked_ids = {
-            int(row["player_id"])
-            for row in pick_rows
-            if int(row["captain_id"]) == current_captain_id
-        }
+        current_picked_entries = sorted(
+            (
+                {
+                    "pick_no": int(row["pick_no"]),
+                    "player_id": int(row["player_id"]),
+                }
+                for row in pick_rows
+                if int(row["captain_id"]) == current_captain_id
+            ),
+            key=lambda item: (item["pick_no"], item["player_id"]),
+        )
+        current_picked_ids = {item["player_id"] for item in current_picked_entries}
 
     roster_pokemon = ctx["roster_pokemon"]
-    remaining_count = sum(
-        1
+    unpicked_pool_ids = [
+        int(row["player_id"])
         for row in roster_pokemon
         if int(row["player_id"]) not in picked_map
-    )
+    ]
+    remaining_count = len(unpicked_pool_ids)
     pool_payload: list[dict[str, Any]] = []
     for row in roster_pokemon:
         pid = int(row["player_id"])
         pick = picked_map.get(pid)
         is_picked = pick is not None
-        if not is_picked and current_captain_id is not None:
+        if not is_picked and can_pick:
             hints = scoring.draft_pick_hints(
                 current_captain_id,
                 pid,
@@ -1138,8 +1160,17 @@ def _build_state(
                 relations,
                 remaining_count=remaining_count,
             )
+            preview = scoring.draft_pick_preview(
+                current_captain_id,
+                pid,
+                current_picked_entries,
+                relations,
+                remaining_count=remaining_count,
+                unpicked_ids=unpicked_pool_ids,
+            )
         else:
             hints = []
+            preview = []
         pool_payload.append(
             {
                 "player_id": pid,
@@ -1158,16 +1189,10 @@ def _build_state(
                 ),
                 "picked_at_pick_no": int(pick["pick_no"]) if pick else None,
                 "hints": hints,
+                "preview": preview,
             }
         )
 
-    can_pick = bool(
-        status == "running"
-        and not frozen
-        and viewer_id is not None
-        and current_captain_id is not None
-        and viewer_id == current_captain_id
-    )
     my_team_seed: int | None = None
     if viewer_id is not None:
         for seed in sorted(teams):
@@ -1350,7 +1375,7 @@ def pick(
         raise _error(400, "该宝可梦已被选走", "already_picked")
     pool_by_id = {int(row["player_id"]): row for row in ctx["roster_pokemon"]}
     if int(player_id) not in pool_by_id:
-        raise _error(400, "该玩家不在本期候选池中", "not_in_pool")
+        raise _error(400, "该玩家不在本期待选名单中", "not_in_pool")
     sp_value = int(pool_by_id[int(player_id)]["sp"])
 
     round_no = scoring.round_no(current)

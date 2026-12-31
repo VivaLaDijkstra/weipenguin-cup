@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { MAX_BALLOT, isUrgentVoteUpdate, resolveBallotSelection, sameBallot, tiedCandidateNames, toggleBallot, votePhase } from "./vote-utils.js";
+import { MAX_BALLOT, isUrgentVoteUpdate, resolveBallotSelection, sameBallot, tiedCandidateNames, toggleBallot, voteNextStep, votePhase, voteEligibilityNotice } from "./vote-utils.js";
 
 test("toggleBallot 勾选 / 取消 / 排序 / 上限 4", () => {
   assert.deepEqual(toggleBallot([], 3), { selected: [3], error: "" });
@@ -97,4 +97,51 @@ test("isUrgentVoteUpdate：关闭/终止/失格立即应用，普通票数变化
   assert.equal(isUrgentVoteUpdate({ ...open, can_vote: false }, open), true);
   assert.equal(isUrgentVoteUpdate({ status: "captain_vote", round_status: "open", can_vote: false }, open), true);
   assert.equal(isUrgentVoteUpdate({ status: "signup", round_status: null, can_vote: false }, open), true);
+});
+
+test("快速勾选 1/3/4/5 与 1/2/3/4 逐步归约无丢票；第 5 位报上限", () => {
+  const seq = (ids) =>
+    ids.reduce((state, id) => {
+      const res = toggleBallot(state, id, 4);
+      assert.equal(res.error, "");
+      return res.selected;
+    }, []);
+  assert.deepEqual(seq([1, 3, 4, 5]), [1, 3, 4, 5]);
+  assert.deepEqual(seq([1, 2, 3, 4]), [1, 2, 3, 4]);
+  const fifth = toggleBallot([1, 2, 3, 4], 5, 4);
+  assert.equal(fifth.error, "最多投 4 位候选人");
+  assert.deepEqual(fifth.selected, [1, 2, 3, 4]);
+});
+
+test("voteNextStep：关闭/终止给下一步，进行中无入口", () => {
+  assert.equal(voteNextStep({ status: "captain_vote", round_status: "open" }), null);
+  assert.deepEqual(
+    voteNextStep({ status: "ongoing", round_status: "closed", ranking: [{ rank: 1 }] }),
+    { href: "/period", label: "看本期名单" },
+  );
+  assert.deepEqual(
+    voteNextStep({ status: "captains_set", round_status: "closed", ranking: [{ rank: 1 }] }),
+    { href: "/period", label: "看本期名单" },
+  );
+  assert.deepEqual(
+    voteNextStep({ status: "ended_early", round_status: "open" }),
+    { href: "/", label: "回首页" },
+  );
+  assert.deepEqual(
+    voteNextStep({ status: "finished", round_status: "closed", ranking: [] }),
+    { href: "/", label: "回首页" },
+  );
+});
+
+test("voteEligibilityNotice 用人话说明投票资格，不含快照术语", () => {
+  assert.equal(voteEligibilityNotice({ canVote: true, loggedIn: true }), "");
+  const guest = voteEligibilityNotice({ canVote: false, loggedIn: false });
+  assert.match(guest, /首轮名单/);
+  assert.match(guest, /后来报名/);
+  assert.ok(!guest.includes("快照"));
+  const late = voteEligibilityNotice({ canVote: false, loggedIn: true });
+  assert.match(late, /不在首轮名单内/);
+  assert.match(late, /锁定后才报名/);
+  assert.match(late, /围观/);
+  assert.ok(!late.includes("快照"));
 });

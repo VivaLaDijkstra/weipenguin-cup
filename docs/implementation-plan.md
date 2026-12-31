@@ -8,7 +8,7 @@
 
 - `draft_picks` 的最终选人记录与超时让位事件分离，自动归队必须进入队伍成员集合。
 - 删除未定义的 `period_proxies`，统一用 `roster_changes` 表达替补/少打。
-- 正式定义当期顶班快照表和关车门快照的生命周期。
+- 正式定义当期顶班快照表和开始选人冻结名单的生命周期。
 - 统一“有效报名者”“有效候选人”“当期在任话事人”的查询口径。
 - 统一 `pytest` 入口，补齐 TC-18（文档已补）。
 
@@ -54,7 +54,7 @@
 |---|---|---|---|
 | P0 | 工程骨架、跨库 schema、共享领域契约 | 无 | 新库/升级库可启动，22 条 title seed 可读，健康检查和 CI 通过 |
 | P1 | 报名、公示、关系解析、投票与候补排名 | P0 | 能完成报名、公示锁定、投票、边界裁决，生成完整 1..N 排名 |
-| P2 | 出勤、候补顶班、关车门快照、正式选人状态机 | P0、P1 的玩家/话事人查询 | 能完成 4/4 发车、16 人上车、顶班冻结/恢复、16 手选人和超时让位 |
+| P2 | 每期名单、候补顶班、开始选人冻结、正式选人状态机 | P0、P1 的玩家/话事人查询 | 能完成 4/4 发车、16 人上车、顶班冻结/恢复、16 手选人和超时让位 |
 | P3 | 配对、比赛录入、缺人/替补/少打、判负 | P2 的 period/draft 快照 | 能生成三套配对、录入半决赛/决赛、完成 forfeit/void 和成员集合回放 |
 | P4 | 22 称号、流水、总榜、恩怨板、暂定战报 | P3 | 结算幂等，所有称号按冻结数据和场次成员集合计算，总榜和按期筛选正确 |
 | P5 | 荣誉、运营台补齐、前端整合、部署验收 | P1–P4 | 运营可从初始化到结算完成一季，移动端走查、隐私检查、Preview/Production 部署通过 |
@@ -108,7 +108,7 @@
 
 ### P1-A 报名、登录和玩家资料
 
-- **任务**：邀请码门槛、密码哈希、玩家 session、报名表、截止前修改、公开/私密字段白名单。
+- **任务**：邀请码门槛、密码哈希、玩家 session、报名表、允许变更的资料字段、公开/私密字段白名单。
 - **依赖**：P0-B、P0-C。
 - **文件边界**：`app/routers/pages.py`、`app/routers/season.py`、`app/session.py`、玩家资料 service、`frontend/src/signup.*`、`frontend/src/login.*`、`frontend/src/me.*`。
 - **验收**：TC-01–03、TC-38；公开接口不返回好友代码、微信昵称或密码材料。
@@ -124,7 +124,7 @@
 
 ### P1-C 关系解析和公开关系板
 
-- **任务**：报名关系暂存、截止事务内解析、双向成立、混填按宿敌、单向不公开，提供恩怨板读取纯函数。
+- **任务**：报名关系暂存、首轮名单锁定和后续新报名者首次参赛前解析、双向成立、混填按宿敌、单向不公开，提供恩怨板读取纯函数。
 - **依赖**：P1-A、P0-C。
 - **文件边界**：`app/services/relations.py`、`app/routers/bracket.py` 的关系读接口、关系测试。
 - **验收**：TC-01、TC-21、TC-36；重复昵称、未报名目标和匿名化目标都有确定结果。
@@ -145,14 +145,14 @@
 - 公开响应字段经过隐私测试。
 - `season_captains` 只记录正式 4 席，候补来源于同一份完整 ranking，后续顶班使用同一契约。
 
-## 5. Phase 2：出勤快照和选人
+## 5. Phase 2：每期名单和选人
 
-### P2-A 出勤状态机和候补顶班
+### P2-A 每期名单状态机和候补顶班
 
-- **任务**：`depart/undepart/board/leave/close/reopen/clear/start-draft`，在任 4 席计算，正式优先、候补顺位补位，候补车位冻结/恢复，当期种子快照。
+- **任务**：`depart/undepart/board/leave/jump/clear/start-draft`，在任 4 席计算，正式优先、候补顺位补位，候补车位冻结/恢复，当期种子快照；`start_draft` 同时承担最终确认和名单冻结。
 - **依赖**：P1-D、P0-B、P0-C。
-- **文件边界**：`app/services/period.py`、`app/routers/period.py`、出勤相关 schema 适配、`frontend/src/period.*`。
-- **验收**：TC-08–11、TC-41、TC-44、TC-45。必须验证 `closed` 后换人只能 `reopen → 重算 → close`，旧快照不被直接修改。
+- **文件边界**：`app/services/period.py`、`app/routers/period.py`、每期名单相关 schema 适配、`frontend/src/period.*`。
+- **验收**：TC-08–11、TC-26、TC-41、TC-44–47。必须验证 `boarding` 中普通跳车和排队补位无需额外审批，只有 `start_draft` 写入冻结快照，最终确认面板展示并锁定当时的 20 人。
 - **并行度**：低到中。该任务是选人和比赛的核心依赖，先合入。
 
 ### P2-B 选人状态机
@@ -178,13 +178,13 @@
 
 **P2 DoD**
 
-- 4/4、3/4、2/4 动作计数和 epoch 行为稳定。
+- 4/4 发车、2/4 清车、同版 4/4 开始选人的计数和 epoch 行为稳定。
 - 顶班候补拥有当期操作权限，正式话事人回来能按规则挤出候补并恢复车位。
-- 关车门快照是选人唯一数据源。
+- 开始选人时写入的 period_roster 是选人唯一数据源；最终确认和名单冻结合并在 `start_draft`，不再提供独立关车门动作。
 - 16 手中人工、让位、自动归队三种结果都能重放，所有人恰好 4 手。
 - 选人类称号不依赖后续比赛结算。
 
-## 6. Phase 3：配对、比赛和缺人
+## 6. Phase 3：配对、比赛和缺人（drafting 后）
 
 ### P3-A BT 配对和比赛图
 
@@ -257,7 +257,7 @@
 
 ### P5-B 运营台闭环
 
-- **任务**：OPS 登录/限速/登出全部、赛季 init、阶段推进、投票、候补递补、异议/举报、出勤、替补、结果、结算、审计。
+- **任务**：OPS 登录/限速/登出全部、赛季 init、阶段推进、投票、候补递补、异议/举报、每期名单、drafting 后替补、结果、结算、审计。
 - **依赖**：P1-B、P1-D、P2-A、P3-B、P4-A。
 - **文件边界**：`app/routers/ops.py`、`app/services/audit.py`、`frontend/src/ops.*`。
 - **验收**：所有运营 API 的鉴权、幂等和审计通过。能从空库初始化 S1 并完整走到 `finished` 或 `ended_early`。
@@ -291,15 +291,15 @@
 
 1. **Schema/基础设施 agent**：P0-A、P0-B、P0-D。只改 `app/db.py`、`app/config.py`、`db/`、`scripts/`、测试 fixture 和 CI。
 2. **报名/公示/投票 agent**：P1-A、P1-B、P1-C、P1-D 的后端。只改 `app/routers/season.py`、`app/services/relations.py`、玩家 session 相关文件和对应后端测试。
-3. **出勤/候补/选人 agent**：P2-A、P2-B、P2-C。只改 `period.py`、`draft.py`、对应 routers 和状态机测试。
+3. **每期名单/候补/选人 agent**：P2-A、P2-B、P2-C。只改 `period.py`、`draft.py`、对应 routers 和状态机测试。
 4. **比赛/结算 agent**：P3-A、P3-B、P3-C、P4-A。只改 bracket、roster changes、scoring、settlement 和对应测试。该 agent 必须等 P2 契约合入后启动。
-5. **前端 agent**：按页面切分为报名/投票、出勤/选人、对阵/榜单/荣誉三个小任务。页面 agent 不改后端 service，不改 schema。
+5. **前端 agent**：按页面切分为报名/投票、本期名单/选人、对阵/榜单/荣誉三个小任务。页面 agent 不改后端 service，不改 schema。
 6. **运营/部署 agent**：P5-B、P5-D，等所有 API 契约稳定后开始。只改 ops router/page、部署配置和 smoke test。
 
 ### 9.2 可并行和合入顺序
 
 - **可并行**：P0-C 与 P0-D；P1-A 前端与后端；P1-B 与 P1-C；P1-D 的页面与后端；P3-A 的算法与页面；P4-B 与 P4-C 的读模型页面。
-- **不可并行或必须顺序**：schema → 共享查询/纯函数 → 出勤快照 → 选人状态机 → 比赛/缺人 → 结算 → 荣誉/部署。
+- **不可并行或必须顺序**：schema → 共享查询/纯函数 → 每期名单状态机 → 选人状态机 → 比赛/缺人 → 结算 → 荣誉/部署。
 - **合入顺序**：P0 基础设施 → P1 领域入口 → P2 状态机 → P3 比赛 → P4 结算 → P5 运营/前端/部署。
 - 每次合入只允许一个 agent 修改同一核心文件。冲突由 CC 在集成分支解决，不让 agent 互相覆盖。
 
@@ -362,11 +362,10 @@ CC 每合入一个 agent 都要：
 - `POST /api/period/depart`
 - `POST /api/period/undepart`
 - `POST /api/period/board`
-- `POST /api/period/leave`
-- `POST /api/period/close`
-- `POST /api/period/reopen`
+- `POST /api/period/leave`（排队退出）
+- `POST /api/period/jump`（已占席本人）
 - `POST /api/period/clear`
-- `POST /api/period/start-draft`
+- `POST /api/period/start-draft`（必传 `{period_id, draft_epoch}`）
 - `GET /api/draft`
 - `POST /api/draft/pick`
 
@@ -380,7 +379,7 @@ CC 每合入一个 agent 都要：
 - `POST /api/ops/login`、`logout`、`logout-all`
 - `POST /api/ops/season/init`、阶段控制、投票控制、候补递补
 - `POST /api/ops/periods/{id}/roster-change`
-- `POST /api/ops/periods/{id}/no-show`
+- `POST /api/ops/periods/{id}/no-show`（仅 drafting 后缺席记录；drafting 前主动跳车由玩家动作记录）
 - `POST /api/ops/matches/{id}/result`
 - `POST /api/ops/periods/{id}/settle`
 - `GET /api/ops/state`、`audit`、异议/举报列表和处理
@@ -394,7 +393,7 @@ CC 每合入一个 agent 都要：
 - `players` 是报名身份，`season_captains` 是赛季正式话事人历史。
 - `captain_vote_rounds.result` 保存完整 ranking，候补第 5/6 名从同一结果派生。
 - `period_captains` 保存当期在任 4 席和种子，是顶班/递补后当期权限与比赛成员的唯一来源。
-- `period_roster` 保存关车门时 20 人冻结快照，包含角色、MMR、SP 和当期席位。
+- `period_roster` 保存开始选人时 20 人冻结快照，包含角色、MMR、SP 和当期席位；`start_draft` 是最终确认与冻结入口。
 - `period_teams` 在 `start_draft` 从当期快照创建，之后只读。
 - `draft_picks` 保存最终 16 个 pick，`draft_events` 保存超时让位和自动推进原因。
 - `roster_changes` 是成员集合的事件来源。每条替补/少打记录必须有生效时间、顺序、操作者和审计 payload。
@@ -417,6 +416,21 @@ seed 必须按 `requirements.md` FR-8.2 的 1–22 条生成，至少包含：co
 - 22 个称号的最小正例、边界反例、重复 settle。
 - 匿名化、候选排除、公示锁定、异议/举报、OPS 限速。
 
+## 11.5 P9.1 参与模型修订
+
+本阶段以 2026-12-30 规则修订为准，先改契约和测试，再改服务层与页面。
+
+- 报名持续开放，报名身份与本期参加状态分离。新报名者可以参加尚未开始选人的期次，投票和候选资格以首轮快照为准。
+- `boarding` 满员可继续等待。排队退出为下车，实际占席后离开为跳车，系统自动补位，无排队时新报名者可直接上车。
+- 话事人跳车统一复用同一玩家动作，系统按正式话事人优先、候补顺位自动重算当期在任 4 席。
+- 前端先展示 4+16 和单列排队者，取消不计票。确认绑定期次和 `draft_epoch`，名单换人或换序作废旧票及旧面板。队尾单独变化不重置。第 4 票同一事务写 20 行 `period_roster`、4 队、1 份 `draft_state` 并启动首手。
+- 按实现契约 §2.1 迁移 SQLite/PG。旧 `closed` 未开选期回 `boarding`，保留发车和排队，作废预快照与旧确认。退役期次关门和开门路由。
+- `drafting` 后的缺人由四位话事人商定补位、少打或弃权，运营只录入决定和审计，不拥有裁决权。
+
+**文件边界**：`docs/*` 契约先行；随后修改 SQLite/PG schema、迁移和期次动作约束、`app/services/period.py`、`app/services/roster_changes.py`、对应 routers、前端 period/signup 页面及测试。
+
+**DoD**：验收 TC-08–11、TC-26、TC-44–47，含跨版本确认、并发最后一票与跳车/清车、重复迁移。后端覆盖 20 人准备完成后主动跳车自动补位、无排队时新报名者上车、话事人跳车席位重算、`start_draft` 最终确认与冻结、`drafting` 后跳车拒绝和四位话事人协商登记；前端覆盖动作词、最终确认面板和阶段入口；文档、SQLite/PG schema、迁移和测试夹具一致。
+
 ## 12. 验证、风险和回滚
 
 ### 12.1 验证命令
@@ -436,7 +450,7 @@ python scripts/check_public_config.py
 ### 12.2 风险与回滚点
 
 - **schema 设计错误**：P0-B 合入前不启动业务 agent。回滚到上一个 schema commit，不在已迁移生产库上直接删列。
-- **顶班快照错乱**：P2-A 只允许通过 `reopen → close` 生成新快照。发现错乱时冻结期次，回滚到最近一个关车门快照，不直接编辑积分流水。
+- **顶班快照错乱**。开始选人前按实时名单重算，满足清车条件可重新发车。启动事务校验失败整体回滚。已开始选人的期次保留快照与审计，按 FR-7.5 处理实际缺人。
 - **选人状态机错误**：保留 `draft_events` 和 `draft_picks`，用固定时钟重放；回滚到 P2 合入点，重新开启未结算期。
 - **成员集合/结算错误**：结算前只读预演，正式流水由单事务写入。发现问题时禁止改已 settled 数据，使用 P2 冲正/重算流程或回滚未结算期。
 - **隐私检查失败**：阻止合入和推送，清除工作树中的可疑内容后重新跑检查。不要把敏感字符串复制到聊天、提交说明或测试日志。
@@ -449,10 +463,10 @@ python scripts/check_public_config.py
 **用户类型（每 phase 至少覆盖对应流程的主要类型）**
 - 新报名者（填 MMR/Steam 好友代码、填战友宿敌、改资料、看公示/提异议）
 - 被异议者 / 举报者 / 被举报者（提示可见性、申诉/说明）
-- 正式话事人（发车、关车门、选人点卡、超时、查看对手关系提示）
+- 正式话事人（发车、锁定名单并开始选人、选人点卡、超时、查看对手关系提示）
 - 候补话事人（平时当宝可梦；点发车、补位、被正式挤出、车位冻结/恢复）
 - 普通宝可梦（上车/下车、排队、看名单、看自己积分/称号）
-- 运营（组委会：开/关报名、投票、录结果、登记替补/缺人/放鸽子、结算、审计）
+- 运营（组委会：开/锁定首轮名单、投票、录结果、登记 drafting 后替补/缺人/放鸽子、结算、审计）
 - 迟到 / 放鸽子 / 掉线者 / 围观游客 / 手机微信用户
 - 赛季末查看者（总榜、荣誉、名人堂、战报、个人卡）
 
@@ -472,7 +486,7 @@ python scripts/check_public_config.py
 
 - 文档契约和实现一致，所有 P0 复核项已经回填并通过契约测试。
 - 新库、升级库、SQLite、Neon PG 均能从初始化到 S1 结算。
-- 报名、公示、投票、候补、出勤、选人、配对、比赛、缺人、结算、总榜、荣誉和运营审计全部可走通。
+- 报名、公示、投票、候补、本期名单、选人、配对、比赛、缺人、结算、总榜、荣誉和运营审计全部可走通。
 - 22 条称号均有实现和测试，积分流水可回放，重复请求不重复加分。
 - 公开接口没有好友代码、微信昵称、邀请码、token、口令、单向关系或模型敏感配置。
 - 前端通过移动端走查，超时倒计时以服务器时间为准。

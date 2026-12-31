@@ -313,7 +313,6 @@ def _status_counts(conn: Connection, table: str, season_id: int) -> dict[str, in
 _PERIOD_STATUS_LABELS = {
     "idle": "未发车",
     "boarding": "已发车",
-    "closed": "已关车门",
     "drafting": "选人中",
     "drafted": "选人完成",
     "settled": "已结算",
@@ -476,9 +475,9 @@ def _period_ops_roster(conn: Connection, period_id: int) -> dict[str, Any]:
 def _latest_period_summary(conn: Connection, season_id: int) -> dict[str, Any] | None:
     row = conn.execute(
         text(
-            "SELECT id, season_id, period_no, status, depart_epoch, close_epoch, "
-            "       reopen_epoch, clear_epoch, draft_epoch, boarding_seq, "
-            "       departed_at, closed_at, draft_started_at, drafted_at, "
+            "SELECT id, season_id, period_no, status, depart_epoch, "
+            "       clear_epoch, draft_epoch, boarding_seq, "
+            "       departed_at, draft_started_at, drafted_at, "
             "       settled_at, created_at "
             "  FROM periods WHERE season_id = :season_id "
             " ORDER BY period_no DESC, id DESC LIMIT 1"
@@ -523,6 +522,36 @@ def _latest_period_summary(conn: Connection, season_id: int) -> dict[str, Any] |
     return summary
 
 
+def _append_relock_todo(
+    items: list[dict[str, Any]], relock: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    if not isinstance(relock, dict) or not relock.get("allowed_stage"):
+        return items
+    if not relock.get("needed"):
+        return items
+    if relock.get("met"):
+        label = "重新锁定首轮名单并重新公示 24 小时"
+        blocked = False
+    else:
+        parts: list[str] = []
+        if relock.get("need_players"):
+            parts.append(f"还差 {relock['need_players']} 名有效报名者")
+        if relock.get("need_candidates"):
+            parts.append(f"还差 {relock['need_candidates']} 位愿意当话事人的候选")
+        label = "重新锁定首轮名单（当前人数不足：" + "；".join(parts) + "）"
+        blocked = True
+    items.append(
+        {
+            "key": "relock_initial_roster",
+            "label": label,
+            "blocked": blocked,
+            "need_players": relock.get("need_players", 0),
+            "need_candidates": relock.get("need_candidates", 0),
+        }
+    )
+    return items
+
+
 def _build_ops_todos(
     *,
     status: str | None,
@@ -531,6 +560,7 @@ def _build_ops_todos(
     pending_disputes: int,
     pending_reports: int,
     period: dict[str, Any] | None,
+    relock: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     if status is None:
         return [{"key": "init_season", "label": "初始化赛季（S1）", "blocked": False}]
@@ -544,16 +574,16 @@ def _build_ops_todos(
         return [
             {
                 "key": "close_registration",
-                "label": "关闭报名并进入分数公示"
+                "label": "锁定首轮名单并进入分数公示"
                 if not blocked
-                else "关闭报名（门槛未满足：" + "；".join(parts) + "）",
+                else "锁定首轮名单（门槛未满足：" + "；".join(parts) + "）",
                 "blocked": blocked,
                 "need_players": need_players,
                 "need_candidates": need_candidates,
             }
         ]
     if status == "score_public":
-        return [
+        items: list[dict[str, Any]] = [
             {"key": "lock_score", "label": "提前锁定公示分数", "blocked": False},
             {
                 "key": "review_disputes",
@@ -568,8 +598,28 @@ def _build_ops_todos(
                 "pending": pending_reports,
             },
         ]
+        return _append_relock_todo(items, relock)
     if status == "score_locked":
-        return [{"key": "open_vote", "label": "开启话事人投票", "blocked": False}]
+        blocked = need_players > 0 or need_candidates > 0
+        parts: list[str] = []
+        if need_players:
+            parts.append(f"还差 {need_players} 名有效报名者")
+        if need_candidates:
+            parts.append(f"还差 {need_candidates} 位愿意当话事人的候选")
+        items = [
+            {
+                "key": "open_vote",
+                "label": (
+                    "开启话事人投票"
+                    if not blocked
+                    else "开启话事人投票（首轮门槛未满足：" + "；".join(parts) + "）"
+                ),
+                "blocked": blocked,
+                "need_players": need_players,
+                "need_candidates": need_candidates,
+            }
+        ]
+        return _append_relock_todo(items, relock)
     if status == "captain_vote":
         return [{"key": "close_vote", "label": "关闭投票并统计", "blocked": False}]
     if status in ("captains_set", "ongoing"):
@@ -599,11 +649,39 @@ def _build_state(conn: Connection, now_ms: int) -> dict[str, Any]:
     season_id = int(season["id"]) if season is not None else None
     status = season.get("status") if season is not None else None
 
-    registered = (
+    total_registered = (
         queries.eligible_registered_players(conn, season_id) if season_id is not None else []
     )
+    registered = (
+        season_service.initial_vote_registered_players(conn, season)
+        if season is not None
+        else []
+    )
     candidates = (
-        queries.eligible_captain_candidates(conn, season_id) if season_id is not None else []
+        season_service.initial_vote_candidate_players(conn, season)
+        if season is not None
+        else []
+    )
+    current_candidates = (
+        queries.eligible_captain_candidates(conn, season_id)
+        if season_id is not None
+        else []
+    )
+    snapshot_ids = (
+        season_service.initial_vote_snapshot_ids(conn, season)
+        if season is not None
+        else None
+    )
+    initial_registered_ids = {int(r["id"]) for r in registered}
+    candidate_ids = {int(c["id"]) for c in candidates}
+    initial_total_ids = {int(r["id"]) for r in total_registered}
+    late_signup_count = (
+        len(initial_total_ids - snapshot_ids[0]) if snapshot_ids is not None else 0
+    )
+    missing_initial_count = (
+        max(0, len(snapshot_ids[0]) - len(initial_registered_ids))
+        if snapshot_ids is not None
+        else 0
     )
     excluded_count = 0
     if season_id is not None:
@@ -647,6 +725,43 @@ def _build_state(conn: Connection, now_ms: int) -> dict[str, Any]:
     period = _latest_period_summary(conn, season_id) if season_id is not None else None
     need_players = max(0, ops_service.MIN_REGISTERED_PLAYERS - len(registered))
     need_candidates = max(0, ops_service.MIN_CANDIDATES - len(candidates))
+    relock_need_players = max(
+        0, ops_service.MIN_REGISTERED_PLAYERS - len(total_registered)
+    )
+    relock_need_candidates = max(
+        0, ops_service.MIN_CANDIDATES - len(current_candidates)
+    )
+    round_exists = False
+    if season_id is not None:
+        round_exists = (
+            conn.execute(
+                text(
+                    "SELECT 1 FROM captain_vote_rounds "
+                    " WHERE season_id = :sid LIMIT 1"
+                ),
+                {"sid": season_id},
+            ).first()
+            is not None
+        )
+    relock_allowed_stage = (
+        status in ("score_public", "score_locked") and not round_exists
+    )
+    relock_met = (
+        relock_allowed_stage
+        and relock_need_players == 0
+        and relock_need_candidates == 0
+    )
+    relock = {
+        "allowed_stage": relock_allowed_stage,
+        "needed": bool(need_players > 0 or need_candidates > 0),
+        "met": relock_met,
+        "registered_count": len(total_registered),
+        "candidate_count": len(current_candidates),
+        "min_registered_players": ops_service.MIN_REGISTERED_PLAYERS,
+        "min_candidates": ops_service.MIN_CANDIDATES,
+        "need_players": relock_need_players,
+        "need_candidates": relock_need_candidates,
+    }
 
     excluded_ids: set[int] = set()
     declined_ids: set[int] = set()
@@ -730,7 +845,10 @@ def _build_state(conn: Connection, now_ms: int) -> dict[str, Any]:
             "created_at": r.get("created_at"),
             "excluded": int(r["id"]) in excluded_ids,
             "declined": int(r["id"]) in declined_ids,
-            "candidate": bool(r.get("willing_captain")) and int(r["id"]) not in excluded_ids,
+            "candidate": int(r["id"]) in candidate_ids,
+            "in_initial_roster": (
+                snapshot_ids is None or int(r["id"]) in snapshot_ids[0]
+            ),
         }
         for r in player_rows
     ]
@@ -740,9 +858,15 @@ def _build_state(conn: Connection, now_ms: int) -> dict[str, Any]:
         "status": status,
         "season": season,
         "league_url": season.get("league_url") if season is not None else None,
-        "signup_count": len(registered),
-        "candidate_count": len(candidates),
+        "signup_count": len(total_registered),
+        "season_signup_count": len(total_registered),
+        "initial_registered_count": len(registered),
+        "late_signup_count": late_signup_count,
+        "missing_initial_count": missing_initial_count,
         "registered_count": len(registered),
+        "candidate_count": len(candidates),
+        "initial_candidate_count": len(candidates),
+        "current_candidate_count": len(current_candidates),
         "excluded_candidate_count": excluded_count,
         "thresholds": {
             "min_registered_players": ops_service.MIN_REGISTERED_PLAYERS,
@@ -751,9 +875,12 @@ def _build_state(conn: Connection, now_ms: int) -> dict[str, Any]:
             "need_candidates": need_candidates,
             "met": need_players == 0 and need_candidates == 0,
         },
+        "relock": relock,
         "counts": {
-            "registered_players": len(registered),
+            "registered_players": len(total_registered),
+            "initial_registered_players": len(registered),
             "candidate_players": len(candidates),
+            "current_candidate_players": len(current_candidates),
             "excluded_candidates": excluded_count,
             "needs_review": needs_review,
             "title_defs": title_defs_count,
@@ -773,6 +900,7 @@ def _build_state(conn: Connection, now_ms: int) -> dict[str, Any]:
             pending_disputes=pending_disputes,
             pending_reports=pending_reports,
             period=period,
+            relock=relock,
         ),
         "recent_audit": audit.list_audit(conn, limit=10),
     }
@@ -835,6 +963,27 @@ def ops_close_registration(request: Request) -> dict[str, Any]:
     with db.write_connect() as conn:
         session.require_ops(conn, request)
         return season_service.close_registration(conn, now_ms=now_ms)
+
+
+@router.post("/ops/season/lock-initial-roster")
+def ops_lock_initial_roster(
+    request: Request, payload: Any = Body(default=None)
+) -> dict[str, Any]:
+    """Lock the initial roster, or re-lock before voting opens.
+
+    Re-locking from ``score_public`` / ``score_locked`` uses the current valid
+    registrants/candidates, resets the public window to 24 hours and preserves
+    registrations/raw relations/history/audit; explicit ``confirm:false`` is
+    rejected.  Voting/later stages cannot re-lock.
+    """
+    players.enforce_same_origin(request)
+    data = _body_or_empty(payload)
+    if "confirm" in data and data["confirm"] is not True:
+        raise _error(400, "重新锁定首轮名单需要明确确认（confirm=true）", "validation_error")
+    now_ms = clock.now_ms()
+    with db.write_connect() as conn:
+        session.require_ops(conn, request)
+        return season_service.lock_initial_roster(conn, now_ms=now_ms)
 
 
 @router.post("/ops/season/reopen-registration")

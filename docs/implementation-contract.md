@@ -1,5 +1,7 @@
 # 微企鹅杯 S1 · 实现契约（Phase 0 冻结）
 
+> **2026-12-30 P9.1 参与模型修订**：报名与本期参加解耦。`boarding` 是开放上车和排队状态，`start_draft` 是 4 位话事人最终确认并写入 `period_roster`、冻结名单的唯一入口。取消独立的 `closed` / `close` / `reopen` 用户动作。开始选人前允许普通玩家和话事人「跳车」、排队和新报名者按顺序补位，不需要审批。`drafting` 后名单冻结，缺人进入 `roster_changes` 和 FR-7.5 的四位话事人协商流程。
+
 > 所有开发 agent 只能依赖本文件与 `docs/requirements.md` / `docs/dev-plan.md`。契约变化由集成负责人审阅后统一修改，不允许单个 agent 私自改变。
 
 ## 1. 共享查询（`app/services/queries.py`）
@@ -12,12 +14,22 @@
 | `members(team_id, match_id)` | `period_teams.captain_id` ∪ `draft_picks(team_id)` 为 base − 在 `match.played_at` 之前/等于已登记的 `roster_changes(kind IN ('less_one','substitute'))` 的 `out_player` + 同条件的 `substitute.in_player`；`no_show` **永远不参与**成员集合（选人开始后话事人放鸽子的场次排除/补位，须按 FR-7.5 另登记 `substitute`/`less_one`，`out_player_id`=该话事人）；已打完场次不追溯；**结算只对 `done`/`forfeit` 调 `members()`**，`pending` 仅用于展示/预演 |
 | `acting_captains(period)` | 读 `period_captains` 表：当期在任 4 席（`source IN ('captain','acting')`），按 `seed_no` 排序 |
 
-## 2. 出勤 / 在任 4 席（`periods`）
+## 2. 每期名单 / 在任 4 席（`periods`）
 
-- `period_captain_presence(period_id, player_id, present, updated_at)`：正式与候补话事人都可写；缺行=不来。
-- 在任 4 席 = `present=1` 的 active 正式话事人优先（最多 4）+ 不足时按 `ranking` 顺位（第 5 → 第 6）取 `present=1` 的候补补足。
-- 每次 `depart`/`undepart`（drafting 前）重算：写 `period_captains(period_id, player_id, seed_no, source, replaced_player_id)`（`seed_no` 按在任 4 席 MMR 升序 + 同分抽签重排，当期生效），并在 `period_acting_captains` 追加 `fill`/`evict` 审计事件。`drafting` 后只读。
-- 快照生命周期：`close` 写 `period_roster`（role=captain 的 4 行与 `period_captains` 一一对应）→ `start_draft` 才创建 4 个 `period_teams`（`seed_no` 读 `period_captains`）；`reopen` 删 `period_roster` 回 `boarding`；`closed` 后换人只能 `reopen → 重算 → close`，**绝不直接改旧快照**。
+- `period_captain_presence(period_id, player_id, present, updated_at)`：正式与候补话事人都可写；缺行=未发车。
+- 在任 4 席 = `present=1` 的 本期正式话事人（发车后沿用该次发车身份）优先（最多 4）+ 不足时按 `ranking` 顺位（第 5 → 第 6）取 `present=1` 的候补补足。
+- 每次 影响在任席位的 `depart`/`undepart`/`jump`（drafting 前）重算：写 `period_captains(period_id, player_id, seed_no, source, replaced_player_id)`（`seed_no` 按在任 4 席 MMR 升序 + 同分抽签重排，当期生效），并在 `period_acting_captains` 追加 `fill`/`evict` 审计事件。`drafting` 后只读。
+- `idle` 可发车和撤回。4 席齐进入 `boarding`，此后即便满 20 人也可继续等待及排队。仅 `boarding` 可由两位在任者清车回 `idle`，清空队列、发车状态和当期席位，保留审计与递增的上车序号。
+- `boarding` 退出由当前席位判定。`leave` 只供排队者下车，`jump` 只供在任话事人和前 16 位宝可梦跳车。两者均清除本人上车行（含顶班时保留的行）和本期发车意愿，立即按顺序补位。`undepart` 仅供发车前撤回或未在任候补单独撤回顶班意愿。候补因系统调位离任时恢复原序号。操作与当前席位冲突返回 409，禁止将下车静默升级为跳车。
+- `boarding_events.action` 取 `board`、`leave`、`jump`。主动跳车留痕，选人前不写扣分、不写 `roster_changes`。`drafting` 起拒绝上述动作以及发车、撤回、清车。
+
+### 2.1 同一版名单确认（P9.1）
+
+1. `GET /api/period` 的 `period.id` 和 `period.draft_epoch` 标识当前期次与拟锁定名单版本。每位在任话事人点「锁定名单并开始选人」先看 4 位话事人、16 位宝可梦和单列的排队者。取消不计票。面板只读，用户核对期间不持有数据库锁。
+2. 拟锁定名单按种子排列在任话事人，按上车顺序取前 16 位有效宝可梦。所有影响名单的写路径（含资格变化、顶班、恢复）在同一事务内比较前后名单。成员、顺序或在任种子变化时递增 `draft_epoch`，旧票只作审计。成员离开再回来也不能恢复旧票。仅排队区变化、重复点击或读取无需重排种子或变更版本。
+3. `POST /api/period/start-draft` 必传打开面板时的 `{period_id, draft_epoch}`。缺参 400。PG 按赛季、期次顺序加行锁，SQLite 用 `BEGIN IMMEDIATE`。锁内复核赛季可写、期次、版本、`boarding`、在任权限和 4+16 个不同的有效身份。旧版或状态冲突 409，前端刷新并提示重新核对，不能静默换版重试。轮询发现换期或换版即作废旧面板。
+4. `period_actions` 按 `(period_id, action, epoch, captain_id)` 去重，仅计本版在任者。1–3 票维持 `boarding`。第 4 票同一事务写 20 行 `period_roster`、4 行 `period_teams`、1 行 `draft_state`，以锁内实际启动时间初始化首手计时，转 `drafting`。任一步失败整笔回滚。并发清车、跳车或重复确认按锁内状态处理，禁止重复启动或重置计时。
+5. SQLite 和 PostgreSQL 升级前备份。旧 `periods.status='closed'` 且尚未开选的期次回 `boarding`，保留队列、发车状态与历史审计，重算席位，移除该期预快照并作废旧票。旧 `boarding` 的开选票也须一次性作废。迁移幂等，已开选和已结算期次原样保留。旧 `close/reopen` 动作仅作历史记录，退役对应期次路由。投票关闭和首轮名单锁定各自独立。
 
 ## 3. 选人（`draft_state` / `draft_picks` / `draft_events`）
 
@@ -33,7 +45,7 @@
 - 状态机：原成员 `active→out` 一次；替补 `substitute_in→out` 一次；`in_player_id` 全期唯一（`WHERE in_player_id IS NOT NULL`）；`out_player_id` 唯一（`WHERE kind IN ('less_one','substitute')`）；不能重复/再入。
 - 结算成员集合按 `roster_changes.seq` 回放，`created_at <= match.played_at` 的变更对未开打/当时场次生效；登记前已打完场次按当时集合保留。
 - 替补 = 普通宝可梦身份（记宝可梦 track）。
-- **`no_show` 与成员集合正交**：`no_show` 只作提示/罚则触发（在任话事人 drafting 后 → 临阵脱逃 −7），**不改 `members()`**；要移除缺席者必须另登记 `substitute`（`out_player_id`=缺席者、`in_player_id`=替补）或 `less_one`（`out_player_id`=缺席者）。
+- **`no_show` 与成员集合正交**：`drafting` 前的主动跳车记录在 `boarding_events`，释放车位并触发排队自动补位，不写比赛成员变更；到开始选人仍未出现的无通知放鸽子可记录为 `no_show`，不改 `members()`。`drafting` 后若要移除缺席者，必须另登记 `substitute`（`out_player_id`=缺席者、`in_player_id`=替补）或 `less_one`（`out_player_id`=缺席者）。四位话事人共同决定方案，运营只记录决定和审计。
 
 ## 5. 比赛结果与称号口径
 

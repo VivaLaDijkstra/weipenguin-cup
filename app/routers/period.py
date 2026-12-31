@@ -1,18 +1,21 @@
-"""Period attendance routes (P2-A).
+"""Period roster routes (P2-A / P9.1).
 
 Routes are declared without the ``/api`` prefix; :mod:`app.main` registers
 this router under ``/api`` (same convention as :mod:`app.routers.season`):
 
 - ``GET  /api/period``              — public period state (see
   :mod:`app.services.period` for the full payload contract)
-- ``POST /api/period/board``        — registered pokemon joins the boarding list
-- ``POST /api/period/leave``        — registered pokemon leaves the list
+- ``POST /api/period/board``        — registered pokemon joins the boarding list (boarding)
+- ``POST /api/period/leave``        — queued pokemon 下车 (boarding only)
+- ``POST /api/period/jump``         — seated captain or top-16 pokemon 跳车 (boarding)
 - ``POST /api/period/depart``       — formal / substitute captain present=1
-- ``POST /api/period/undepart``     — formal / substitute captain present=0
-- ``POST /api/period/close``        — 4/4 seated captains (>=16 pokemon)
-- ``POST /api/period/reopen``       — 3/4 seated captains (closed -> boarding)
-- ``POST /api/period/clear``        — 2/4 seated captains (-> idle)
-- ``POST /api/period/start-draft``  — 4/4 seated captains (closed -> drafting)
+- ``POST /api/period/undepart``     — pre-launch withdrawal / non-seated substitute
+- ``POST /api/period/clear``        — 2/4 seated captains (boarding -> idle)
+- ``POST /api/period/start-draft``  — same-version 4/4 confirm (boarding -> drafting, body
+  ``{period_id, draft_epoch}`` required)
+
+The retired ``/period/close`` and ``/period/reopen`` routes deliberately no
+longer exist (P9.1).
 
 Every write endpoint requires a logged-in eligible player session
 (``session.require_player`` -> 401), enforces same-origin, and applies the
@@ -104,6 +107,11 @@ def post_leave_endpoint(request: Request) -> dict[str, Any]:
     return _run_write(request, period_service.leave)
 
 
+@router.post("/period/jump")
+def post_jump_endpoint(request: Request) -> dict[str, Any]:
+    return _run_write(request, period_service.jump)
+
+
 @router.post("/period/depart")
 def post_depart_endpoint(request: Request) -> dict[str, Any]:
     return _run_write(request, period_service.depart)
@@ -114,21 +122,31 @@ def post_undepart_endpoint(request: Request) -> dict[str, Any]:
     return _run_write(request, period_service.undepart)
 
 
-@router.post("/period/close")
-def post_close_endpoint(request: Request) -> dict[str, Any]:
-    return _run_write(request, period_service.close_period)
-
-
-@router.post("/period/reopen")
-def post_reopen_endpoint(request: Request) -> dict[str, Any]:
-    return _run_write(request, period_service.reopen_period)
-
-
 @router.post("/period/clear")
 def post_clear_endpoint(request: Request) -> dict[str, Any]:
     return _run_write(request, period_service.clear_period)
 
 
+async def _read_optional_json(request: Request) -> Any:
+    """Read JSON body without turning missing/invalid JSON into a 422."""
+    raw = await request.body()
+    if not raw:
+        return None
+    try:
+        import json
+
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 @router.post("/period/start-draft")
-def post_start_draft_endpoint(request: Request) -> dict[str, Any]:
-    return _run_write(request, period_service.start_draft)
+async def post_start_draft_endpoint(request: Request) -> dict[str, Any]:
+    payload = await _read_optional_json(request)
+
+    def _action(conn: Connection, player_id: int, now_ms: int | None) -> dict[str, Any]:
+        return period_service.start_draft(
+            conn, player_id, now_ms, payload=payload
+        )
+
+    return _run_write(request, _action)

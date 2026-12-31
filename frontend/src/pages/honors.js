@@ -193,7 +193,7 @@ export async function renderHonors(view, ctx) {
       "p",
       { class: "actions-row" },
       link("/standings", "查看排行榜 →", { class: "btn btn-ghost btn-small" }),
-      link("/bracket", "查看分组与对阵 →", { class: "btn btn-ghost btn-small" }),
+      link("/bracket", "看对阵 →", { class: "btn btn-ghost btn-small" }),
     ),
   );
 
@@ -349,15 +349,11 @@ export async function renderHonors(view, ctx) {
   }
 
   function updatePollNote() {
-    footnote.textContent = isHonorsTerminal(data)
-      ? "本页只读；赛季已结束，不再自动刷新。"
-      : `本页只读 · 每 ${Math.round(HONORS_POLL_MS / 1000)} 秒自动刷新（后台暂停）。`;
+    footnote.textContent = "本页只读。";
   }
 
   function updatePollError() {
-    pollHost.textContent = pollError
-      ? `状态刷新中…（网络异常，将自动重试：${pollError}）`
-      : "";
+    pollHost.textContent = pollError ? "更新失败 · 重试" : "";
   }
 
   // ---------- 单个荣誉卡片 ----------

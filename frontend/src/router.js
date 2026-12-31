@@ -6,15 +6,15 @@ export const FOOTER_NOTICE = "群友自己玩的，纯图个乐 · 不收费 · 
 // SPA 路由表：精确匹配；带 prefix: true 的条目匹配其子路径（如 /report/:id、/ops/*）。
 // page 字段对应 src/pages/index.js 中的页面渲染器；未实现的页面渲染「页面建设中」。
 export const ROUTES = {
-  "/": { title: "赛事大厅", page: "home" },
+  "/": { title: "首页", page: "home" },
   "/signup": { title: "报名", page: "signup" },
   "/login": { title: "登录", page: "login" },
   "/me": { title: "我的报名", page: "me" },
   "/scoreboard": { title: "分数公示与异议", page: "scoreboard" },
   "/vote": { title: "投票选话事人", page: "vote" },
-  "/period": { title: "本期出勤", page: "period" },
-  "/draft": { title: "选人页", page: "draft" },
-  "/bracket": { title: "分组与对阵", page: "bracket" },
+  "/period": { title: "本期名单", page: "period" },
+  "/draft": { title: "选人", page: "draft" },
+  "/bracket": { title: "对阵", page: "bracket" },
   "/standings": { title: "排行榜", page: "standings" },
   "/report": { title: "单局战报", prefix: true, page: "report" },
   "/grudges": { title: "恩怨板", page: "grudges" },

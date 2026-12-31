@@ -100,23 +100,265 @@ def upgrade_sqlite_columns(path: Path) -> list[str]:
     return changes
 
 
+def upgrade_sqlite_boarding_events(path: Path) -> bool:
+    """Rebuild old boarding_events table when its CHECK lacks ``jump``.
+
+    SQLite cannot alter a CHECK constraint in place; rebuild the table
+    atomically and preserve existing rows/indexes. Returns True if rebuilt.
+    """
+    conn = sqlite3.connect(str(path))
+    try:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='boarding_events'"
+        ).fetchone()
+        if row is None or not row[0] or "'jump'" in row[0]:
+            return False
+        conn.executescript(
+            """
+            BEGIN;
+            CREATE TABLE boarding_events_p9_new (
+              id         INTEGER PRIMARY KEY AUTOINCREMENT,
+              period_id  INTEGER NOT NULL REFERENCES periods(id),
+              player_id  INTEGER NOT NULL REFERENCES players(id),
+              action     TEXT    NOT NULL CHECK (action IN ('board','leave','jump')),
+              seq        BIGINT  NOT NULL,
+              created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
+            );
+            INSERT INTO boarding_events_p9_new (id, period_id, player_id, action, seq, created_at)
+              SELECT id, period_id, player_id, action, seq, created_at FROM boarding_events;
+            DROP TABLE boarding_events;
+            ALTER TABLE boarding_events_p9_new RENAME TO boarding_events;
+            CREATE INDEX IF NOT EXISTS idx_boarding_events_period_seq
+              ON boarding_events(period_id, seq);
+            COMMIT;
+            """
+        )
+        return True
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
+
+
+def _periods_legacy_schema(conn: sqlite3.Connection) -> str | None:
+    """Return the old periods DDL when the DB predates P9.1."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='periods'"
+    ).fetchone()
+    if row is None or not row[0]:
+        return None
+    ddl = row[0]
+    if "'closed'" in ddl or "close_epoch" in ddl or "closed_at" in ddl:
+        return ddl
+    return None
+
+
+def upgrade_sqlite_periods_v91(path: Path) -> list[int]:
+    """P9.1 SQLite upgrade.
+
+    - Rebuild the ``periods`` table to drop ``closed`` / ``close_epoch`` /
+      ``reopen_epoch`` / ``closed_at`` and update the status CHECK.
+    - Old ``periods.status='closed'`` (not yet drafting) -> ``boarding``,
+      preserve queue/depart state/history, delete any pre-snapshot
+      ``period_roster`` rows.
+    - Invalidate old ``start_draft`` votes for old ``boarding``/``closed``
+      periods (bump ``draft_epoch`` once) while leaving ``drafting`` /
+      ``drafted`` / ``settled`` periods untouched.
+    - Idempotent: once the table has no legacy markers this is a no-op.
+    Returns migrated old closed period ids for a post-init seat recalculation.
+    """
+    conn = sqlite3.connect(str(path))
+    migrated_closed: list[int] = []
+    try:
+        if _periods_legacy_schema(conn) is None:
+            return migrated_closed
+        migrated_closed = [
+            int(r[0])
+            for r in conn.execute(
+                "SELECT id FROM periods WHERE status = 'closed' ORDER BY id"
+            ).fetchall()
+        ]
+        tables = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        cleanup_sql = ""
+        if "period_roster" in tables:
+            cleanup_sql += """
+            DELETE FROM period_roster
+             WHERE period_id IN (SELECT id FROM periods WHERE status = 'closed');
+            """
+        if "period_actions" in tables:
+            cleanup_sql += """
+            DELETE FROM period_actions
+             WHERE action = 'start_draft'
+               AND period_id IN (
+                 SELECT id FROM periods WHERE status IN ('boarding','closed')
+               );
+            """
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.executescript(
+            """
+            BEGIN;
+            """
+            + cleanup_sql
+            + """
+            UPDATE periods
+               SET status = 'boarding'
+             WHERE status = 'closed';
+            UPDATE periods
+               SET draft_epoch = draft_epoch + 1
+             WHERE status = 'boarding';
+            CREATE TABLE periods_p91_new (
+              id               INTEGER PRIMARY KEY AUTOINCREMENT,
+              season_id        INTEGER NOT NULL REFERENCES seasons(id),
+              period_no        INTEGER NOT NULL CHECK (period_no >= 1),
+              status           TEXT    NOT NULL DEFAULT 'idle'
+                               CHECK (status IN ('idle','boarding','drafting','drafted','settled')),
+              depart_epoch     INTEGER NOT NULL DEFAULT 0,
+              clear_epoch      INTEGER NOT NULL DEFAULT 0,
+              draft_epoch      INTEGER NOT NULL DEFAULT 0,
+              boarding_seq     INTEGER NOT NULL DEFAULT 0,
+              departed_at      TEXT,
+              draft_started_at TEXT,
+              drafted_at       TEXT,
+              settled_at       TEXT,
+              created_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00','now')),
+              UNIQUE (season_id, period_no)
+            );
+            INSERT INTO periods_p91_new
+              (id, season_id, period_no, status, depart_epoch, clear_epoch,
+               draft_epoch, boarding_seq, departed_at, draft_started_at,
+               drafted_at, settled_at, created_at)
+            SELECT id, season_id, period_no, status, depart_epoch, clear_epoch,
+                   draft_epoch, boarding_seq, departed_at, draft_started_at,
+                   drafted_at, settled_at, created_at
+              FROM periods;
+            DROP TABLE periods;
+            ALTER TABLE periods_p91_new RENAME TO periods;
+            COMMIT;
+            """
+        )
+        return migrated_closed
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+        except sqlite3.Error:
+            pass
+        conn.close()
+
+
+def _recalc_migrated_closed_seats(path: Path, period_ids: list[int]) -> None:
+    """Recalculate acting 4 seats for migrated old-closed periods via app service."""
+    if not period_ids:
+        return
+    try:
+        from sqlalchemy import text
+
+        from app import db as app_db
+        from app.services import period as period_service
+    except Exception:
+        return
+    url = f"sqlite:///{path}"
+    now_db = (
+        __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+        .isoformat(timespec="microseconds")
+    )
+    with app_db.connect(url) as conn:
+        with app_db.write_tx(conn):
+            for pid in period_ids:
+                row = conn.execute(
+                    text("SELECT season_id, status FROM periods WHERE id = :pid"),
+                    {"pid": int(pid)},
+                ).mappings().first()
+                if row is None or row["status"] != "boarding":
+                    continue
+                period_service.recompute_seats_without_version_bump(
+                    conn, int(pid), int(row["season_id"]), now_db
+                )
+
+
 def migrate_sqlite(path: Path) -> str:
     if path.exists():
         changes = upgrade_sqlite_columns(path)
         if changes:
             print("已补齐旧表缺失列：" + ", ".join(changes))
+        if upgrade_sqlite_boarding_events(path):
+            print("已升级 boarding_events.action（新增 jump）")
+        migrated_closed = upgrade_sqlite_periods_v91(path)
+        if migrated_closed:
+            print(
+                "已升级 periods P9.1（closed→boarding，作废旧开选票）："
+                + ", ".join(str(x) for x in migrated_closed)
+            )
+    else:
+        migrated_closed = []
     result = init_lib._init_via_app_db(path)
     if result is None:
         print("提示：未加载到 app.db.init_db，直接执行 db/schema.sql", file=sys.stderr)
         result = init_lib._init_sqlite_direct(path)
+    _recalc_migrated_closed_seats(path, migrated_closed)
     return result
 
 
 def migrate_postgres(engine) -> str:
     sql = MIGRATION_POSTGRES.read_text(encoding="utf-8")
+    migrated_closed: list[int] = []
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        from sqlalchemy import text
+
+        has_old = conn.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                " WHERE table_schema = current_schema() AND table_name = 'periods' "
+                "   AND column_name IN ('close_epoch','reopen_epoch','closed_at'))"
+            )
+        ).scalar()
+        if has_old:
+            migrated_closed = [
+                int(r[0])
+                for r in conn.execute(
+                    text("SELECT id FROM periods WHERE status = 'closed' ORDER BY id")
+                ).fetchall()
+            ]
         raw = conn.connection.driver_connection
         raw.execute(sql, prepare=False)
+    if migrated_closed:
+        try:
+            from datetime import datetime, timezone
+
+            from sqlalchemy import text
+
+            from app.services import period as period_service
+
+            now_db = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+            with engine.begin() as conn:
+                for pid in migrated_closed:
+                    row = conn.execute(
+                        text("SELECT season_id, status FROM periods WHERE id = :pid"),
+                        {"pid": int(pid)},
+                    ).mappings().first()
+                    if row is None or row["status"] != "boarding":
+                        continue
+                    period_service.recompute_seats(
+                        conn, int(pid), int(row["season_id"]), now_db
+                    )
+        except Exception as exc:  # pragma: no cover - PG optional environment
+            print(f"提示：PG 迁移后席位重算失败（可手动重算）：{exc}", file=sys.stderr)
     return str(engine.url.render_as_string(hide_password=True))
 
 

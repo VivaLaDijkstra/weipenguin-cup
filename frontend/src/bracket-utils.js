@@ -180,14 +180,8 @@ export function bracketPeriodErrorMessage(period, status = 0) {
 }
 
 /** 页面底部轮询说明（归档期次不自动刷新）。 */
-export function bracketPollNote(data) {
-  if (isBracketArchived(data)) {
-    return "本页只读：赛果由运营录入/修改；往期归档不自动刷新。";
-  }
-  if (isBracketTerminal(data)) {
-    return "本页只读：赛果由运营录入/修改；赛季/本期已结束，不再自动刷新。";
-  }
-  return `本页只读：赛果由运营录入/修改 · 每 ${Math.round(BRACKET_POLL_MS / 1000)} 秒自动刷新（后台暂停）。`;
+export function bracketPollNote(_data) {
+  return "本页只读：赛果由运营录入/修改。";
 }
 
 function numOr(value, fallback) {
@@ -325,7 +319,7 @@ export function teamSpInfo(team) {
   };
 }
 
-/** 种子 → 队名；有队伍/话事人信息时附带话事人昵称。 */
+/** 种子 → 队名；优先话事人昵称队名（如「铅笔队」），无昵称时退回序号。 */
 export function seedTeamLabel(seedNo, teams = []) {
   if (seedNo === null || seedNo === undefined || seedNo === "") return "待定";
   const n = Number(seedNo);
@@ -334,7 +328,7 @@ export function seedTeamLabel(seedNo, teams = []) {
     (t) => t && Number(t.seed_no) === n,
   );
   const cap = team ? teamCaptainName(team) : "";
-  return cap ? `${n} 号种子队（${cap}）` : `${n} 号种子队`;
+  return cap ? `${cap}队` : `${n} 号队`;
 }
 
 export function formatPairingPair(pair, teams = []) {
@@ -342,7 +336,7 @@ export function formatPairingPair(pair, teams = []) {
   return `${seedTeamLabel(pair[0], teams)} vs ${seedTeamLabel(pair[1], teams)}`;
 }
 
-/** 方案 pairs: [[1,2],[3,4]] → "1 号种子队（甲） vs 2 号种子队（乙） · 3 号种子队（丙） vs 4 号种子队（丁）"。 */
+/** 方案 pairs: [[1,2],[3,4]] → "甲队 vs 乙队 · 丙队 vs 丁队"。 */
 export function formatPairingPairs(pairs, teams = []) {
   const list = Array.isArray(pairs) ? pairs : [];
   return list
@@ -483,7 +477,7 @@ export const MATCH_STATUS_LABELS = Object.freeze({
   pending: "待进行",
   done: "已完成",
   forfeit: "判负",
-  void: "重赛占位（不计分）",
+  void: "本场作废 · 不计分",
 });
 
 export function matchStatusLabel(status) {
@@ -527,10 +521,8 @@ function briefTeamLabel(info) {
     info.captain && typeof info.captain === "object" && info.captain.nickname
       ? String(info.captain.nickname)
       : "";
-  if (seedNo !== null) {
-    return cap ? `${seedNo} 号种子队（${cap}）` : `${seedNo} 号种子队`;
-  }
-  if (cap) return cap;
+  if (cap) return `${cap}队`;
+  if (seedNo !== null) return `${seedNo} 号队`;
   return "";
 }
 
@@ -596,10 +588,8 @@ export function winnerTeamLabel(match, teams = []) {
   if (team) {
     const seedNo = nonNegativeIntOrNull(team.seed_no);
     const cap = teamCaptainName(team);
-    if (seedNo !== null) {
-      return cap ? `${seedNo} 号种子队（${cap}）` : `${seedNo} 号种子队`;
-    }
-    if (cap) return cap;
+    if (cap) return `${cap}队`;
+    if (seedNo !== null) return `${seedNo} 号队`;
   }
   return `队 #${winner}`;
 }
@@ -622,7 +612,7 @@ export function matchDetailLines(match) {
     lines.push("判负记录：负方弃权/判负，胜方按判负结果晋级或夺冠。");
   }
   if (match.status === "void") {
-    lines.push("重赛占位（不计分）：须改回已完成/判负后才能结算。");
+    lines.push("本场作废 · 不计分。");
   }
   const dotaId = match.dota_match_id;
   if (dotaId !== null && dotaId !== undefined && String(dotaId).trim() !== "") {
@@ -748,5 +738,150 @@ export function emptyStateInfo(data) {
     title: "对阵尚未生成",
     text: "本期选人已完成，但配对方案与比赛对阵尚未生成；正常会在选人完成后自动生成，请稍后刷新。",
     links,
+  };
+}
+
+/** 行级 "我" 判定（bracket.js 复用，避免各页重复实现）。 */
+export function isMeRow(row, myId) {
+  return (
+    myId !== null &&
+    myId !== undefined &&
+    row &&
+    row.player_id !== undefined &&
+    row.player_id !== null &&
+    Number(row.player_id) === Number(myId)
+  );
+}
+
+/** 从公开 bracket payload 的队伍/成员中定位当前登录者的队伍。 */
+export function findMyTeam(data, myId) {
+  if (!data || myId === null || myId === undefined) return null;
+  const mid = Number(myId);
+  if (!Number.isFinite(mid)) return null;
+  const teams = Array.isArray(data.teams) ? data.teams : [];
+  for (const team of teams) {
+    if (!team || typeof team !== "object") continue;
+    const cap = team.captain && typeof team.captain === "object" ? team.captain : null;
+    const capId = cap && cap.player_id !== undefined && cap.player_id !== null
+      ? Number(cap.player_id)
+      : team.captain_id !== undefined && team.captain_id !== null
+        ? Number(team.captain_id)
+        : null;
+    if (capId === mid) {
+      return {
+        team,
+        team_id: team.team_id ?? team.id ?? null,
+        seed_no: team.seed_no ?? null,
+        role: "captain",
+        member: cap,
+      };
+    }
+    const members = Array.isArray(team.members) ? team.members : [];
+    for (const member of members) {
+      if (!member || typeof member !== "object") continue;
+      if (Number(member.player_id) !== mid) continue;
+      const captain = member.role === "captain" || member.is_captain === true;
+      return {
+        team,
+        team_id: team.team_id ?? team.id ?? null,
+        seed_no: team.seed_no ?? null,
+        role: captain ? "captain" : "member",
+        member,
+      };
+    }
+  }
+  return null;
+}
+
+/** 某场比赛是否包含指定队伍（team_id 优先，缺失时用 seed_no 兜底）。 */
+export function matchInvolvesTeam(match, myTeam) {
+  if (!match || !myTeam) return false;
+  const tid = myTeam.team_id;
+  const seed = myTeam.seed_no;
+  for (const side of ["a", "b"]) {
+    const direct = side === "a" ? match.team_a : match.team_b;
+    if (tid !== null && tid !== undefined && direct !== null && direct !== undefined) {
+      if (Number(direct) === Number(tid)) return true;
+    }
+    const info = side === "a" ? match.team_a_info : match.team_b_info;
+    if (
+      info &&
+      seed !== null &&
+      seed !== undefined &&
+      info.seed_no !== null &&
+      info.seed_no !== undefined &&
+      Number(info.seed_no) === Number(seed)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function matchSideForTeam(match, myTeam) {
+  if (!match || !myTeam) return null;
+  const tid = myTeam.team_id;
+  const seed = myTeam.seed_no;
+  for (const side of ["a", "b"]) {
+    const direct = side === "a" ? match.team_a : match.team_b;
+    if (tid !== null && tid !== undefined && direct !== null && direct !== undefined) {
+      if (Number(direct) === Number(tid)) return side;
+    }
+    const info = side === "a" ? match.team_a_info : match.team_b_info;
+    if (
+      info &&
+      seed !== null &&
+      seed !== undefined &&
+      info.seed_no !== null &&
+      info.seed_no !== undefined &&
+      Number(info.seed_no) === Number(seed)
+    ) {
+      return side;
+    }
+  }
+  return null;
+}
+
+/** 我队下一场待进行比赛（可能不同于全局 next_match）。 */
+export function myTeamNextMatch(data, myId) {
+  const myTeam = findMyTeam(data, myId);
+  if (!myTeam) return null;
+  const matches = orderedMatches(data);
+  return (
+    matches.find(
+      (m) => m && m.status === "pending" && matchInvolvesTeam(m, myTeam),
+    ) || null
+  );
+}
+
+export function matchAnchorId(match) {
+  if (!match) return "bracket-matches";
+  if (match.id !== null && match.id !== undefined) return `match-${match.id}`;
+  if (match.stage && match.slot !== null && match.slot !== undefined) {
+    return `match-${match.stage}-${match.slot}`;
+  }
+  if (match.stage) return `match-${match.stage}`;
+  return "bracket-matches";
+}
+
+/**
+ * 对阵页主入口文案：有我队下一场 → 看我队对阵（定位到该场）；否则按实
+ * 显示「看对阵」。游客 / 未入队 / 已淘汰均回落到全局赛程。
+ */
+export function myTeamCta(data, myId) {
+  const next = myTeamNextMatch(data, myId);
+  if (next) {
+    return {
+      label: "看我队对阵",
+      target: "match",
+      matchId: next.id ?? null,
+      anchor: matchAnchorId(next),
+    };
+  }
+  return {
+    label: "看对阵",
+    target: "matches",
+    matchId: null,
+    anchor: "bracket-matches",
   };
 }

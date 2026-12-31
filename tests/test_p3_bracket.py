@@ -767,7 +767,7 @@ def test_create_matches_repair_and_closed_period_skips(
 
     # Periods outside drafting/drafted are skipped without writing anything.
     closed = _seed_draft_setup(
-        period_status="closed",
+        period_status="boarding",
         period_no=2,
         team_sp=(1, 2, 3, 4),
         with_draft_state=False,
@@ -874,6 +874,7 @@ def test_get_bracket_read_model_and_privacy(
         assert team["captain"]["player_id"] == captain_id
         assert team["captain"]["nickname"] == f"话事人{idx + 1:02d}"
         assert team["captain"]["sp"] == [10, 5, 5, 10][idx]
+        assert isinstance(team["captain"]["mmr"], int)
         assert len(team["members"]) == 5
         first = team["members"][0]
         assert first["player_id"] == captain_id
@@ -881,10 +882,12 @@ def test_get_bracket_read_model_and_privacy(
         assert first["is_captain"] is True
         assert first["nickname"] == f"话事人{idx + 1:02d}"
         assert first["sp"] == [10, 5, 5, 10][idx]
+        assert isinstance(first["mmr"], int)
         assert first["positions"] == [1, 2, 3]
         pokemon_members = team["members"][1:]
         assert all(m["role"] == "pokemon" and m["is_captain"] is False for m in pokemon_members)
         assert all(m["sp"] is not None for m in pokemon_members)
+        assert all(isinstance(m["mmr"], int) for m in pokemon_members)
         assert all(m["positions"] == [1, 2, 3, 4, 5] for m in pokemon_members)
     # Seed 1 (snake picks 1,8,9,16) gets pokemon indices 0,7,8,15.
     seed1_pokemon = [m["player_id"] for m in teams[0]["members"][1:]]

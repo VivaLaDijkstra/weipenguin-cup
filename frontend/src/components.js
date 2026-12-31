@@ -470,11 +470,11 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
     name: "mmr",
     inputmode: "numeric",
     autocomplete: "off",
-    placeholder: "例如 4850",
+    placeholder: "例如 1500",
     value: v.mmr !== null && v.mmr !== undefined ? String(v.mmr) : "",
   });
   const mmrField = field("天梯分（MMR）", mmrInput, {
-    hint: "必填整数；须为本人主账号（大号）当前天梯分，必须已出分（不接受小号 / 借号）。",
+    hint: "必填整数；须为本人主账号（大号）当前天梯分，必须已出分（不接受小号 / 借号）。分数只作分组参考，不是报名门槛；低分也欢迎报名，话事人由大家投票选出，与分数高低无关。",
   });
   errorMap.mmr = mmrField;
   container.append(mmrField);

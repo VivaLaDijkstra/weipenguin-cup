@@ -9,7 +9,6 @@ Cookies
   polling (GET) never writes to the DB.
 - ``ops_session``: 43-char URL-safe token, sha256 hex in ``ops_sessions``
   (12-hour TTL).  Ops routers use ``Path=/api/ops``.
-- ``invite``: invite-code gate cookie (set by ``POST /api/invite``).
 
 Write helpers (``issue_*_session``, ``touch_player_session``) execute plain
 SQL on the given connection: callers must run them inside
@@ -19,7 +18,6 @@ the surrounding write.
 from __future__ import annotations
 
 import hashlib
-import hmac
 import secrets
 from datetime import datetime, timezone
 
@@ -31,13 +29,11 @@ from app import clock, config
 
 PLAYER_SESSION_COOKIE = "player_session"
 OPS_SESSION_COOKIE = "ops_session"
-INVITE_COOKIE = "invite"
 
 PLAYER_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
 #: Renew only when remaining TTL is strictly below this many seconds (3 days).
 PLAYER_SESSION_RENEW_WINDOW_SECONDS = 3 * 24 * 60 * 60
 OPS_SESSION_TTL_SECONDS = 12 * 60 * 60
-INVITE_COOKIE_TTL_SECONDS = 7 * 24 * 60 * 60
 
 #: Token entropy: 32 random bytes -> 43 URL-safe characters.
 _TOKEN_BYTES = 32
@@ -278,13 +274,4 @@ def clear_session_cookie(response, name: str, path: str = "/") -> None:
         httponly=True,
         samesite="lax",
         secure=_cookie_secure(),
-    )
-
-
-def invite_matches(provided: str | None, expected: str) -> bool:
-    """Constant-time invite-code comparison (after trimming whitespace)."""
-    if not isinstance(provided, str):
-        return False
-    return hmac.compare_digest(
-        provided.strip().encode("utf-8"), expected.strip().encode("utf-8")
     )

@@ -7,14 +7,12 @@ import {
   button,
   card,
   clearFieldError,
-  field,
   link,
   loadErrorNode,
   skeletonView,
   messageArea,
   notice,
   pageHeading,
-  setFieldError,
   showToast,
 } from "../components.js";
 import {
@@ -61,23 +59,6 @@ export async function renderSignup(view, ctx) {
   const fields = buildProfileFields({ mode: "signup", values: {} });
   form.append(fields.node);
 
-  // 仅当部署方配置了邀请码（/api/home 返回 invite_required）时才显示该字段；
-  // 不泄露、不提示任何邀请码内容。
-  let inviteInput = null;
-  let inviteField = null;
-  if (home.invite_required) {
-    inviteInput = el("input", {
-      type: "text",
-      name: "invite_code",
-      autocomplete: "off",
-      placeholder: "群内发放的邀请码",
-    });
-    inviteField = field("邀请码", inviteInput, {
-      hint: "本次报名需要邀请码；填错或失效会提示。提交时会先校验并记住邀请码。",
-    });
-    form.append(inviteField);
-  }
-
   // 输入/勾选时清除该字段的旧校验错误与顶部旧提示（避免已填合法值仍显示红字）。
   const clearOnEdit = (ev) => {
     const holder =
@@ -108,31 +89,20 @@ export async function renderSignup(view, ctx) {
     msg.clear();
     const raw = fields.read();
     const check = validateSignupForm(raw);
-    const invite = inviteInput ? inviteInput.value.trim() : "";
-    const inviteError = inviteField && !invite ? "请填写邀请码" : "";
     fields.setErrors(check.errors);
-    if (inviteField) setFieldError(inviteField, inviteError);
-    if (!check.ok || inviteError) {
-      const errText = inviteError && check.ok ? inviteError : firstErrorMessage(check.errors);
-      if (inviteError && check.ok) {
-        inviteField.scrollIntoView({ behavior: "smooth", block: "center" });
-        if (typeof inviteInput.focus === "function") inviteInput.focus({ preventScroll: true });
-      }
+    if (!check.ok) {
+      const errText = firstErrorMessage(check.errors);
       msg.show(errText, "error");
       showToast(errText, "error");
       return;
     }
 
     const payload = { ...check.payload, password_confirm: raw.password_confirm };
-    if (invite) payload.invite_code = invite;
 
     submitting = true;
     submitBtn.disabled = true;
     submitBtn.textContent = "提交中…";
     try {
-      if (invite) {
-        await api.post("/api/invite", { invite });
-      }
       await api.post("/api/signup", payload);
       await ctx.refreshSession().catch(() => {});
       const successText = "报名成功！欢迎参加微企鹅杯 S1。";
@@ -143,11 +113,7 @@ export async function renderSignup(view, ctx) {
       const message = errorMessage(err);
       msg.show(message, "error");
       showToast(message, "error");
-      if (inviteField && /邀请码/.test(message)) {
-        setFieldError(inviteField, message);
-        inviteField.scrollIntoView({ behavior: "smooth", block: "center" });
-        if (typeof inviteInput.focus === "function") inviteInput.focus({ preventScroll: true });
-      } else if (msg.node && typeof msg.node.scrollIntoView === "function") {
+      if (msg.node && typeof msg.node.scrollIntoView === "function") {
         msg.node.scrollIntoView({ behavior: "smooth", block: "center" });
       }
       submitting = false;

@@ -30,7 +30,7 @@
 
 - 模型供应商、服务地址、模型名和密钥只从服务端环境变量读取。代码、配置、文档、测试、提交说明和检查规则都不能写入真实值。
 - 视觉审核配置只允许通过 `VISION_*` 环境变量读取。测试使用虚构域名和模拟响应。
-- 不把截图、好友代码、微信昵称、邀请码、session token、运营口令写入公开接口、日志或审计 payload。
+- 不把截图、好友代码、微信昵称、session token、运营口令写入公开接口、日志或审计 payload。
 - 首次使用仓库时执行 `git config --local core.hooksPath .githooks`。每次提交前运行 `python scripts/check_public_config.py`，只报告可疑位置，不在消息里复述敏感原文。
 
 ### 1.3 领域契约冻结
@@ -108,7 +108,7 @@
 
 ### P1-A 报名、登录和玩家资料
 
-- **任务**：邀请码门槛、密码哈希、玩家 session、报名表、允许变更的资料字段、公开/私密字段白名单。
+- **任务**：密码哈希、玩家 session、报名表、允许变更的资料字段、公开/私密字段白名单。
 - **依赖**：P0-B、P0-C。
 - **文件边界**：`app/routers/pages.py`、`app/routers/season.py`、`app/session.py`、玩家资料 service、`frontend/src/signup.*`、`frontend/src/login.*`、`frontend/src/me.*`。
 - **验收**：TC-01–03、TC-38；公开接口不返回好友代码、微信昵称或密码材料。
@@ -342,7 +342,6 @@ CC 每合入一个 agent 都要：
 
 ### 10.1 玩家公开/登录
 
-- `POST /api/invite`
 - `POST /api/signup`
 - `POST /api/login`
 - `POST /api/logout`
@@ -488,7 +487,7 @@ python scripts/check_public_config.py
 - 新库、升级库、SQLite、Neon PG 均能从初始化到 S1 结算。
 - 报名、公示、投票、候补、本期名单、选人、配对、比赛、缺人、结算、总榜、荣誉和运营审计全部可走通。
 - 22 条称号均有实现和测试，积分流水可回放，重复请求不重复加分。
-- 公开接口没有好友代码、微信昵称、邀请码、token、口令、单向关系或模型敏感配置。
+- 公开接口没有好友代码、微信昵称、token、口令、单向关系或模型敏感配置。
 - 前端通过移动端走查，超时倒计时以服务器时间为准。
 - 后端、前端、公开配置检查、SQLite/PG smoke test 和 Preview 部署全部通过。
 - 每个 phase 的用户测试报告已归档，体验/可用性问题闭环。

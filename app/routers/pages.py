@@ -1,4 +1,4 @@
-"""Player-facing account & signup routes (P1-A): home, invite, signup, login,
+"""Player-facing account & signup routes (P1-A): home, signup, login,
 logout and ``/api/me``.
 
 Response shapes
@@ -15,7 +15,6 @@ Response shapes
       "signup_count": int,              # 有效报名者（registered/active 且未匿名化）
       "signup_players": [{"nickname", "willing_captain"}],  # 报名名单（仅昵称与是否进入有效话事人候选池）
       "willing_captain_count": int,     # 有效话事人候选数（报名门槛展示用）
-      "invite_required": bool,          # 部署方是否配置了 INVITE_CODE
       "new_feedback_open": bool,        # 公示期内仍可新建异议/举报（顺延期仅处理已有反馈）
       "settled_periods": int,           # 本赛季已结算期次数（首页终态文案区分有无记录）
       "period": {"id", "period_no", "status", "depart_epoch",
@@ -26,8 +25,6 @@ Response shapes
       "todos": [{"key", "label", "href"}]
     }
 
-``POST /api/invite``: ``{"invite": "..."}`` -> ``{"ok": true}`` (+ HttpOnly
-``invite`` cookie when ``INVITE_CODE`` is configured; no cookie otherwise).
 ``POST /api/signup``: validated signup form -> ``{"ok": true}`` +
 ``player_session`` cookie.  ``POST /api/login``: ``{"nickname", "password"}``
 -> ``{"ok": true}`` + cookie.  ``POST /api/logout`` -> ``{"ok": true}``.
@@ -59,8 +56,6 @@ from app.services import audit, players, queries, season as season_service
 router = APIRouter(tags=["player-account"])
 
 # ---- rate-limit thresholds (dev-plan §6) ----
-INVITE_IP_LIMIT = 30
-INVITE_IP_WINDOW_MS = 60_000
 SIGNUP_FAIL_IP_LIMIT = 30
 SIGNUP_FAIL_IP_WINDOW_MS = 60 * 60 * 1000
 LOGIN_IP_ATTEMPT_LIMIT = 60
@@ -116,24 +111,6 @@ def _require_registration_open(conn) -> dict[str, Any]:
     if not players.registration_is_open(season):
         raise _error(409, "赛季已结束或尚未开放，不能报名", "state_conflict")
     return season
-
-
-def _check_invite(request: Request, data: dict[str, Any]) -> None:
-    """Enforce ``INVITE_CODE`` when configured: cookie or body code must match."""
-    expected = config.invite_code()
-    if not expected:
-        return
-    candidates: list[str] = []
-    cookie_value = request.cookies.get(session.INVITE_COOKIE)
-    if cookie_value:
-        candidates.append(cookie_value)
-    for key in ("invite_code", "invite"):
-        value = data.get(key)
-        if isinstance(value, str) and value.strip():
-            candidates.append(value.strip())
-    if any(session.invite_matches(candidate, expected) for candidate in candidates):
-        return
-    raise _error(403, "邀请码不正确或已失效，请重新填写邀请码", "forbidden")
 
 
 # ---------------------------------------------------------------------------
@@ -304,69 +281,12 @@ def get_home(request: Request) -> dict[str, Any]:
             "willing_captain_count": willing_captain_count,
             "score_lock_at": season.get("score_lock_at") if season else None,
             "score_lock_remaining_ms": season_service._remaining_lock_ms(season, now_ms),
-            "invite_required": config.invite_code() is not None,
             "new_feedback_open": season_service.is_new_feedback_open(season, now_ms),
             "settled_periods": _settled_period_count(conn, season_id),
             "period": period,
             "my": my,
             "todos": _build_todos(season, my, signup_open),
         }
-
-
-# ---------------------------------------------------------------------------
-# POST /api/invite
-# ---------------------------------------------------------------------------
-
-
-@router.post("/api/invite")
-def post_invite(
-    request: Request,
-    response: Response,
-    payload: Any = Body(default=None),
-) -> dict[str, bool]:
-    """Validate the invite code and set the HttpOnly ``invite`` cookie."""
-    players.enforce_same_origin(request)
-    if payload is None:
-        data: dict[str, Any] = {}
-    elif isinstance(payload, dict):
-        data = payload
-    else:
-        raise _error(400, "请求体必须是 JSON 对象", "validation_error")
-
-    expected = config.invite_code()
-    if not expected:
-        # No invite gate configured: success without setting a cookie or
-        # consuming the invite rate-limit budget.
-        return {"ok": True}
-
-    now_ms = clock.now_ms()
-    ip_hash = players.hash_ip(players.client_ip(request))
-    with db.write_connect() as conn:
-        if players.rate_limit_check(
-            conn,
-            "invite_ip",
-            ip_hash,
-            limit=INVITE_IP_LIMIT,
-            window_ms=INVITE_IP_WINDOW_MS,
-            now_ms=now_ms,
-        ):
-            raise _error(429, "请求过于频繁，请稍后再试", "rate_limited")
-
-    raw = data.get("invite")
-    if raw is None:
-        raw = data.get("invite_code")
-    if not isinstance(raw, str) or not raw.strip():
-        raise _error(400, "请填写邀请码", "validation_error")
-    submitted = raw.strip()
-    if not session.invite_matches(submitted, expected):
-        raise _error(403, "邀请码不正确或已失效，请重新填写邀请码", "forbidden")
-    session.set_session_cookie(
-        response,
-        session.INVITE_COOKIE,
-        submitted,
-        session.INVITE_COOKIE_TTL_SECONDS,
-    )
-    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -407,8 +327,6 @@ def post_signup(
             ):
                 raise _error(429, "报名失败次数过多，请稍后再试", "rate_limited")
             _require_registration_open(conn)
-
-        _check_invite(request, data)
 
         try:
             validated = players.validate_signup_payload(data)

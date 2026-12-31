@@ -1,4 +1,4 @@
-"""P1-A tests: signup, login, logout, /api/me, /api/home, invite gate,
+"""P1-A tests: signup, login, logout, /api/me, /api/home,
 player/ops session helpers and related security behavior.
 
 All data is synthetic; every test uses the per-test isolated SQLite DB from
@@ -547,83 +547,24 @@ def test_deleted_or_anonymized_nickname_cannot_be_reused(app_client, fixed_clock
 # ---------------------------------------------------------------------------
 
 
-def test_invite_gating_and_cookie(app_client, fixed_clock, monkeypatch):
+def test_invite_gate_removed_even_when_env_set(app_client, fixed_clock, monkeypatch):
     _create_season()
+    # Legacy deployment env must no longer gate signup.
     monkeypatch.setenv("INVITE_CODE", "invite-123")
     app_client.cookies.clear()
 
-    # No invite at all -> 403.
-    denied = _signup(app_client, headers={"x-forwarded-for": "203.0.113.10"})
-    assert denied.status_code == 403
-    assert denied.json()["code"] == "forbidden"
-    assert "邀请码" in denied.json()["detail"]
-    assert _scalar("SELECT COUNT(*) FROM players") == 0
+    home = app_client.get("/api/home").json()
+    assert "invite_required" not in home
+    assert app_client.post("/api/invite", json={"invite": "invite-123"}).status_code == 404
 
-    # /api/invite input validation.
-    assert app_client.post("/api/invite", json={}).status_code == 400
-    assert app_client.post("/api/invite", json={"invite": "   "}).status_code == 400
-    wrong = app_client.post("/api/invite", json={"invite": "bad-code"})
-    assert wrong.status_code == 403
-    assert "邀请码" in wrong.json()["detail"]
-    assert app_client.cookies.get(session.INVITE_COOKIE) is None
-
-    # Correct invite sets HttpOnly cookie.
-    ok = app_client.post("/api/invite", json={"invite": "  invite-123  "})
-    assert ok.status_code == 200
-    assert ok.json() == {"ok": True}
-    invite_cookie = ok.headers.get("set-cookie", "")
-    assert "invite=invite-123" in invite_cookie
-    assert "httponly" in invite_cookie.lower()
-    assert "samesite=lax" in invite_cookie.lower()
-    assert "path=/" in invite_cookie.lower()
-    assert app_client.cookies.get(session.INVITE_COOKIE) == "invite-123"
-
-    # Cookie alone satisfies signup.
-    first = _signup(
+    resp = _signup(
         app_client,
-        nickname="有邀请甲",
+        nickname="无邀请甲",
         steam_friend_code="71000000001",
-        headers={"x-forwarded-for": "203.0.113.11"},
+        headers={"x-forwarded-for": "203.0.113.10"},
     )
-    assert first.status_code == 200
-
-    # Body invite_code works without cookie.
-    app_client.cookies.clear()
-    second = _signup(
-        app_client,
-        nickname="有邀请乙",
-        steam_friend_code="71000000002",
-        invite_code="invite-123",
-        headers={"x-forwarded-for": "203.0.113.12"},
-    )
-    assert second.status_code == 200
-
-    # Wrong body code + no cookie -> 403.
-    app_client.cookies.clear()
-    third = _signup(
-        app_client,
-        nickname="有邀请丙",
-        steam_friend_code="71000000003",
-        invite_code="bad-code",
-        headers={"x-forwarded-for": "203.0.113.13"},
-    )
-    assert third.status_code == 403
-    assert _scalar("SELECT COUNT(*) FROM players") == 2
-
-    # No INVITE_CODE configured: /api/invite returns ok without cookie; signup open.
-    monkeypatch.delenv("INVITE_CODE", raising=False)
-    app_client.cookies.clear()
-    no_gate = app_client.post("/api/invite", json={})
-    assert no_gate.status_code == 200
-    assert no_gate.json() == {"ok": True}
-    assert "set-cookie" not in no_gate.headers
-    fourth = _signup(
-        app_client,
-        nickname="无邀请丁",
-        steam_friend_code="71000000004",
-        headers={"x-forwarded-for": "203.0.113.14"},
-    )
-    assert fourth.status_code == 200
+    assert resp.status_code == 200, resp.text
+    assert _scalar("SELECT COUNT(*) FROM players") == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1154,7 +1095,6 @@ def test_home_empty_schema_and_summary(app_client, fixed_clock, monkeypatch):
     assert body["signup_count"] == 0
     assert body["signup_players"] == []
     assert body["willing_captain_count"] == 0
-    assert body["invite_required"] is False
     assert body["period"] is None
     assert body["my"] is None
     assert [todo["key"] for todo in body["todos"]] == ["login"]
@@ -1171,12 +1111,11 @@ def test_home_empty_schema_and_summary(app_client, fixed_clock, monkeypatch):
             ).scalar_one()
         )
 
-    monkeypatch.setenv("INVITE_CODE", "invite-xyz")
     body = app_client.get("/api/home").json()
     assert body["season"]["status"] == "signup"
     assert body["league_url"] == "https://example.invalid/league"
     assert body["signup_open"] is True
-    assert body["invite_required"] is True
+    assert "invite_required" not in body
     assert body["period"]["id"] == period_id
     assert body["period"]["period_no"] == 1
     assert body["period"]["status"] == "boarding"
@@ -1184,13 +1123,11 @@ def test_home_empty_schema_and_summary(app_client, fixed_clock, monkeypatch):
     assert body["period"]["roster_count"] == 0
     assert body["period"]["captains_present"] == 0
     assert [todo["key"] for todo in body["todos"]] == ["signup", "login"]
-    monkeypatch.delenv("INVITE_CODE", raising=False)
 
-    # Signup (with invite code in body) -> home shows my role & effective count.
+    # Signup -> home shows my role & effective count.
     signed = _signup(
         app_client,
         nickname="大厅用户",
-        invite_code="invite-xyz",
         willing_captain=True,
     )
     assert signed.status_code == 200
@@ -1268,26 +1205,8 @@ def test_home_empty_schema_and_summary(app_client, fixed_clock, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_invite_me_and_signup_rate_limits(app_client, fixed_clock, monkeypatch):
+def test_me_and_signup_rate_limits(app_client, fixed_clock, monkeypatch):
     _create_season()
-
-    # /api/invite without INVITE_CODE: no gate, no rate-limit budget consumed.
-    monkeypatch.setattr(pages, "INVITE_IP_LIMIT", 2)
-    headers_a = {"x-forwarded-for": "203.0.113.60, 198.51.100.70"}
-    for _ in range(3):
-        assert app_client.post("/api/invite", json={"invite": "x"}, headers=headers_a).status_code == 200
-
-    # /api/invite with gate: per-IP limit; XFF uses the last (edge-appended) entry.
-    monkeypatch.setenv("INVITE_CODE", "invite-123")
-    headers_b = {"x-forwarded-for": "203.0.113.60, 198.51.100.72"}
-    assert app_client.post("/api/invite", json={"invite": "invite-123"}, headers=headers_b).status_code == 200
-    assert app_client.post("/api/invite", json={"invite": "invite-123"}, headers=headers_b).status_code == 200
-    limited = app_client.post("/api/invite", json={"invite": "invite-123"}, headers=headers_b)
-    assert limited.status_code == 429
-    assert limited.json()["code"] == "rate_limited"
-    other_ip = {"x-forwarded-for": "10.0.0.1, 198.51.100.73"}
-    assert app_client.post("/api/invite", json={"invite": "invite-123"}, headers=other_ip).status_code == 200
-    monkeypatch.delenv("INVITE_CODE", raising=False)
 
     # /api/signup: failures only; limit trips after configured failure count.
     monkeypatch.setattr(pages, "SIGNUP_FAIL_IP_LIMIT", 2)
@@ -1320,10 +1239,6 @@ def test_write_endpoints_reject_cross_site_requests(app_client, fixed_clock):
     assert cross.json()["code"] == "forbidden"
     assert _scalar("SELECT COUNT(*) FROM players") == 0
 
-    assert (
-        app_client.post("/api/invite", json={"invite": "x"}, headers=evil).status_code
-        == 403
-    )
     assert (
         app_client.post(
             "/api/login", json={"nickname": "a", "password": "b"}, headers=evil

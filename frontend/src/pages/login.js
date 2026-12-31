@@ -41,7 +41,7 @@ export function renderLogin(view, ctx) {
     return;
   }
 
-  const heading = pageHeading("登录", "用报名时填写的参赛昵称和本站登录密码登录；邀请码不作为登录凭证。");
+  const heading = pageHeading("登录", "用报名时填写的参赛昵称和本站登录密码登录。");
   const msg = messageArea();
 
   const nicknameInput = el("input", {

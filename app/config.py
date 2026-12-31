@@ -91,10 +91,6 @@ def ops_password_configured() -> bool:
     return password is not None and len(password) >= OPS_PASSWORD_MIN_LENGTH
 
 
-def invite_code() -> str | None:
-    """报名邀请码（INVITE_CODE）；未设置 = 不设邀请码门槛。"""
-    return env("INVITE_CODE")
-
 
 @dataclass(frozen=True)
 class VisionConfig:

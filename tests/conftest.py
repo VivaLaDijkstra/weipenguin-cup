@@ -31,7 +31,6 @@ _APP_ENV_VARS = (
     "VISION_BASE_URL",
     "VISION_MODEL",
     "OPS_PASSWORD",
-    "INVITE_CODE",
     "APP_FAKE_NOW_MS",
 )
 

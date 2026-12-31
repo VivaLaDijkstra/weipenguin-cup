@@ -104,3 +104,15 @@ export function voteNextStep(data) {
   }
   return { href: "/", label: "回首页" };
 }
+
+/**
+ * Human eligibility hint for the voting page. No internal terms such as
+ * "snapshot"; guests and logged-in-but-ineligible viewers get plain wording.
+ */
+export function voteEligibilityNotice({ canVote = false, loggedIn = false } = {}) {
+  if (canVote) return "";
+  if (!loggedIn) {
+    return "只有首轮名单内的报名者可投票；后来报名的玩家可围观实时票数。";
+  }
+  return "你不在首轮名单内（首轮名单锁定后才报名，或报名身份已失效），不能参与本次话事人投票；可围观实时票数。";
+}

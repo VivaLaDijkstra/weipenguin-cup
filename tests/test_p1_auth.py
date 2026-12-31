@@ -222,6 +222,7 @@ def test_signup_happy_path_cookie_session_and_relations(app_client, fixed_clock)
         "role": "player",
         "willing_captain": True,
         "can_edit": True,
+        "in_initial_roster": True,
     }
     assert "123456789" not in home_resp.text
     assert "11111222223" not in home_resp.text

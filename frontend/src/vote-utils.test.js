@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { MAX_BALLOT, isUrgentVoteUpdate, resolveBallotSelection, sameBallot, tiedCandidateNames, toggleBallot, voteNextStep, votePhase } from "./vote-utils.js";
+import { MAX_BALLOT, isUrgentVoteUpdate, resolveBallotSelection, sameBallot, tiedCandidateNames, toggleBallot, voteNextStep, votePhase, voteEligibilityNotice } from "./vote-utils.js";
 
 test("toggleBallot 勾选 / 取消 / 排序 / 上限 4", () => {
   assert.deepEqual(toggleBallot([], 3), { selected: [3], error: "" });
@@ -131,4 +131,17 @@ test("voteNextStep：关闭/终止给下一步，进行中无入口", () => {
     voteNextStep({ status: "finished", round_status: "closed", ranking: [] }),
     { href: "/", label: "回首页" },
   );
+});
+
+test("voteEligibilityNotice 用人话说明投票资格，不含快照术语", () => {
+  assert.equal(voteEligibilityNotice({ canVote: true, loggedIn: true }), "");
+  const guest = voteEligibilityNotice({ canVote: false, loggedIn: false });
+  assert.match(guest, /首轮名单/);
+  assert.match(guest, /后来报名/);
+  assert.ok(!guest.includes("快照"));
+  const late = voteEligibilityNotice({ canVote: false, loggedIn: true });
+  assert.match(late, /不在首轮名单内/);
+  assert.match(late, /锁定后才报名/);
+  assert.match(late, /围观/);
+  assert.ok(!late.includes("快照"));
 });

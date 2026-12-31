@@ -796,9 +796,13 @@ def delete_player(
             "state_conflict",
         )
 
-    registered = queries.eligible_registered_players(conn, season_id)
+    # Deletion protection uses the initial roster snapshot ∩ current valid
+    # identities; post-lock signups cannot mask losing an original roster
+    # member/candidate. Report resolution uses enforce_registrant_threshold=
+    # False so fraud can still be removed (FR-1.8 allows then blocking vote).
+    registered = season_service.initial_vote_registered_players(conn, season)
     registered_ids = {int(r["id"]) for r in registered}
-    candidates = queries.eligible_captain_candidates(conn, season_id)
+    candidates = season_service.initial_vote_candidate_players(conn, season)
     candidate_ids = {int(c["id"]) for c in candidates}
     target_registered = pid in registered_ids
     target_candidate = pid in candidate_ids
@@ -806,7 +810,10 @@ def delete_player(
     if target_candidate:
         if stage in ("signup", "score_public", "score_locked"):
             remaining = len(candidate_ids) - 1
-            if remaining < MIN_CANDIDATES:
+            if (
+                enforce_registrant_threshold
+                and remaining < MIN_CANDIDATES
+            ):
                 need = MIN_CANDIDATES - remaining
                 raise _error(
                     409,
@@ -821,7 +828,7 @@ def delete_player(
                 "投票进行中，不能删除候选人（仅投票开始前可移出候选）",
                 "state_conflict",
             )
-    elif (
+    if (
         target_registered
         and enforce_registrant_threshold
         and not cleanup_stage
@@ -1077,6 +1084,7 @@ def resolve_report(
                 target_id,
                 reason_text or "举报成立移出候选",
                 now_ms=now,
+                enforce_threshold=False,
             )
         elif action in ("anonymize", "delete"):
             player_action_result = delete_player(

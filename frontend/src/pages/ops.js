@@ -118,6 +118,7 @@ import {
 const TODO_ANCHORS = {
   init_season: "#ops-season",
   close_registration: "#ops-season",
+  relock_initial_roster: "#ops-season",
   lock_score: "#ops-season",
   open_vote: "#ops-season",
   close_vote: "#ops-season",
@@ -931,11 +932,14 @@ function mountConsole(view, ctx, runtime, initialState) {
 
     const thresholdCard = el("section", { class: "card ops-card" }, el("h3", { class: "card-title" }, "报名门槛与计数"));
     const grid = el("div", { class: "ops-kv-grid" });
+    const seasonTotalSignup = state.season_signup_count ?? state.signup_count ?? counts.registered_players ?? "—";
+    const relockInfo = state.relock || null;
     grid.append(
       kvTile(
-        "有效报名者",
-        `${state.registered_count ?? counts.registered_players ?? "—"} / ${thresholds.min_registered_players ?? "—"}`,
+        "首轮有效报名",
+        `${state.registered_count ?? "—"} / ${thresholds.min_registered_players ?? "—"}`,
       ),
+      kvTile("赛季总报名", seasonTotalSignup),
       kvTile(
         "话事人候选",
         `${state.candidate_count ?? counts.candidate_players ?? "—"} / ${thresholds.min_candidates ?? "—"}`,
@@ -946,13 +950,37 @@ function mountConsole(view, ctx, runtime, initialState) {
       kvTile("待处理分数异议", state.pending_disputes ?? 0),
       kvTile("待处理玩家举报", state.pending_reports ?? 0),
       kvTile(
-        "门槛",
+        "开票门槛（首轮名单）",
         thresholds.met
           ? "已满足"
           : `未满足（还差报名 ${thresholds.need_players ?? 0} / 候选 ${thresholds.need_candidates ?? 0}）`,
       ),
     );
+    if (relockInfo && relockInfo.allowed_stage) {
+      grid.append(
+        kvTile(
+          "重新锁定资格",
+          relockInfo.met
+            ? `可重锁（当前有效报名 ${relockInfo.registered_count ?? "—"} / 候选 ${relockInfo.candidate_count ?? "—"}）`
+            : `人数不足（还差报名 ${relockInfo.need_players ?? 0} / 候选 ${relockInfo.need_candidates ?? 0}）`,
+        ),
+      );
+    }
     thresholdCard.append(grid);
+    const lateSignupCount = Number(state.late_signup_count ?? 0);
+    const missingInitialCount = Number(state.missing_initial_count ?? 0);
+    if (lateSignupCount > 0 || missingInitialCount > 0) {
+      const parts = [`首轮名单内当前有效 ${state.registered_count ?? "—"} 人`];
+      if (lateSignupCount > 0) parts.push(`锁定后新报名 ${lateSignupCount} 人`);
+      if (missingInitialCount > 0) parts.push(`原首轮名单失效 ${missingInitialCount} 人`);
+      thresholdCard.append(
+        el(
+          "p",
+          { class: "meta" },
+          `赛季总报名 ${seasonTotalSignup} 人（${parts.join("，")}）。锁定后新报名不参与本轮话事人投票和候选；如需调整名单或人数不足导致无法开票，可在开票前重新锁定首轮名单并重新公示 24 小时。`,
+        ),
+      );
+    }
 
     const period = state.current_period || null;
     const periodCard = el("section", { class: "card ops-card" }, el("h3", { class: "card-title" }, "当前期次"));
@@ -1219,23 +1247,51 @@ function mountConsole(view, ctx, runtime, initialState) {
     }
 
     const stageClose = stageRow({
-      key: "close_registration",
+      key: "lock_initial_roster",
       label: "锁定首轮名单并进入分数公示",
       onClick: async (btn, msg) => {
-        const ok = await showConfirm(runtime, {
-          title: "锁定首轮名单",
-          message: "将锁定首轮公示/投票名单并进入分数公示期（score_public），同时解析现有报名者的羁绊与宿敌关系。",
-          details: ["公示期默认 24 小时，可顺延或提前锁定。", "赛季报名继续开放，新报名者可参加尚未开始选人的期次。"],
-          confirmLabel: "锁定首轮名单",
-        });
+        const currentStatus = data.state && data.state.status;
+        const relocking =
+          currentStatus === "score_public" || currentStatus === "score_locked";
+        const ok = await showConfirm(
+          runtime,
+          relocking
+            ? {
+                title: "重新锁定首轮名单并重新公示 24 小时",
+                message:
+                  "将按当前有效报名者和愿意当话事人的报名者重新生成首轮名单与候选，并重新开始 24 小时分数公示。",
+                details: [
+                  "保留所有报名、原始关系、历史审核与审计记录；旧首轮名单仅作历史审计保留。",
+                  "锁定后新报名者会进入新的首轮名单；投票开启后不可再重新锁定。",
+                  "若当前有效报名不足 20 人或愿意当话事人不足 4 位，服务端会拒绝。",
+                ],
+                confirmLabel: "确认重新锁定并重新公示",
+                danger: true,
+              }
+            : {
+                title: "锁定首轮名单",
+                message:
+                  "将锁定首轮公示/投票名单并进入分数公示期（score_public），同时解析现有报名者的羁绊与宿敌关系。",
+                details: [
+                  "公示期默认 24 小时，可顺延或提前锁定。",
+                  "赛季报名继续开放，锁定后新报名者可正常参赛和上车，但不参加本轮话事人投票、也不会成为候选。",
+                ],
+                confirmLabel: "锁定首轮名单",
+              },
+        );
         if (!ok) return;
-        await runButtonAction(runtime, btn, "锁定首轮名单并进入分数公示", async () => {
+        const actionLabel = relocking
+          ? "重新锁定首轮名单并重新公示"
+          : "锁定首轮名单并进入分数公示";
+        await runButtonAction(runtime, btn, actionLabel, async () => {
           msg.clear();
           try {
-            const res = await api.post(OPS_API.closeRegistration, {});
+            const res = await api.post(OPS_API.closeRegistration, { confirm: true });
             reportActionSuccess(
               msg,
-              `已锁定首轮名单：有效报名 ${res.registered_count ?? "—"} 人、候选 ${res.candidate_count ?? "—"} 位；解析关系 ${res.relation_count ?? 0} 条（羁绊 ${res.bond_count ?? 0} / 宿敌 ${res.grudge_count ?? 0}）；公示截止 ${formatDateTimeOr(res.score_lock_at)}。`,
+              relocking
+                ? `已重新锁定首轮名单并重新公示 24 小时：有效报名 ${res.registered_count ?? "—"} 人、候选 ${res.candidate_count ?? "—"} 位；解析关系 ${res.relation_count ?? 0} 条（羁绊 ${res.bond_count ?? 0} / 宿敌 ${res.grudge_count ?? 0}）；公示截止 ${formatDateTimeOr(res.score_lock_at)}；历史审核与审计已保留。`
+                : `已锁定首轮名单：有效报名 ${res.registered_count ?? "—"} 人、候选 ${res.candidate_count ?? "—"} 位；解析关系 ${res.relation_count ?? 0} 条（羁绊 ${res.bond_count ?? 0} / 宿敌 ${res.grudge_count ?? 0}）；公示截止 ${formatDateTimeOr(res.score_lock_at)}。`,
             );
             await refreshAll();
           } catch (err) {
@@ -1337,7 +1393,6 @@ function mountConsole(view, ctx, runtime, initialState) {
     });
     stageCard.append(
       stageClose.row,
-
       stageLock.row,
       stageVoteOpen.row,
       stageVoteClose.row,
@@ -1534,7 +1589,7 @@ function mountConsole(view, ctx, runtime, initialState) {
       el(
         "p",
         { class: "meta" },
-        "列出 willing_captain 且未被排除的报名者。移出候选不可撤销，且移出后有效候选不得少于 4 位；投票开启后不可再移出。",
+        "列出首轮名单内愿意当话事人且未被排除的候选（首轮名单锁定后新报名的不算候选）。移出候选不可撤销，且移出后有效候选不得少于 4 位；投票开启后不可再移出。",
       ),
     );
     const candidatesSummary = el("p", { class: "meta" });
@@ -2226,6 +2281,7 @@ function mountConsole(view, ctx, runtime, initialState) {
   function syncSeason() {
     if (!ui.season) return;
     const s = data.state || {};
+    const counts = s.counts || {};
     const controls = seasonControlsState(s);
     const season = s.season || null;
     const thresholds = s.thresholds || {};
@@ -2247,19 +2303,33 @@ function mountConsole(view, ctx, runtime, initialState) {
         ? `当前链接：${season.league_url}`
         : "当前未设置联赛链接。";
 
-    const thresholdText = `有效报名者 ${s.registered_count ?? 0}/${thresholds.min_registered_players ?? 20}（还差 ${thresholds.need_players ?? 0}），候选 ${s.candidate_count ?? 0}/${thresholds.min_candidates ?? 4}（还差 ${thresholds.need_candidates ?? 0}）`;
+    const totalSignup =
+      s.season_signup_count !== undefined
+        ? s.season_signup_count
+        : s.signup_count !== undefined
+          ? s.signup_count
+          : counts.registered_players ?? 0;
+    const thresholdText = `首轮有效报名 ${s.registered_count ?? 0}/${thresholds.min_registered_players ?? 20}（赛季总报名 ${totalSignup}；还差 ${thresholds.need_players ?? 0}），候选 ${s.candidate_count ?? 0}/${thresholds.min_candidates ?? 4}（还差 ${thresholds.need_candidates ?? 0}）`;
     const st = ui.season.stage;
+    const relocking = controls.relockStage;
 
-    setStageEnabled(st.close.btn, controls.canCloseRegistration);
-    st.close.hint.textContent =
-      s.status === "signup"
-        ? `${controls.closeRegistrationBlocked ? "门槛未满足：" : "门槛已满足："}${thresholdText}。`
-        : `仅报名期可用（当前：${seasonStatusLabel(s.status)}）；${thresholdText}。`;
-
-    setStageEnabled(st.reopen.btn, controls.canReopenRegistration);
-    st.reopen.hint.textContent = controls.canReopenRegistration
-      ? "回到报名期并清空已解析的羁绊/宿敌关系与公示截止时间（投票开启前可用）。"
-      : `仅分数公示/锁定后且投票尚未开启时可用（当前：${seasonStatusLabel(s.status)}）。`;
+    const closeLabel = relocking
+      ? "重新锁定首轮名单并重新公示 24 小时"
+      : "锁定首轮名单并进入分数公示";
+    st.close.btn.textContent = closeLabel;
+    st.close.btn.dataset.idleLabel = closeLabel;
+    setStageEnabled(st.close.btn, relocking ? controls.canRelockInitialRoster : controls.canCloseRegistration);
+    if (relocking) {
+      const relock = s.relock || {};
+      st.close.hint.textContent = controls.canRelockInitialRoster
+        ? `按当前有效报名者 ${relock.registered_count ?? totalSignup} 人、愿意当话事人 ${relock.candidate_count ?? 0} 人重新生成首轮名单并重新公示 24 小时；保留报名、原始关系与历史审核审计，投票开启后不可重锁。`
+        : controls.closeRegistrationHint;
+    } else {
+      st.close.hint.textContent =
+        s.status === "signup"
+          ? `${controls.closeRegistrationBlocked ? "门槛未满足：" : "门槛已满足："}${thresholdText}。`
+          : `仅报名期可用（当前：${seasonStatusLabel(s.status)}）；${thresholdText}。`;
+    }
 
     setStageEnabled(st.lock.btn, controls.canLockScore);
     st.lock.hint.textContent = controls.canLockScore
@@ -2268,8 +2338,10 @@ function mountConsole(view, ctx, runtime, initialState) {
 
     setStageEnabled(st.voteOpen.btn, controls.canOpenVote);
     st.voteOpen.hint.textContent = controls.canOpenVote
-      ? "锁定候选名单并开启第 1 轮投票；开启后不能移出候选或重新锁定首轮名单。"
-      : `仅分数锁定后可用（当前：${seasonStatusLabel(s.status)}）。`;
+      ? "按首轮有效名单开启第 1 轮投票；开启后不能移出候选或重新锁定首轮名单。"
+      : s.status === "score_locked"
+        ? `首轮门槛未满足：${thresholdText}。可补齐报名/候选后重新锁定首轮名单并重新公示 24 小时。`
+        : `仅分数锁定后可用（当前：${seasonStatusLabel(s.status)}）。`;
 
     setStageEnabled(st.voteClose.btn, controls.canCloseVote);
     st.voteClose.hint.textContent = controls.canCloseVote
@@ -2643,6 +2715,7 @@ function mountConsole(view, ctx, runtime, initialState) {
         p.excluded,
         p.declined,
         p.candidate,
+        p.in_initial_roster,
       ]),
     });
     if (key === ui.players.key) return;
@@ -2697,6 +2770,9 @@ function mountConsole(view, ctx, runtime, initialState) {
               { class: `badge ${player.willing_captain ? "badge-strong" : "badge-muted"}` },
               player.willing_captain ? "愿意当话事人" : "只当宝可梦",
             ),
+            player.in_initial_roster === false
+              ? el("span", { class: "badge badge-warn" }, "首轮锁定后报名")
+              : null,
             el(
               "span",
               { class: `badge ${player.candidate ? "badge-elected" : "badge-muted"}` },

@@ -437,6 +437,7 @@ def serialize_me(
     role: str = "player",
     season_status: str | None = None,
     relation_details: Mapping[str, list[Mapping[str, Any]]] | None = None,
+    in_initial_roster: bool = True,
 ) -> dict[str, Any]:
     """``GET /api/me`` payload: own private fields (incl. steam code) + relations."""
     mmr_raw = player.get("mmr")
@@ -471,6 +472,7 @@ def serialize_me(
         "role": role,
         "season_status": season_status,
         "can_edit": bool(can_edit),
+        "in_initial_roster": bool(in_initial_roster),
         "created_at": player.get("created_at"),
         "updated_at": player.get("updated_at"),
     }

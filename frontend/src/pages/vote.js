@@ -32,6 +32,7 @@ import {
   sameBallot,
   tiedCandidateNames,
   toggleBallot,
+  voteEligibilityNotice,
   voteNextStep,
   votePhase,
 } from "../vote-utils.js";
@@ -395,16 +396,13 @@ export async function renderVote(view, ctx) {
       bodyHost.append(
         card(
           null,
-          notice("仅首轮投票名单快照内且当前有效的报名者可投票；游客可围观实时票数。", "info"),
+          notice(voteEligibilityNotice({ canVote: false, loggedIn: false }), "info"),
           el("p", null, link("/login?next=/vote", "登录后投票")),
         ),
       );
     } else {
       bodyHost.append(
-        notice(
-          "你不在首轮投票名单快照内（或当前报名身份无效），不能参与本次话事人投票；可围观实时票数。",
-          "info",
-        ),
+        notice(voteEligibilityNotice({ canVote: false, loggedIn: true }), "info"),
       );
     }
 

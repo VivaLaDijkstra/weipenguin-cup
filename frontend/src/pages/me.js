@@ -341,6 +341,12 @@ export async function renderMe(view, ctx) {
           ? `参赛昵称（${me.nickname}）不可修改；首轮名单已锁定，天梯分与是否愿意当话事人不可自行修改（公示期分数异议请走分数异议流程），其余资料在赛季进行中仍可修改。`
           : `参赛昵称（${me.nickname}）不可修改；赛季进行中可修改其余资料，首轮名单锁定后天梯分与是否愿意当话事人不可自行修改。`,
       ),
+      me.in_initial_roster === false
+        ? notice(
+            "你是在首轮名单锁定后报名的：可正常参赛和上车，但不参加本轮话事人投票，也不会成为话事人候选。",
+            "info",
+          )
+        : null,
       fields.node,
       msg.node,
       el("div", { class: "form-actions" }, submitBtn),

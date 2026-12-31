@@ -18,6 +18,7 @@ import {
 import { formatDateTimeOr } from "../format.js";
 import { formatPoints } from "../standings-utils.js";
 import {
+  lateSignupNotice,
   buildHomeShowcase,
   buildSignupRoster,
   homeNextAction,
@@ -567,6 +568,8 @@ export async function renderHome(view, ctx) {
         nodes.push(notice("赛季已正常结束，感谢参与。", "ok"));
       }
     }
+    const lateHint = lateSignupNotice(my);
+    if (lateHint) nodes.push(notice(lateHint, "info"));
 
     // 阶段补充入口：只放当前阶段真正需要、且未被主 CTA /顶部导航覆盖的入口。
     const supplementary = [];

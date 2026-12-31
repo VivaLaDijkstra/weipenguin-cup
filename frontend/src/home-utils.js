@@ -45,6 +45,12 @@ export function signupInviteUrl(origin) {
 }
 
 /** 首页阶段化「下一步」主行动：只突出当前最该做的一件事。 */
+/** Human hint for registrants who joined after the initial roster lock. */
+export function lateSignupNotice(my) {
+  if (!my || my.in_initial_roster !== false) return "";
+  return "你是在首轮名单锁定后报名的：可正常参赛和上车，但不参加本轮话事人投票，也不会成为话事人候选。";
+}
+
 export function homeNextAction(payload, my) {
   const season = payload && payload.season ? payload.season : null;
   const status = season ? season.status : null;

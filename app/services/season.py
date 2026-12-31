@@ -621,7 +621,7 @@ def _initial_lock_snapshot_ids(
     row = conn.execute(
         text(
             "SELECT payload FROM audit_logs "
-            " WHERE action = 'season.close_registration' "
+            " WHERE action IN ('season.close_registration', 'season.relock_initial_roster') "
             "   AND target_type = 'season' AND target_id = :sid "
             " ORDER BY id DESC LIMIT 1"
         ),
@@ -713,6 +713,31 @@ def _vote_candidate_snapshot_ids(
     if snapshot is None:
         return None
     return snapshot[1]
+
+
+def initial_vote_registered_players(
+    conn: Connection, season: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Public helper: current valid registrants in the initial vote roster."""
+    return _vote_registered_players(conn, season)
+
+
+def initial_vote_candidate_players(
+    conn: Connection, season: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Public helper: current valid candidates in the initial vote roster."""
+    if season is None:
+        return []
+    return _effective_candidates(
+        conn, int(season["id"]), None, season=season
+    )
+
+
+def initial_vote_snapshot_ids(
+    conn: Connection, season: dict[str, Any] | None
+) -> tuple[set[int], set[int]] | None:
+    """Public helper: (registered_ids, candidate_ids) of the initial snapshot."""
+    return _vote_initial_snapshot_ids(conn, season)
 
 
 def _relation_inputs(conn: Connection) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -825,36 +850,20 @@ def resolve_new_participant_relations(
     return inserted
 
 
-def close_registration(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
-    """Lock the initial public/vote roster and enter ``score_public``.
-
-    P9: this is the initial roster snapshot point (legacy path name kept for
-    compatibility with /api/ops/season/close-registration; the canonical route
-    is /api/ops/season/lock-initial-roster).  Ordinary registration remains
-    open after this transition.
-
-    Raises ``HTTPException(409)`` with ``code='eligibility'`` and
-    ``need_players`` / ``need_candidates`` when the thresholds are not met.
-    Relations are re-resolved from the raw ``player_relations`` rows (which are
-    kept intact) into ``season_relations`` in the same transaction.
-    """
-    now = _now_ms(now_ms)
-    season = _require_season(conn, for_update=True)
-    if season["status"] != "signup":
-        raise _error(409, "当前不在报名期，无法关闭报名", "state_conflict")
+def _store_initial_roster_lock(
+    conn: Connection,
+    season: dict[str, Any],
+    registered: list[dict[str, Any]],
+    candidates: list[dict[str, Any]],
+    now: int,
+    *,
+    relock: bool,
+) -> dict[str, Any]:
     sid = int(season["id"])
-
-    registered = queries.eligible_registered_players(conn, sid)
-    candidates = queries.eligible_captain_candidates(conn, sid)
-    if (
-        len(registered) < MIN_REGISTERED_PLAYERS
-        or len(candidates) < MIN_CANDIDATES
-    ):
-        raise _threshold_error(len(registered), len(candidates))
-
+    previous_status = season["status"]
     closed_at = _iso_from_ms(now)
     lock_at = _iso_from_ms(now + SCORE_PUBLIC_WINDOW_MS)
-    conn.execute(
+    updated = conn.execute(
         text(
             "UPDATE seasons "
             "   SET status = 'score_public', registration_closed_at = :closed_at, "
@@ -863,6 +872,8 @@ def close_registration(conn: Connection, now_ms: int | None = None) -> dict[str,
         ),
         {"closed_at": closed_at, "lock_at": lock_at, "id": sid},
     )
+    if int(getattr(updated, "rowcount", 0) or 0) == 0:
+        raise _error(409, "赛季状态已变化，请刷新后重试", "state_conflict")
 
     raw_relations = [
         dict(row)
@@ -909,26 +920,31 @@ def close_registration(conn: Connection, now_ms: int | None = None) -> dict[str,
 
     bond_count = sum(1 for row in resolved if row["kind"] == "bond")
     grudge_count = sum(1 for row in resolved if row["kind"] == "grudge")
+    payload: dict[str, Any] = {
+        "season_id": sid,
+        "registration_closed_at": closed_at,
+        "score_lock_at": lock_at,
+        "registered_count": len(registered),
+        "candidate_count": len(candidates),
+        "registered_player_ids": [int(r["id"]) for r in registered],
+        "candidate_player_ids": [int(c["id"]) for c in candidates],
+        "relation_count": len(resolved),
+        "bond_count": bond_count,
+        "grudge_count": grudge_count,
+    }
+    audit_action = "season.close_registration"
+    if relock:
+        audit_action = "season.relock_initial_roster"
+        payload["previous_status"] = previous_status
     _audit(
         conn,
-        "season.close_registration",
+        audit_action,
         target_type="season",
         target_id=sid,
         now_ms=now,
-        payload={
-            "season_id": sid,
-            "registration_closed_at": closed_at,
-            "score_lock_at": lock_at,
-            "registered_count": len(registered),
-            "candidate_count": len(candidates),
-            "registered_player_ids": [int(r["id"]) for r in registered],
-            "candidate_player_ids": [int(c["id"]) for c in candidates],
-            "relation_count": len(resolved),
-            "bond_count": bond_count,
-            "grudge_count": grudge_count,
-        },
+        payload=payload,
     )
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "status": "score_public",
         "season_id": sid,
@@ -939,12 +955,90 @@ def close_registration(conn: Connection, now_ms: int | None = None) -> dict[str,
         "relation_count": len(resolved),
         "bond_count": bond_count,
         "grudge_count": grudge_count,
+        "relocked": bool(relock),
     }
+    if relock:
+        result["previous_status"] = previous_status
+    return result
+
+
+def close_registration(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
+    """Lock the initial public/vote roster and enter ``score_public``.
+
+    P9: this is the initial roster snapshot point (legacy path name kept for
+    compatibility with /api/ops/season/close-registration; the canonical route
+    is /api/ops/season/lock-initial-roster).  Ordinary registration remains
+    open after this transition.
+
+    Raises ``HTTPException(409)`` with ``code='eligibility'`` and
+    ``need_players`` / ``need_candidates`` when the thresholds are not met.
+    Relations are re-resolved from the raw ``player_relations`` rows (which are
+    kept intact) into ``season_relations`` in the same transaction.
+    """
+    now = _now_ms(now_ms)
+    season = _require_season(conn, for_update=True)
+    if season["status"] != "signup":
+        raise _error(409, "当前不在报名期，无法关闭报名", "state_conflict")
+    sid = int(season["id"])
+
+    registered = queries.eligible_registered_players(conn, sid)
+    candidates = queries.eligible_captain_candidates(conn, sid)
+    if (
+        len(registered) < MIN_REGISTERED_PLAYERS
+        or len(candidates) < MIN_CANDIDATES
+    ):
+        raise _threshold_error(len(registered), len(candidates))
+    return _store_initial_roster_lock(
+        conn, season, registered, candidates, now, relock=False
+    )
 
 
 def lock_initial_roster(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
-    """P9 canonical service name for the initial roster lock."""
-    return close_registration(conn, now_ms=now_ms)
+    """Lock or re-lock the initial roster before voting opens.
+
+    - ``signup``: initial lock (same semantics as :func:`close_registration`).
+    - ``score_public`` / ``score_locked``: re-lock from the current valid
+      registrants/candidates (including post-lock signups, excluding removed
+      identities), reset the public window to a fresh 24 hours, preserve all
+      registrations/raw relations/history/audits, and append a re-lock audit.
+      Rejected once a vote round exists or after voting opens.
+    """
+    now = _now_ms(now_ms)
+    season = _require_season(conn, for_update=True)
+    status = season["status"]
+    sid = int(season["id"])
+    if status == "signup":
+        registered = queries.eligible_registered_players(conn, sid)
+        candidates = queries.eligible_captain_candidates(conn, sid)
+        if (
+            len(registered) < MIN_REGISTERED_PLAYERS
+            or len(candidates) < MIN_CANDIDATES
+        ):
+            raise _threshold_error(len(registered), len(candidates))
+        return _store_initial_roster_lock(
+            conn, season, registered, candidates, now, relock=False
+        )
+    if status not in ("score_public", "score_locked"):
+        raise _error(
+            409,
+            "当前阶段不能重新锁定首轮名单（投票开启后不可重锁）",
+            "state_conflict",
+        )
+    round_row = _load_round(conn, sid, for_update=True)
+    if round_row is not None:
+        raise _error(
+            409, "投票已开启，不能重新锁定首轮名单", "state_conflict"
+        )
+    registered = queries.eligible_registered_players(conn, sid)
+    candidates = queries.eligible_captain_candidates(conn, sid)
+    if (
+        len(registered) < MIN_REGISTERED_PLAYERS
+        or len(candidates) < MIN_CANDIDATES
+    ):
+        raise _threshold_error(len(registered), len(candidates))
+    return _store_initial_roster_lock(
+        conn, season, registered, candidates, now, relock=True
+    )
 
 
 def reopen_registration(conn: Connection, now_ms: int | None = None) -> dict[str, Any]:
@@ -1087,8 +1181,15 @@ def exclude_candidate(
     player_id: int,
     reason: str = "",
     now_ms: int | None = None,
+    *,
+    enforce_threshold: bool = True,
 ) -> dict[str, Any]:
-    """Remove a captain candidate before voting opens (effective pool ≥ 4)."""
+    """Remove a captain candidate before voting opens (effective pool ≥ 4).
+
+    ``enforce_threshold=False`` is used only by report resolution, where
+    FR-1.8 allows the initial pool to drop below threshold and consequently
+    blocks vote/open until a re-lock/termination.
+    """
     now = _now_ms(now_ms)
     season = _refresh_season(conn, now, for_update=True)
     sid = int(season["id"])
@@ -1132,7 +1233,7 @@ def exclude_candidate(
         raise _error(409, "该玩家不在有效候选人名单中", "state_conflict")
 
     remaining = len(candidate_ids) - 1
-    if remaining < MIN_CANDIDATES:
+    if enforce_threshold and remaining < MIN_CANDIDATES:
         need = MIN_CANDIDATES - remaining
         raise _error(
             409,

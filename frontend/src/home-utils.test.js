@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildHomeShowcase, buildSignupRoster, homeNextAction, homeScoreSubText, homeSignupFacts, signupInviteUrl } from "./home-utils.js";
+import { buildHomeShowcase, buildSignupRoster, homeNextAction, homeScoreSubText, homeSignupFacts, lateSignupNotice, signupInviteUrl } from "./home-utils.js";
 
 function season(status, extra = {}) {
   return {
@@ -426,4 +426,14 @@ test("buildSignupRoster：话事人候选排前，20 人内全展示、超出折
   assert.ok(many.rest.every((p) => !p.willing_captain));
   assert.equal(buildSignupRoster(Array.from({ length: 20 }, (_, i) => ({ nickname: `x${i}` }))).hasMore, false);
   assert.equal(buildSignupRoster(Array.from({ length: 21 }, (_, i) => ({ nickname: `x${i}` }))).hasMore, true);
+});
+
+test("lateSignupNotice uses plain human wording without snapshot jargon", () => {
+  assert.equal(lateSignupNotice(null), "");
+  assert.equal(lateSignupNotice({ in_initial_roster: true }), "");
+  const text = lateSignupNotice({ in_initial_roster: false });
+  assert.match(text, /首轮名单锁定后报名/);
+  assert.match(text, /正常参赛和上车/);
+  assert.match(text, /不参加本轮话事人投票/);
+  assert.ok(!text.includes("快照"));
 });

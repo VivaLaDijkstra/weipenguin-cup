@@ -236,10 +236,36 @@ def get_home(request: Request) -> dict[str, Any]:
         season_id = int(season["id"]) if season else None
         registered_rows = queries.eligible_registered_players(conn, season_id or 0)
         signup_count = len(registered_rows)
+        # Candidates/counts use the initial roster snapshot ∩ current valid
+        # identities; post-lock signups remain visible in the season total but
+        # are not marked as candidates.
         candidate_rows = (
-            queries.eligible_captain_candidates(conn, season_id) if season_id else []
+            season_service.initial_vote_candidate_players(conn, season)
+            if season_id
+            else []
         )
         candidate_ids = {int(row["id"]) for row in candidate_rows}
+        initial_registered_rows = (
+            season_service.initial_vote_registered_players(conn, season)
+            if season_id
+            else []
+        )
+        initial_registered_ids = {int(row["id"]) for row in initial_registered_rows}
+        snapshot_ids = (
+            season_service.initial_vote_snapshot_ids(conn, season)
+            if season_id
+            else None
+        )
+        initial_registered_count = len(initial_registered_rows)
+        late_signup_count = (
+            sum(
+                1
+                for row in registered_rows
+                if int(row["id"]) not in initial_registered_ids
+            )
+            if snapshot_ids is not None
+            else 0
+        )
         signup_players = [
             {
                 "nickname": row["nickname"],
@@ -253,12 +279,17 @@ def get_home(request: Request) -> dict[str, Any]:
         signup_open = players.registration_is_open(season)
         my: dict[str, Any] | None = None
         if me is not None:
+            me_in_initial = (
+                snapshot_ids is None
+                or int(me["id"]) in snapshot_ids[0]
+            )
             my = {
                 "player_id": me["id"],
                 "nickname": me["nickname"],
                 "role": players.player_role(conn, season_id, me["id"]),
                 "willing_captain": bool(me.get("willing_captain")),
                 "can_edit": signup_open,
+                "in_initial_roster": bool(me_in_initial),
             }
         return {
             "tournament_name": config.tournament_name(),
@@ -266,6 +297,9 @@ def get_home(request: Request) -> dict[str, Any]:
             "league_url": season.get("league_url") if season else None,
             "signup_open": signup_open,
             "signup_count": signup_count,
+            "season_signup_count": signup_count,
+            "initial_registered_count": initial_registered_count,
+            "late_signup_count": late_signup_count,
             "signup_players": signup_players,
             "willing_captain_count": willing_captain_count,
             "score_lock_at": season.get("score_lock_at") if season else None,
@@ -631,6 +665,15 @@ def get_me(request: Request) -> dict[str, Any]:
         role = players.player_role(
             conn, season["id"] if season else None, player["id"]
         )
+        snapshot_ids = (
+            season_service.initial_vote_snapshot_ids(conn, season)
+            if season is not None
+            else None
+        )
+        in_initial_roster = (
+            snapshot_ids is None
+            or int(player["id"]) in snapshot_ids[0]
+        )
         return players.serialize_me(
             player,
             relations=relations,
@@ -638,6 +681,7 @@ def get_me(request: Request) -> dict[str, Any]:
             can_edit=can_edit,
             role=role,
             season_status=season.get("status") if season else None,
+            in_initial_roster=in_initial_roster,
         )
 
 

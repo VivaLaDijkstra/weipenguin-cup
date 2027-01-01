@@ -288,10 +288,11 @@ export function positionsPicker(selected = []) {
   };
 }
 
-export function relationKindInputs(label, values = [], hint = "") {
+export function relationKindInputs(label, values = [], hint = "", { name = "" } = {}) {
   const inputs = [0, 1].map((idx) =>
     el("input", {
       type: "text",
+      ...(name ? { name: `${name}_${idx + 1}` } : {}),
       placeholder: "对方 Steam 好友代码（可留空）",
       inputmode: "numeric",
       maxlength: "20",
@@ -500,7 +501,8 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   const allies = relationKindInputs(
     "战友（最多 2 位，可选）",
     v.allies || [],
-    "填对方的 Steam 好友代码，5–20 位数字；双方把自己的好友代码发给对方并互填；对方未报名时先只保存代码，不会报错。截止时统一匹配，不能填自己。",
+    "填对方的 Steam 好友代码，5–20 位数字；双方把自己的好友代码发给对方并互填；对方未报名时先只保存代码，不会报错。首轮名单锁定后不可再改，不能填自己。",
+    { name: "allies" },
   );
   errorMap.allies = allies.node;
   container.append(allies.node);
@@ -508,7 +510,8 @@ export function buildProfileFields({ mode = "signup", values = {} } = {}) {
   const rivals = relationKindInputs(
     "宿敌（最多 2 位，可选）",
     v.rivals || [],
-    "规则同战友；同一人不能同时填为战友和宿敌。",
+    "规则同战友；同一人不能同时填为战友和宿敌；首轮名单锁定后不可再改。",
+    { name: "rivals" },
   );
   errorMap.rivals = rivals.node;
   container.append(rivals.node);

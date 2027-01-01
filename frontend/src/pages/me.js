@@ -324,9 +324,12 @@ export async function renderMe(view, ctx) {
     });
     const initialLocked = Boolean(me.season_status && me.season_status !== "signup");
     if (initialLocked) {
-      // MMR and willing_captain lock after initial roster lock; keep values in
-      // the payload unchanged (backend accepts unchanged values).
-      for (const input of fields.node.querySelectorAll('input[name="mmr"], input[name="willing_captain"]')) {
+      // MMR, willing_captain and relation inputs lock after the initial
+      // roster lock; keep values in the payload unchanged (backend accepts
+      // unchanged values).
+      for (const input of fields.node.querySelectorAll(
+        'input[name="mmr"], input[name="willing_captain"], input[name^="allies_"], input[name^="rivals_"]',
+      )) {
         input.disabled = true;
       }
     }
@@ -338,8 +341,8 @@ export async function renderMe(view, ctx) {
         "p",
         { class: "meta" },
         initialLocked
-          ? `参赛昵称（${me.nickname}）不可修改；首轮名单已锁定，天梯分与是否愿意当话事人不可自行修改（公示期分数异议请走分数异议流程），其余资料在赛季进行中仍可修改。`
-          : `参赛昵称（${me.nickname}）不可修改；赛季进行中可修改其余资料，首轮名单锁定后天梯分与是否愿意当话事人不可自行修改。`,
+          ? `参赛昵称（${me.nickname}）不可修改；首轮名单已锁定，天梯分、是否愿意当话事人与战友/宿敌关系不可自行修改（公示期分数异议请走分数异议流程），位置与自我介绍仍可修改。`
+          : `参赛昵称（${me.nickname}）不可修改；赛季进行中可修改其余资料，首轮名单锁定后天梯分、是否愿意当话事人与战友/宿敌关系不可自行修改。`,
       ),
       me.in_initial_roster === false
         ? notice(

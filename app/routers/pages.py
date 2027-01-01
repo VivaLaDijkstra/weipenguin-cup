@@ -717,6 +717,32 @@ def _enforce_profile_field_locks(
         )
 
 
+def _enforce_relation_locks(
+    season: dict[str, Any] | None,
+    relation_updates: dict[str, list[str] | None],
+    current_relations: dict[str, list[str]],
+) -> None:
+    """P9: allies/rivals lock at the initial roster lock.
+
+    Unchanged values (forms post current inputs) stay allowed; editing either
+    relation kind afterwards returns 409 so resolved/raw relation inputs
+    cannot drift from the locked season relations.
+    """
+    if not players.initial_roster_locked(season):
+        return
+    for kind in ("allies", "rivals"):
+        incoming = relation_updates.get(kind)
+        if incoming is None:
+            continue
+        existing = list(current_relations.get(kind, []))
+        if sorted(incoming) != sorted(existing):
+            raise _error(
+                409,
+                "首轮名单已锁定，战友和宿敌关系不可再修改",
+                "state_conflict",
+            )
+
+
 @router.put("/api/me")
 def put_me(
     request: Request,
@@ -725,8 +751,8 @@ def put_me(
 ) -> dict[str, bool]:
     """Update own profile while the season is active.
 
-    P9: registration stays open all season; MMR and willing_captain lock once
-    the initial roster is locked.  Accepts any subset of signup fields;
+    P9: registration stays open all season; MMR, willing_captain and
+    allies/rivals lock once the initial roster is locked.  Accepts any subset of signup fields;
     ``nickname`` is immutable, an empty or omitted ``password`` leaves it
     unchanged, ``allies``/``rivals`` replace the provided kind, and no
     relation-match status is echoed.  Also performs sliding session renewal
@@ -762,6 +788,7 @@ def put_me(
         except players.PlayerValidationError as exc:
             raise _error(400, str(exc), "validation_error")
         _enforce_profile_field_locks(season, updates, player)
+        _enforce_relation_locks(season, relation_updates, current_relations)
 
         now_db = clock.db_now()
         renewed = False
@@ -780,6 +807,8 @@ def put_me(
             ).mappings().first()
             if fresh_row is not None:
                 _enforce_profile_field_locks(locked_season, updates, dict(fresh_row))
+            fresh_relations = players.load_player_relations(conn, player["id"])
+            _enforce_relation_locks(locked_season, relation_updates, fresh_relations)
             if (
                 "steam_friend_code" in updates
                 and players.steam_friend_code_in_use(

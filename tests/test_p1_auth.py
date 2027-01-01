@@ -1005,13 +1005,37 @@ def test_put_me_updates_relations_password_and_locks_after_close(
     locked_willing = app_client.put("/api/me", json={"willing_captain": False})
     assert locked_willing.status_code == 409
     assert locked_willing.json()["code"] == "state_conflict"
+    locked_allies = app_client.put("/api/me", json={"allies": ["55555666667"]})
+    assert locked_allies.status_code == 409
+    assert locked_allies.json()["code"] == "state_conflict"
+    assert "战友和宿敌" in locked_allies.json()["detail"]
+    locked_rivals = app_client.put("/api/me", json={"rivals": []})
+    assert locked_rivals.status_code == 409
+    assert locked_rivals.json()["code"] == "state_conflict"
+    assert _rows(
+        "SELECT to_steam_id, kind FROM player_relations "
+        " WHERE from_player = :pid ORDER BY id",
+        {"pid": my_id},
+    ) == [
+        {"to_steam_id": "55555666667", "kind": "ally"},
+        {"to_steam_id": "77777888889", "kind": "ally"},
+        {"to_steam_id": "33333444445", "kind": "rival"},
+    ]
     locked_invalid = app_client.put("/api/me", json={"mmr": 0})
     assert locked_invalid.status_code == 400
     assert _scalar("SELECT mmr FROM players WHERE id = :id", {"id": my_id}) == 6400
     # Editable profile fields still change; unchanged MMR is accepted (form posts all).
     editable = app_client.put(
         "/api/me",
-        json={"mmr": 6400, "willing_captain": True, "positions": [2, 4], "intro": "更新后"},
+        json={
+            "mmr": 6400,
+            "willing_captain": True,
+            "positions": [2, 4],
+            "intro": "更新后",
+            # Unchanged relation lists are accepted (form posts all fields).
+            "allies": ["55555666667", "77777888889"],
+            "rivals": ["33333444445"],
+        },
     )
     assert editable.status_code == 200, editable.text
     me_editable = app_client.get("/api/me").json()
